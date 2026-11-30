@@ -31,6 +31,12 @@ const originalMusic = processes.find(p => p.name === 'miningqwqmusic')?.pm2_env;
 const originalUpstream = processes.find(p => p.name === 'ncm-api')?.pm2_env;
 const originalWorker = processes.find(p => p.name === 'miningqwq-membership-worker')?.pm2_env;
 const previousMusic = fs.realpathSync(musicBase + '/current');
+if (manifest.base) {
+  const current = JSON.parse(fs.readFileSync(previousMusic + '/public/__deployment.json', 'utf8'));
+  if (['id', 'musicCommit', 'loginCommit'].some(key => current[key] !== manifest.base[key])) {
+    throw Error('Production changed since the release was verified locally');
+  }
+}
 const database = '/www/wwwroot/miningqwqlogin/prisma/dev.db';
 if (!originalMusic || !originalLogin || !originalUpstream || !fs.existsSync(database)) throw Error('Existing account service/upstream/database missing');
 const work = musicBase + '/shared/deploy-backups/' + manifest.id;
@@ -307,5 +313,7 @@ let failed = false;
       console.log('CANDIDATE_STOPPED', candidate.port);
     } catch (e) { console.error('Candidate cleanup:', e.message); }
   }
-  fs.writeFileSync(packageDir + '/result.json', JSON.stringify({ id: manifest.id, status: failed ? 'failed' : 'success', mailStatus, finishedAt: new Date().toISOString() }), { mode: 0o644 });
+  const result = packageDir + '/result.json';
+  fs.writeFileSync(result + '.tmp', JSON.stringify({ id: manifest.id, status: failed ? 'failed' : 'success', mailStatus, finishedAt: new Date().toISOString() }), { mode: 0o644 });
+  fs.renameSync(result + '.tmp', result);
 });

@@ -8,8 +8,19 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const flags = new Set(process.argv.slice(2));
-for (const flag of flags) if (!['--push', '--prepare-only', '--reuse-local-deps'].includes(flag)) throw Error('Unknown option: ' + flag);
+const args = process.argv.slice(2);
+const flags = new Set();
+let resumePath;
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
+  if (arg === '--resume' && !resumePath && args[i + 1] && !args[i + 1].startsWith('--')) resumePath = path.resolve(args[++i]);
+  else if (['--push', '--prepare-only', '--check-only', '--full', '--reuse-local-deps'].includes(arg)) flags.add(arg);
+  else throw Error('Unknown or incomplete option: ' + arg);
+}
+const prepareOnly = flags.has('--prepare-only');
+const checkOnly = flags.has('--check-only');
+if ((prepareOnly && checkOnly) || (resumePath && (prepareOnly || checkOnly || flags.has('--full') || flags.has('--reuse-local-deps'))) ||
+    ((prepareOnly || checkOnly) && flags.has('--push'))) throw Error('Incompatible release options');
 const loginRoot = path.resolve(process.env.ECHO_LOGIN_REPO || path.join(root, '../MiningQwQLogin'));
 const host = 'aliyun-ai';
 const origin = 'https://echo.miningqwq.cn';
@@ -22,6 +33,17 @@ const configs = ['package.json', 'package-lock.json', 'next.config.mjs', 'next-e
 const runtime = ['app', 'src', 'public', ...configs];
 const loginRuntime = [...runtime, 'prisma/schema.prisma', 'prisma/migrations', 'scripts'];
 const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.config.ts'];
+const releaseIdPattern = /^echo-[0-9]{14}-[a-f0-9]{8}$/;
+const commitPattern = /^[a-f0-9]{40}$/;
+const shaPattern = /^[a-f0-9]{64}$/;
+const styleSmokeTests = [
+  'search, pagination, collection, playback, lyrics, queue and local favorites',
+  'the now-playing page opens as the immersive stage',
+  'the bottom dock is one capsule of pages',
+  'mobile navigation stays above the page',
+  'Back closes what is on top first',
+  'PWA manifest, offline page and application icons are available'
+].join('|');
 
 function committedPaths(repo, names) {
   const tracked = read('git', ['ls-tree', '-r', '--name-only', 'HEAD'], repo).split('\n');
@@ -53,7 +75,7 @@ function checkRepo(repo) {
   run('git', ['fetch', 'origin'], repo);
   run('git', ['merge-base', '--is-ancestor', 'origin/main', 'HEAD'], repo);
   const commit = read('git', ['rev-parse', 'HEAD'], repo);
-  if (!/^[a-f0-9]{40}$/.test(commit)) throw Error('Invalid commit');
+  if (!commitPattern.test(commit)) throw Error('Invalid commit');
   return commit;
 }
 function npm(stage, args) {
@@ -69,100 +91,277 @@ function dependencies(repo, exported) {
   } else npm(exported, ['ci']);
 }
 
-let phase = 'transport';
-try {
-  // Fail before expensive tests if transport or sudo is unavailable.
-  if (!flags.has('--prepare-only')) run('ssh', ['-o', 'ConnectTimeout=8', host, 'sudo -n true && echo DEPLOY_TRANSPORT_OK']);
-  phase = 'source';
-  const musicCommit = checkRepo(root);
-  const loginCommit = checkRepo(loginRoot);
-  const id = 'echo-' + new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14) + '-' + musicCommit.slice(0, 8);
+async function publicReceipt(id = 'current') {
+  const response = await fetch(origin + '/__deployment.json?check=' + id, { cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw Error('Public deployment receipt unavailable: HTTP ' + response.status);
+  const current = await response.json();
+  if (!releaseIdPattern.test(current.id) || !commitPattern.test(current.musicCommit) || !commitPattern.test(current.loginCommit)) {
+    throw Error('Invalid public deployment receipt');
+  }
+  return current;
+}
+
+function sameRelease(a, b) {
+  return Boolean(a && b && a.id === b.id && a.musicCommit === b.musicCommit && a.loginCommit === b.loginCommit);
+}
+
+function newManifest(musicCommit, loginCommit) {
+  const createdAt = new Date().toISOString();
+  const id = 'echo-' + createdAt.replace(/[-:TZ.]/g, '').slice(0, 14) + '-' + musicCommit.slice(0, 8);
+  return { schema: 1, id, musicCommit, loginCommit, createdAt };
+}
+
+function testPlan(musicCommit, loginCommit, base) {
+  if (flags.has('--full') || base?.loginCommit !== loginCommit) return { account: true, browser: 'full' };
+  let changed = [];
+  try {
+    changed = read('git', ['diff', '--name-only', '--no-renames', '-z', base.musicCommit, musicCommit, '--']).split('\0').filter(Boolean);
+  } catch { /* An unknown production source keeps the complete browser suite. */ }
+  const stylesOnly = changed.length > 0 && changed.every(file => /^src\/frontend\/styles\/[^/]+\.css$/.test(file));
+  return { account: false, browser: stylesOnly ? 'styles' : 'full' };
+}
+
+function writePackage(stage, manifest, base, tested, plan) {
+  const pack = path.join(stage, 'release');
+  fs.writeFileSync(path.join(pack, 'release.json'), JSON.stringify({ ...manifest, base }, null, 2));
+  const archive = path.join(stage, manifest.id + '.tar.gz');
+  run('tar', ['-czf', archive, '-C', pack, 'music', 'login', 'ops', 'release.json']);
+  const { id, musicCommit, loginCommit, createdAt } = manifest;
+  const receipt = { schema: 2, id, musicCommit, loginCommit, createdAt, archive, sha256: hash(archive), base, tested, plan };
+  const receiptPath = path.join(stage, 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2));
+  if (tested) console.log('TESTED_RELEASE_RECEIPT', receiptPath);
+  else console.log('PACKAGE_VERIFIED', archive, receipt.sha256);
+  return receipt;
+}
+
+function prepareRelease(musicCommit, loginCommit, base) {
+  const manifest = newManifest(musicCommit, loginCommit);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-publish-'));
-  console.log('Release:', id, '\nExact source:', musicCommit, loginCommit, '\nWork directory:', stage);
+  console.log('Release:', manifest.id, '\nExact source:', musicCommit, loginCommit, '\nWork directory:', stage);
   const helpers = ['deploy-echo.cjs', 'release-mail-check.cjs', 'account-migrations.cjs', 'music-source-config.cjs', 'music-egress.cjs', 'recording-match.cjs', 'verify-music-egress.cjs', 'verify-login-protection.cjs', 'verify-account-session.cjs', 'verify-listen-session.cjs', 'verify-membership-session.cjs', 'verify-social-playlist-session.cjs', 'install-client-downloads.cjs', 'sync-client-downloads.mjs', 'verify-client-downloads.cjs', 'run-echo-release.sh'];
   exportCommit(root, 'music', [...runtime, ...checkFiles, ...helpers.map(name => 'ops/scripts/' + name)], stage);
-  exportCommit(loginRoot, 'login', [...loginRuntime, ...checkFiles], stage);
+  const plan = testPlan(musicCommit, loginCommit, base);
+  exportCommit(loginRoot, 'login', [...loginRuntime, ...(plan.account ? checkFiles : [])], stage);
   const pack = path.join(stage, 'release');
   copyPaths(path.join(stage, 'music'), path.join(pack, 'music'), runtime);
   copyPaths(path.join(stage, 'login'), path.join(pack, 'login'), loginRuntime);
   fs.mkdirSync(path.join(pack, 'ops'));
   for (const name of helpers) fs.copyFileSync(path.join(stage, 'music/ops/scripts', name), path.join(pack, 'ops', name));
-  const manifest = { schema: 1, id, musicCommit, loginCommit, createdAt: new Date().toISOString(), files: fileHashes(pack) };
-  fs.writeFileSync(path.join(pack, 'release.json'), JSON.stringify(manifest, null, 2));
-  if (!flags.has('--prepare-only')) {
+  manifest.files = fileHashes(pack);
+  if (!prepareOnly) {
     phase = 'tests';
     dependencies(root, path.join(stage, 'music'));
-    dependencies(loginRoot, path.join(stage, 'login'));
-    // npm ci does not reliably generate the Prisma client in a clean export.
-    // Generate from the exported schema without loading the developer's .env/DB.
-    npm(path.join(stage, 'login'), ['exec', '--', 'prisma', 'generate']);
+    if (plan.account) {
+      dependencies(loginRoot, path.join(stage, 'login'));
+      // Generate from the exported schema without loading the developer's .env/DB.
+      npm(path.join(stage, 'login'), ['exec', '--', 'prisma', 'generate']);
+      npm(path.join(stage, 'login'), ['run', 'test:run', '--', '--fileParallelism=false']);
+    } else console.log('ACCOUNT_TESTS_REUSED', loginCommit, base.id);
     npm(path.join(stage, 'music'), ['exec', '--', 'tsc', '--noEmit']);
-    // Keep file-level DB setup independent without exhausting SQLite/Windows I/O.
-    // Tests that intentionally issue concurrent requests still run unchanged.
-    npm(path.join(stage, 'login'), ['run', 'test:run', '--', '--fileParallelism=false']);
     npm(path.join(stage, 'music'), ['run', 'test:run', '--', '--fileParallelism=false']);
     // Browser timing and chunk loading must exercise a fixed production build, not dev compilation/HMR.
     npm(path.join(stage, 'music'), ['run', 'build']);
-    npm(path.join(stage, 'music'), ['run', 'test:e2e']);
+    console.log('BROWSER_TEST_PLAN', plan.browser);
+    npm(path.join(stage, 'music'), ['run', 'test:e2e', ...(plan.browser === 'styles' ? ['--', '--grep', styleSmokeTests] : [])]);
   }
-  const archive = path.join(stage, id + '.tar.gz');
   phase = 'package';
-  run('tar', ['-czf', archive, '-C', pack, 'music', 'login', 'ops', 'release.json']);
-  const digest = hash(archive);
-  fs.writeFileSync(path.join(stage, 'receipt.json'), JSON.stringify({ id, musicCommit, loginCommit, archive, sha256: digest }, null, 2));
-  if (flags.has('--prepare-only')) { console.log('PACKAGE_VERIFIED', archive, digest); process.exit(0); }
-  const remote = '/home/aiops/releases/' + id;
-  phase = 'upload';
-  run('ssh', [host, 'mkdir -p ' + remote]);
-  run('scp', [archive, host + ':' + remote + '/release.tar.gz']);
-  // The transport hash is checked before any release code is extracted/executed.
-  run('ssh', [host, 'cd ' + remote + ' && echo "' + digest + '  release.tar.gz" | sha256sum -c - && tar -xzf release.tar.gz && /bin/bash -n ops/run-echo-release.sh && /usr/bin/node --check ops/deploy-echo.cjs && /usr/bin/node --check ops/verify-account-session.cjs && /usr/bin/node --check ops/verify-listen-session.cjs && /usr/bin/node --check ops/verify-membership-session.cjs && /usr/bin/node --check ops/verify-social-playlist-session.cjs && /usr/bin/node --check ops/account-migrations.cjs && (umask 077; nohup /bin/bash ' + remote + '/ops/run-echo-release.sh > job.log 2>&1 < /dev/null & echo DEPLOY_PID=$!)']);
-  phase = 'server';
-  const deadline = Date.now() + 15 * 60 * 1000;
-  let complete = false;
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 5000));
-    let result;
-    try { result = read('ssh', ['-o', 'ConnectTimeout=8', host, 'test ! -f ' + remote + '/result.json || sudo -n cat ' + remote + '/result.json']); }
-    catch { console.log('Cannot read server status over SSH; the detached job continues. Waiting for the next status check.'); }
-    if (result) {
-      const state = JSON.parse(result);
-      if (state.id !== id || state.status !== 'success') throw Error('Server release failed; previous services restored where necessary. Log: ' + remote + '/job.log');
-      if (state.mailStatus === 'auth-warning') console.warn('SMTP_AUTH_WARNING: provider rejected previously verified credentials; mail delivery may be affected.');
-      complete = true;
-      break;
-    }
-    try {
-      const probe = await fetch(origin + '/__deployment.json?check=' + id, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-      const receipt = await probe.json();
-      if (receipt.id === id) console.log('New release is serving; awaiting completed server checks.');
-    } catch { /* The old release can legitimately have no receipt yet. */ }
-    console.log('SERVER_DEPLOYMENT_RUNNING', id);
+  return writePackage(stage, manifest, base, !prepareOnly, plan);
+}
+
+function loadReceipt(file) {
+  const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (receipt.schema !== 2 || receipt.tested !== true || !releaseIdPattern.test(receipt.id) ||
+      !commitPattern.test(receipt.musicCommit) || !commitPattern.test(receipt.loginCommit) || !shaPattern.test(receipt.sha256)) {
+    throw Error('Expected a tested release receipt from --check-only or a normal release');
   }
-  if (!complete) throw Error('Timed out waiting for the server result. Do not start a second release; inspect the detached job first: ' + remote);
-  phase = 'verify';
-  const response = await fetch(origin + '/__deployment.json?check=' + id, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
-  const receipt = await response.json();
-  if (!response.ok || receipt.id !== id || receipt.musicCommit !== musicCommit || receipt.loginCommit !== loginCommit) throw Error('Public deployment receipt does not match the requested release');
-  console.log('PRODUCTION_VERIFIED', origin, id);
-  if (flags.has('--push')) {
-    phase = 'github';
-    run('git', ['push', 'origin', loginCommit + ':refs/heads/main'], loginRoot);
-    run('git', ['push', 'origin', musicCommit + ':refs/heads/main'], root);
-    for (const [repo, expected] of [[loginRoot, loginCommit], [root, musicCommit]]) {
-      if (read('git', ['ls-remote', 'origin', 'refs/heads/main'], repo).split(/\s/)[0] !== expected) throw Error('GitHub branch verification failed');
+  receipt.archive = path.join(path.dirname(file), receipt.id + '.tar.gz');
+  if (hash(receipt.archive) !== receipt.sha256) throw Error('Tested release package checksum mismatch');
+  const manifest = JSON.parse(read('tar', ['-xOf', receipt.archive, 'release.json']));
+  if (manifest.schema !== 1 || !sameRelease(receipt, manifest) || receipt.createdAt !== manifest.createdAt) {
+    throw Error('Tested release manifest differs from receipt');
+  }
+  receipt.base = manifest.base;
+  return receipt;
+}
+
+function retryPackage(receipt) {
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-publish-'));
+  const pack = path.join(stage, 'release');
+  fs.mkdirSync(pack);
+  run('tar', ['-xf', receipt.archive, '-C', pack]);
+  const previous = JSON.parse(fs.readFileSync(path.join(pack, 'release.json'), 'utf8'));
+  const manifest = { ...newManifest(receipt.musicCommit, receipt.loginCommit), files: previous.files };
+  if (manifest.id === receipt.id) throw Error('Release ID is still in use; resume in a second');
+  console.log('RETRY_TESTED_RELEASE', receipt.id, '=>', manifest.id);
+  return writePackage(stage, manifest, receipt.base, true, receipt.plan);
+}
+
+const remotePath = id => '/home/aiops/releases/' + id;
+function ssh(args, capture = false) {
+  const command = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, args];
+  return capture ? read('ssh', command) : run('ssh', command);
+}
+
+function remoteState(id) {
+  const remote = remotePath(id);
+  const state = ssh('if test -f ' + remote + '/result.json; then sudo -n cat ' + remote +
+    '/result.json; elif test -d ' + remote + '/launch || test -f ' + remote +
+    '/job.log; then printf running; else printf pending; fi', true);
+  if (state === 'pending' || state === 'running') return { status: state };
+  const result = JSON.parse(state);
+  if (result.id !== id || !['success', 'failed'].includes(result.status)) throw Error('Invalid server release result');
+  return result;
+}
+
+function launchRelease(receipt) {
+  const remote = remotePath(receipt.id);
+  const upload = 'upload-' + crypto.randomBytes(8).toString('hex') + '.tar.gz';
+  ssh('mkdir -p ' + remote);
+  run('scp', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', receipt.archive, host + ':' + remote + '/' + upload]);
+
+  // Claim the release ID before extracting it. Concurrent resumes cannot overwrite the running job.
+  ssh('cd ' + remote + ' && echo "' + receipt.sha256 + '  ' + upload + '" | sha256sum -c - && ' +
+    'test ! -e result.json && test ! -e job.log && mkdir launch && ' +
+    'if mv ' + upload + ' release.tar.gz && tar -xzf release.tar.gz && /bin/bash -n ops/run-echo-release.sh && ' +
+    '(for file in ops/*.cjs; do /usr/bin/node --check "$file" || exit 1; done); then ' +
+    'umask 077; nohup /bin/bash ' + remote + '/ops/run-echo-release.sh > job.log 2>&1 < /dev/null & echo DEPLOY_PID=$!; ' +
+    'else rmdir launch; exit 1; fi');
+}
+
+async function waitForServer(id, state) {
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (state.status === 'running' && Date.now() < deadline) {
+    console.log('SERVER_DEPLOYMENT_RUNNING', id);
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    try {
+      state = remoteState(id);
+    } catch {
+      console.log('Cannot read server status; continuing to wait for the detached job.');
     }
-    const notes = path.join(stage, 'release-notes.md');
-    const releaseDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(manifest.createdAt));
-    fs.writeFileSync(notes, `网站版本已通过候选与正式环境验收。\n\n[打开唱片行](${origin}) · [Windows / Android 客户端下载](${origin}/#/download)\n\n本附件是网站与账户服务的完整源码发布包，客户端安装包请使用上面的下载页。源码包不包含生产环境文件、数据库、头像或凭证。\n\n## 源码与校验\n\n- 发布编号：\`${id}\`\n- 音乐与前端：[\`${musicCommit.slice(0, 7)}\`](https://github.com/guangtw/miningqwqmusic/commit/${musicCommit})\n- 账户服务：[\`${loginCommit.slice(0, 7)}\`](https://github.com/guangtw/miningqwqlogin/commit/${loginCommit})\n- 发布包 SHA-256：\`${digest}\`\n`);
-    run('gh', ['release', 'create', id, '--repo', 'guangtw/miningqwqmusic', '--target', musicCommit, '--title', 'Mining唱片行 · 网站更新 ' + releaseDate, '--notes-file', notes, archive]);
-    console.log('GITHUB_AND_PRODUCTION_VERIFIED');
+  }
+  if (state.status === 'failed') throw Error('Server release failed. Log: ' + remotePath(id) + '/job.log');
+  if (state.status !== 'success') throw Error('Server outcome is unknown; resume the same receipt: ' + remotePath(id));
+  if (state.mailStatus === 'auth-warning') console.warn('SMTP_AUTH_WARNING: provider rejected previously verified credentials; mail delivery may be affected.');
+}
+
+function checkBase(receipt, current) {
+  if (receipt.base && !sameRelease(receipt.base, current)) {
+    throw Object.assign(new Error('Production changed since local verification; start a fresh release'), { code: 'BASE_CHANGED' });
+  }
+}
+
+function releaseOnGitHub(id) {
+  try {
+    return JSON.parse(read('gh', ['api', 'repos/guangtw/miningqwqmusic/releases/tags/' + id]));
+  } catch (error) {
+    if (/\(HTTP 404\)/.test(String(error.stderr))) return null;
+    throw error;
+  }
+}
+
+function publishGitHub(receipt) {
+  const { id, archive, musicCommit, loginCommit, createdAt, sha256 } = receipt;
+  for (const [repo, commit] of [[loginRoot, loginCommit], [root, musicCommit]]) {
+    const remoteCommit = () => read('git', ['ls-remote', 'origin', 'refs/heads/main'], repo).split(/\s/)[0];
+    if (remoteCommit() !== commit) {
+      run('git', ['push', 'origin', commit + ':refs/heads/main'], repo);
+      if (remoteCommit() !== commit) throw Error('GitHub branch verification failed');
+    }
+  }
+  let release = releaseOnGitHub(id);
+  if (!release) {
+    const notes = path.join(path.dirname(archive), 'release-notes.md');
+    const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(createdAt));
+    fs.writeFileSync(notes, [
+      '网站版本已通过候选与正式环境验收。',
+      '',
+      '[打开唱片行](' + origin + ') · [客户端下载](' + origin + '/#/download)',
+      '',
+      '附件包含网站与账户服务源码。客户端安装包见下载页。',
+      '',
+      '- 发布编号 ' + id,
+      '- [音乐与前端 ' + musicCommit.slice(0, 7) + '](https://github.com/guangtw/miningqwqmusic/commit/' + musicCommit + ')',
+      '- [账户服务 ' + loginCommit.slice(0, 7) + '](https://github.com/guangtw/miningqwqlogin/commit/' + loginCommit + ')',
+      '- 发布包 SHA-256 ' + sha256,
+    ].join('\n'));
+    run('gh', ['release', 'create', id, '--repo', 'guangtw/miningqwqmusic', '--target', musicCommit,
+      '--title', 'Mining唱片行 · 网站更新 ' + date, '--notes-file', notes, archive]);
+    release = releaseOnGitHub(id);
+  }
+  const tag = read('git', ['ls-remote', 'origin', 'refs/tags/' + id, 'refs/tags/' + id + '^{}']);
+  if (!release || release.draft || tag.split('\n').at(-1).split(/\s/)[0] !== musicCommit) throw Error('GitHub release tag verification failed');
+  const releaseAsset = item => item?.assets.find(asset => asset.name === path.basename(archive));
+  if (!releaseAsset(release)) {
+    run('gh', ['release', 'upload', id, archive, '--repo', 'guangtw/miningqwqmusic']);
+    release = releaseOnGitHub(id);
+  }
+  const asset = releaseAsset(release);
+  if (asset?.state !== 'uploaded' || asset.digest !== 'sha256:' + sha256) throw Error('GitHub release asset checksum mismatch');
+  console.log('GITHUB_AND_PRODUCTION_VERIFIED');
+}
+
+let phase = 'source';
+let receipt;
+try {
+  if (resumePath) receipt = loadReceipt(resumePath);
+  if (!prepareOnly && !checkOnly && !receipt?.verified) {
+    phase = 'transport';
+    ssh('sudo -n true && echo DEPLOY_TRANSPORT_OK');
+  }
+  phase = 'source';
+  const musicCommit = checkRepo(root);
+  const loginCommit = checkRepo(loginRoot);
+  if (receipt && (receipt.musicCommit !== musicCommit || receipt.loginCommit !== loginCommit)) {
+    throw Error('Checked-out music and account commits differ from the tested receipt');
+  }
+  if (!receipt) {
+    const base = prepareOnly ? null : await publicReceipt().catch(() => null);
+    receipt = prepareRelease(musicCommit, loginCommit, base);
+  }
+
+  if (!prepareOnly && !checkOnly) {
+    if (!receipt.verified) {
+      phase = 'server';
+      let state = remoteState(receipt.id);
+      if (state.status === 'failed' && resumePath) {
+        if (!receipt.base) throw Error('Original production version was unavailable; check rollback before a fresh release');
+        checkBase(receipt, await publicReceipt());
+        const log = remotePath(receipt.id) + '/job.log';
+        const rollback = ssh('if sudo -n grep -q ROLLBACK_REQUIRES_ATTENTION ' + log +
+          '; then printf unsafe; elif test "$?" = 1; then printf safe; else exit 1; fi', true);
+        if (rollback !== 'safe') throw Error('Rollback requires attention. Log: ' + log);
+        receipt = retryPackage(receipt);
+        state = remoteState(receipt.id);
+      }
+      if (state.status === 'pending') {
+        if (receipt.base) checkBase(receipt, await publicReceipt());
+        phase = 'upload';
+        launchRelease(receipt);
+        state = { status: 'running' };
+      }
+      phase = 'server';
+      await waitForServer(receipt.id, state);
+    }
+    phase = 'verify';
+    if (!sameRelease(receipt, await publicReceipt(receipt.id))) throw Error('Public deployment receipt does not match the requested release');
+    receipt.verified = true;
+    const file = path.join(path.dirname(receipt.archive), 'receipt.json');
+    const temporary = file + '.' + process.pid + '.tmp';
+    fs.writeFileSync(temporary, JSON.stringify(receipt, null, 2));
+    fs.renameSync(temporary, file);
+    console.log('PRODUCTION_VERIFIED', origin, receipt.id);
+    if (flags.has('--push')) {
+      phase = 'github';
+      publishGitHub(receipt);
+    }
   }
 } catch (error) {
   console.error('RELEASE_FAILED [' + phase + ']:', error.message);
-  if (phase === 'transport') console.error('Check the server /32 route and authorized SSH source range. Do not change sudo or disable host-key verification.');
-  else if (['source', 'tests', 'package', 'upload'].includes(phase)) console.error('This release has not changed production or pushed source.');
-  else if (phase === 'github') console.error('Production was verified. Complete the GitHub step using the same commits/package; do not redeploy.');
-  else console.error('Inspect the server job/result before starting another release. Only PRODUCTION_VERIFIED confirms a completed deployment.');
+  if (phase === 'transport') console.error('Check the server /32 route and authorized SSH source range.');
+  if (receipt?.tested && phase !== 'source' && error.code !== 'BASE_CHANGED') {
+    const file = path.join(path.dirname(receipt.archive), 'receipt.json');
+    console.error('Resume the same tested release with: npm run deploy:echo -- --push --resume "' + file + '"');
+  }
   process.exitCode = 1;
 }

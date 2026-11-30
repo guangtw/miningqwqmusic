@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { music, type PlayQualityLevel, type TrackQualityAvailability } from '../api';
@@ -22,6 +23,7 @@ const PANEL_W = 368;
  */
 export function QualityMenu({ plate = false, className = '' }: { plate?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
+  useBackClose(open, () => setOpen(false));
   const { mounted, state } = usePresence(open, 200);
   const chosen = useSyncExternalStore(subscribeSettings, () => getSettings().quality, () => getSettings().quality);
   const level = useStore(playerStore, (s) => s.level);

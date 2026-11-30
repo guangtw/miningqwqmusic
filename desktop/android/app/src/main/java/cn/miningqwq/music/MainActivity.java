@@ -262,7 +262,27 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
 
+    /**
+     * Back asks the page first (window.__qwqBack, see src/frontend/lib/systemBack.ts): it closes the
+     * topmost menu / sheet / fullscreen / now-playing layer, then steps back a page, then returns to the
+     * home tab. Only when the page answers "exit" (already on home with nothing open) does the app go to
+     * the background — never finish(), so playback keeps going. Pages without the hook (older site, error
+     * page, anything off-origin) fall back to plain WebView history.
+     */
     @Override public void onBackPressed() {
+        if (failed) { historyBack(); return; }
+        webView.evaluateJavascript(BACK_SCRIPT, value -> {
+            if (destroyed) return;
+            if ("\"handled\"".equals(value)) return;
+            if ("\"exit\"".equals(value)) moveTaskToBack(true);
+            else historyBack();
+        });
+    }
+
+    private static final String BACK_SCRIPT =
+            "(function(){try{return typeof window.__qwqBack==='function'?window.__qwqBack():'none'}catch(e){return 'none'}})()";
+
+    private void historyBack() {
         if (webView.canGoBack() && !failed) webView.goBack();
         else moveTaskToBack(true);
     }

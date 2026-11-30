@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useEffect, useRef } from 'react';
 import { coverOf } from '../api';
 import { artistNames, formatTime } from '../lib/format';
@@ -17,6 +18,7 @@ export function QueueDrawer() {
   const playing = useStore(playerStore, (s) => s.playing);
   const listRef = useRef<HTMLDivElement>(null);
   const close = () => uiStore.set({ queue: false });
+  useBackClose(open, close);
 
   useEffect(() => {
     if (!open) return;

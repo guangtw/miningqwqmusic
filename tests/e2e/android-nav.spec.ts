@@ -138,8 +138,7 @@ test('the bottom dock is one capsule of pages plus one circle for the mini playe
   await expect.poll(() => hash(page)).toBe(`#/search?q=${encodeURIComponent('晨光')}`);
   await expect(page.locator('.search-songs .track')).toHaveCount(2);
 
-  await page.goBack();
-  await expect.poll(() => hash(page)).toBe('#/search');
+  // 在搜索页里搜的词替换掉当前记录，返回一次就回到进搜索之前的首页（不用先退回空的搜索页）
   await page.goBack();
   await expect.poll(() => hash(page)).toBe('#/');
   await expect.poll(() => current(page)).toBe('home');
@@ -498,11 +497,10 @@ test('swiping the main area moves between neighbouring top-level pages', async (
   await swipeRight(page, 600);
   await expect.poll(() => hash(page)).toBe('#/library');
 
-  // 返回键按来时的顺序退回去
+  // 一级页面之间切换不压历史：不管来回划了几页，返回一次就回首页（lib/systemBack.ts）
   await page.goBack();
-  await expect.poll(() => hash(page)).toBe('#/search');
-  await page.goBack();
-  await expect.poll(() => hash(page)).toBe('#/library');
+  await expect.poll(() => hash(page)).toBe('#/');
+  await expect.poll(() => current(page)).toBe('home');
 });
 
 test('vertical scroll, horizontal rails, screen edges, inputs and detail pages keep their own gestures', async ({ page }) => {

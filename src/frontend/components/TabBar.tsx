@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { nav } from '../config/site';
-import { useRoute } from '../lib/router';
+import { navigateTab, useRoute } from '../lib/router';
 import { useStore } from '../lib/store';
 import { currentTrack, playerStore } from '../player/player';
 import { Icon, type IconName } from './Icon';
@@ -151,6 +151,12 @@ export function TabBar() {
                 style={{ '--i': i } as CSSProperties}
                 aria-current={section === t.key ? 'page' : undefined}
                 aria-label={min && i === curIndex ? `${n.label}（展开导航）` : undefined}
+                onClick={(e) => {
+                  // 一级页面之间切换不往历史里压：返回键一次回首页，再一次退到后台（router.navigateTab）
+                  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  navigateTab(n.to);
+                }}
               >
                 <Icon name={t.icon} />
                 <span className="dock-label">{n.label}</span>

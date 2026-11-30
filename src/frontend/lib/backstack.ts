@@ -3,6 +3,9 @@
 // 1. 正在播放页、全屏歌词这类全屏浮层各占一条历史记录（URL 不变），系统返回先关浮层，不会直接退出网站。
 // 2. iOS / 安卓的侧滑返回自带一段「上一页滑进来」的动画，浏览器已经把旧页面画出来了，
 //    这时再播自己的切页过渡就会先跳回首页、再从头演一遍。能判断出是系统手势时就不播。
+// 3. 菜单、抽屉、对话框这类「轻浮层」不占历史记录（关的途径太多：点外面、点菜单项跳页……占了记录就会留下一按没反应的空返回），
+//    只登记在 soft 里：安卓返回键（见 systemBack.ts）先关最上面那个；浏览器自己后退（老版安卓壳、iOS 侧滑）时一起关掉。
+import { useEffect, useRef } from 'react';
 import { isIOS } from './device';
 
 interface Layer {
@@ -11,6 +14,7 @@ interface Layer {
 }
 
 const layers: Layer[] = [];
+const soft: { close: () => void }[] = [];
 // 编号随时间递增：刷新页面后历史里还留着旧记录的编号，新开的浮层编号要比它们大
 let seq = Date.now();
 /** 自己调 history.back() 关浮层时，关完要接着做的事（例如跳到别的页面） */
@@ -33,6 +37,8 @@ function onPopState(e: PopStateEvent) {
   const instant = !!ua || (isIOS() && performance.now() - edgeTouchAt < 1200);
   if (instant) uaTransitionAt = performance.now();
   const depth = (history.state as { layer?: number } | null)?.layer ?? 0;
+  // 浏览器自己后退时（不是 systemBack 先关了轻浮层）：轻浮层都收起，免得页面换了、菜单还挂在上面
+  for (const s of soft.slice().reverse()) s.close();
   while (layers.length && layers[layers.length - 1].id > depth) layers.pop()!.close(instant);
   const next = after;
   after = null;
@@ -77,3 +83,38 @@ export function dropLayer(id: number) {
 }
 
 export const hasLayer = (id: number) => layers.some((l) => l.id === id);
+
+/** 关掉最上面那层全屏浮层（走历史记录，和系统返回一样）；没有浮层返回 false */
+export function closeTopLayer(): boolean {
+  const top = layers[layers.length - 1];
+  if (!top) return false;
+  popLayer(top.id);
+  return true;
+}
+
+/** 关掉最上面那个轻浮层；没有返回 false */
+export function closeTopSoft(): boolean {
+  const top = soft[soft.length - 1];
+  if (!top) return false;
+  top.close();
+  // close 一般会让组件把自己注销；万一没注销（关不掉的状态），也别让返回键卡死在它上面
+  const at = soft.indexOf(top);
+  if (at >= 0) soft.splice(at, 1);
+  return true;
+}
+
+/** 菜单 / 抽屉 / 对话框：开着时登记成轻浮层，系统返回先关它 */
+export function useBackClose(open: boolean, close: () => void) {
+  const ref = useRef(close);
+  ref.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const entry = { close: () => ref.current() };
+    soft.push(entry);
+    return () => {
+      const at = soft.indexOf(entry);
+      if (at >= 0) soft.splice(at, 1);
+    };
+  }, [open]);
+}
+

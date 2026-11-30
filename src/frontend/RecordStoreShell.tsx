@@ -14,10 +14,13 @@ import { currentTrack, next, playerStore, prev, seek, toggle } from './player/pl
 import { uiStore } from './player/ui';
 import { TabBar } from './components/TabBar';
 import { useSwipeNav } from './lib/swipeNav';
+import { installEdgeBack } from './lib/systemBack';
 
 const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
 
 function useShortcuts() {
+  // 系统返回（安卓返回键调 window.__qwqBack）+ iPhone 主屏幕 App 的左边缘返回手势
+  useEffect(() => installEdgeBack(), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;

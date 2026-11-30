@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { coverOf } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
+import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { useBakedArt } from '../lib/bakedArt';
 import { BeatFollower, beatMapOf, energyAt, type BeatMap } from '../lib/beats';
 import { activeLineIndex, displayLines, isUnsynced, lineProgress, splitCredits, type DisplayLine } from '../lib/lrc';
@@ -360,8 +361,12 @@ export function Immersive({ open }: { open: boolean }) {
 
   // ---- 全屏：只剩舞台和歌词。F 键或双击进出，Esc 退出；浏览器不给全屏（WebView）时就在页面里铺满 ----
   const [hint, setHint] = useState(false);
+  // 全屏也是一层浮层（占一条历史记录）：系统返回 / iOS 侧滑先退全屏，再收起正在播放页
+  const bareLayer = useRef(0);
   const enterBare = () => {
+    if (bareRef.current) return;
     bareRef.current = true;
+    bareLayer.current = pushLayer(() => leaveBare());
     setBare(true);
     setHint(true);
     setCursorOff(false);
@@ -371,6 +376,10 @@ export function Immersive({ open }: { open: boolean }) {
     if (el.requestFullscreen && !document.fullscreenElement) el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
   };
   const exitBare = () => {
+    if (hasLayer(bareLayer.current)) popLayer(bareLayer.current);
+    else leaveBare();
+  };
+  const leaveBare = () => {
     bareRef.current = false;
     setBare(false);
     setCursorOff(false);
@@ -386,12 +395,15 @@ export function Immersive({ open }: { open: boolean }) {
   }, [hint]);
   useEffect(() => {
     if (!open) {
-      if (bareRef.current) exitBare();
+      if (bareRef.current) {
+        dropLayer(bareLayer.current);
+        leaveBare();
+      }
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (el.closest('input, textarea, [contenteditable="true"]') || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target instanceof Element ? e.target : null;
+      if (el?.closest('input, textarea, [contenteditable="true"]') || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         toggleBare();

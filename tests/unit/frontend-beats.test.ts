@@ -108,13 +108,15 @@ describe('BeatFollower', () => {
     beats: { t: [0, 500, 1000, 1500, 2000, 2500, 3000, 3500], s: [1, 0.5, 0.5, 0.5, 1, 0.5, 0.5, 0.5], down: [1, 0, 0, 0, 1, 0, 0, 0] },
   })!;
 
-  it('turns beats into an attack-hold-release envelope, with downbeats on their own channel', () => {
+  it('turns beats into a soft attack-release envelope, with downbeats on their own channel', () => {
     const f = new BeatFollower();
     f.setMap(map);
     f.update(1990, true);
     const hit = f.update(2001, true);
     expect(hit.hit).toEqual({ strength: 1, accent: true });
-    const peak = f.update(2040, true);
+    // 软起：40ms 时还没到顶，90ms 才到
+    expect(f.update(2040, true).kick).toBeLessThan(0.7);
+    const peak = f.update(2090, true);
     expect(peak.kick).toBeCloseTo(1, 2);
     expect(peak.accent).toBeGreaterThan(0.9);
     const later = f.update(2200, true);

@@ -202,16 +202,20 @@ test('the record can be grabbed and tilted, and springs back when let go', async
   const stage = await openStage(page);
   test.skip(await stage.evaluate((el) => el.classList.contains('no-gl')), '没有 WebGL');
   await page.waitForTimeout(2500);
-  const tilt = () => page.evaluate(() => (window as unknown as { __stage: { parallax: { tiltY: number } } }).__stage.parallax.tiltY);
+  // 漂浮歌词层和唱片共用舞台的倾角，正式构建里也能从 DOM 观察到回弹。
+  const yawDegrees = () => stage.locator('.im-float').evaluate((el) => {
+    const angle = (el as HTMLElement).style.transform.match(/rotateY\(([-\d.]+)deg\)/);
+    return Math.abs(Number(angle?.[1]));
+  });
   // 唱片在左边三分之一处
   await page.mouse.move(440, 380);
   await expect(stage).toHaveAttribute('data-over', 'disc');
   await page.mouse.down();
   await page.mouse.move(640, 380, { steps: 10 });
   await expect(stage).toHaveAttribute('data-over', 'drag');
-  expect(await tilt()).toBeGreaterThan(0.2);
+  await expect.poll(yawDegrees).toBeGreaterThan(1.4);
   await page.mouse.up();
-  await expect.poll(tilt, { timeout: 4000 }).toBeLessThan(0.08);
+  await expect.poll(yawDegrees, { timeout: 4000 }).toBeLessThan(0.8);
 });
 
 test('switching tracks swaps the record in from the side the next track comes from', async ({ page }, info) => {

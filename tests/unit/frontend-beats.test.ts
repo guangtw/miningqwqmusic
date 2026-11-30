@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beatIndexAt, detect } from '../../src/frontend/lib/beats';
+import { BeatFollower, beatIndexAt, detect, energyAt, parseServer, type BeatMap } from '../../src/frontend/lib/beats';
 
 const RATE = 4000;
 const HOP = 40;
@@ -59,10 +59,78 @@ describe('beat detection', () => {
   });
 
   it('beatIndexAt finds the first beat at or after a time', () => {
-    const map = { times: new Float32Array([100, 600, 1100]), strength: new Float32Array([1, 1, 1]) };
+    const map: BeatMap = { times: new Float32Array([100, 600, 1100]), strength: new Float32Array([1, 1, 1]), source: 'client' };
     expect(beatIndexAt(map, 0)).toBe(0);
     expect(beatIndexAt(map, 600)).toBe(1);
     expect(beatIndexAt(map, 601)).toBe(2);
     expect(beatIndexAt(map, 5000)).toBe(3);
+  });
+
+  it('detect also returns a normalised loudness envelope', () => {
+    const map = detect(kicks(20, 120), RATE, HOP)!;
+    expect(map.energy!.hopMs).toBe(250);
+    expect(map.energy!.v.length).toBe(80);
+    expect(Math.max(...map.energy!.v)).toBeLessThanOrEqual(1);
+    expect(energyAt(map, 10000)).toBeGreaterThan(0.3);
+  });
+});
+
+describe('server beat map (docs/beat-map-contract.md)', () => {
+  const ready = (over: Partial<{ t: number[]; s: number[]; down: number[] }> = {}) => ({
+    trackId: '1',
+    status: 'ready' as const,
+    version: 1,
+    durationMs: 10000,
+    bpm: 120,
+    beats: { t: [0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000], s: [1, 0.4, 0.6, 0.4, 1, 0.4, 0.6, 0.4, 1], down: [1, 0, 0, 0, 1, 0, 0, 0, 1], ...over },
+    energy: { hopMs: 500, v: [0.2, 0.4, 2] },
+  });
+
+  it('parses the columnar arrays and clamps values', () => {
+    const map = parseServer(ready())!;
+    expect(map.source).toBe('server');
+    expect(Array.from(map.down!)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    expect(map.energy!.v[2]).toBe(1);
+    expect(energyAt(map, 250)).toBeCloseTo(0.3, 5);
+  });
+
+  it('rejects data that breaks the contract so the client can analyse instead', () => {
+    expect(parseServer(ready({ s: [1] }))).toBeNull();
+    expect(parseServer(ready({ t: [0, 500, 400, 1500, 2000, 2500, 3000, 3500, 4000] }))).toBeNull();
+    // down 长度不对就当没有
+    expect(parseServer(ready({ down: [1, 0] }))!.down).toBeUndefined();
+  });
+});
+
+describe('BeatFollower', () => {
+  const map = parseServer({
+    trackId: '1', status: 'ready', version: 1, durationMs: 4000, bpm: 120,
+    beats: { t: [0, 500, 1000, 1500, 2000, 2500, 3000, 3500], s: [1, 0.5, 0.5, 0.5, 1, 0.5, 0.5, 0.5], down: [1, 0, 0, 0, 1, 0, 0, 0] },
+  })!;
+
+  it('turns beats into an attack-hold-release envelope, with downbeats on their own channel', () => {
+    const f = new BeatFollower();
+    f.setMap(map);
+    f.update(1990, true);
+    const hit = f.update(2001, true);
+    expect(hit.hit).toEqual({ strength: 1, accent: true });
+    const peak = f.update(2040, true);
+    expect(peak.kick).toBeCloseTo(1, 2);
+    expect(peak.accent).toBeGreaterThan(0.9);
+    const later = f.update(2200, true);
+    expect(later.kick).toBeLessThan(peak.kick);
+    expect(later.kick).toBeGreaterThan(0);
+    const weak = f.update(2540, true);
+    expect(weak.hit).toEqual({ strength: 0.5, accent: false });
+  });
+
+  it('does not replay skipped beats after a seek, and stays quiet when paused', () => {
+    const f = new BeatFollower();
+    f.setMap(map);
+    f.update(100, true);
+    const after = f.update(3200, true);
+    expect(after.hit).toBeNull();
+    expect(after.kick).toBe(0);
+    expect(f.update(3520, false).kick).toBe(0);
   });
 });

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { coverOf } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { useBakedArt } from '../lib/bakedArt';
-import { beatIndexAt, beatMapOf, type BeatMap } from '../lib/beats';
-import { activeLineIndex, displayLines, isUnsynced, lineProgress, splitCredits } from '../lib/lrc';
+import { BeatFollower, beatMapOf, energyAt, type BeatMap } from '../lib/beats';
+import { activeLineIndex, displayLines, isUnsynced, lineProgress, splitCredits, type DisplayLine } from '../lib/lrc';
 import { useMedia } from '../lib/motion';
 import { tintVars, useTint } from '../lib/palette';
 import { motionEnabled, updateSettings } from '../lib/settings';
@@ -21,13 +21,72 @@ import { SeekBar } from './SeekBar';
 const LEAD_MS = 220;
 /** 控件闲置多久后隐去 */
 const IDLE_MS = 2800;
-/** 底鼓包络的衰减时间常数（秒） */
-const KICK_TAU = 0.17;
+/** 全屏时鼠标不动多久后藏起光标 */
+const CURSOR_IDLE_MS = 1600;
+/** 两下点击算双击的间隔（触屏） */
+const DOUBLE_TAP_MS = 320;
+
+/** 宽屏（唱片在左、歌词在右）；和 stage.ts 的 split 布局对应 */
+const SPLIT_QUERY = '(min-width: 861px) and (min-aspect-ratio: 23/20)';
+
+/** 跟着 <html data-theme>（paper / night），没指定时跟随系统 */
+function useDark() {
+  const sys = useMedia('(prefers-color-scheme: dark)');
+  const [attr, setAttr] = useState(() => document.documentElement.dataset.theme);
+  useEffect(() => {
+    const root = document.documentElement;
+    const mo = new MutationObserver(() => setAttr(root.dataset.theme));
+    mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => mo.disconnect();
+  }, []);
+  return attr === 'night' || (attr !== 'paper' && sys);
+}
+
+/** 歌词切成「字」：汉字（和假名、谚文）一个一块；拉丁字母按词成块、词里再按字母切，换行只在词与词之间 */
+const TOKEN = /[⺀-鿿가-힯豈-﫿＀-￯]|[^\s⺀-鿿가-힯豈-﫿＀-￯]+|\s+/g;
+function tokens(text: string) {
+  const out: { word: string[] | null; space?: string }[] = [];
+  for (const m of text.match(TOKEN) ?? []) {
+    if (/^\s+$/.test(m)) out.push({ word: null, space: m });
+    else out.push({ word: Array.from(m) });
+  }
+  return out;
+}
+
+function Chars({ text }: { text: string }) {
+  let n = 0;
+  return (
+    <>
+      {tokens(text).map((tk, i) =>
+        tk.word ? (
+          <span className="w" key={i}>
+            {tk.word.map((ch, j) => (
+              <span className="c" key={j} style={{ '--i': n++ } as React.CSSProperties}>
+                {ch}
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span key={i}>{tk.space}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+interface Item {
+  key: string;
+  /** 相对当前句的位置：0 当前句，负数唱过的，正数没唱的 */
+  o: number;
+  line: DisplayLine | null;
+  text: string;
+  sub?: string;
+}
 
 /**
  * 沉浸舞台：正在播放页的默认样子。
- * 画面全在 lib/stage.ts 的一张 WebGL 画布里；这里管歌词、控件和节拍。
- * 歌词进度、节拍、画面都挂在同一条 rAF 上，React 只在换句时渲染。
+ * 画面全在 lib/stage.ts 的一张 WebGL 画布里；这里管歌词、控件、节拍和指针。
+ * 歌词进度、节拍、画面、歌词的浮动都挂在同一条 rAF 上，React 只在换句时渲染。
  */
 export function Immersive({ open }: { open: boolean }) {
   const track = useStore(playerStore, (s) => currentTrack(s));
@@ -38,24 +97,28 @@ export function Immersive({ open }: { open: boolean }) {
   const lyric = useStore(playerStore, (s) => s.lyric);
   const liked = useStore(libraryStore, (s) => (track ? track.id in s.favorites : false));
   const narrow = useMedia('(max-width: 860px)');
+  const split = useMedia(SPLIT_QUERY);
+  const dark = useDark();
   const tint = useTint(track ? coverOf(track) : undefined);
+  const still = !motionEnabled();
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<RecordStage | null>(null);
   const [glFailed, setGlFailed] = useState(false);
-  const curRef = useRef<HTMLDivElement>(null);
+  const floatRef = useRef<HTMLDivElement>(null);
+  const linesRef = useRef<HTMLDivElement>(null);
 
   const { lines } = useMemo(() => splitCredits(displayLines(lyric)), [lyric]);
   const unsynced = isUnsynced(lines);
   const [active, setActive] = useState(-1);
-  // 退场的那一句单独留一会儿，演完往上飘走
-  const [leaving, setLeaving] = useState<{ key: number; text: string } | null>(null);
+  const [bare, setBare] = useState(false);
 
   // ---- 舞台 ----
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const stage = RecordStage.create(canvas, { phone: narrow, still: !motionEnabled() });
+    const stage = RecordStage.create(canvas, { phone: narrow, still });
     if (!stage) {
       setGlFailed(true);
       return;
@@ -70,27 +133,46 @@ export function Immersive({ open }: { open: boolean }) {
       stage.destroy();
       stageRef.current = null;
     };
-  }, [narrow]);
+  }, [narrow]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    stageRef.current?.setLayout(split ? 'split' : 'stack', bare);
+  }, [split, bare, glFailed, narrow]);
+  useEffect(() => {
+    stageRef.current?.setTheme(dark ? 'dark' : 'light');
+  }, [dark, glFailed, narrow]);
 
   useEffect(() => {
     if (open) stageRef.current?.intro();
   }, [open]);
 
+  // ---- 换歌：唱片从哪边换上来，歌名、歌词跟着同一个方向走 ----
   const coverUrl = track ? sized(coverOf(track), 300) : undefined;
+  const shown = useRef<{ id: string; index: number } | null>(null);
+  const [dir, setDir] = useState<1 | -1>(1);
   useEffect(() => {
-    stageRef.current?.setCover(coverUrl);
-  }, [coverUrl, glFailed, narrow]);
+    const before = shown.current;
+    let d: -1 | 0 | 1 = 0;
+    if (before && track && before.id !== track.id && open) d = index >= before.index ? 1 : -1;
+    shown.current = track ? { id: track.id, index } : null;
+    if (d) setDir(d);
+    stageRef.current?.setCover(coverUrl, d);
+  }, [coverUrl, track?.id, glFailed, narrow]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ---- 节拍表：放到这首、地址就绪后另取一份分析；取不到就用歌词换句当鼓点 ----
+  // ---- 节拍表：放到这首、地址就绪后取（后端优先，退回前端自己算）；都取不到就用歌词换句当鼓点 ----
   const beats = useRef<{ id: string; map: BeatMap | null }>({ id: '', map: null });
+  const follower = useRef(new BeatFollower());
   useEffect(() => {
     if (!open || !track || loading) return;
     if (beats.current.id === track.id) return;
     const ctl = new AbortController();
     const id = track.id;
     beats.current = { id, map: null };
+    follower.current.setMap(null);
     beatMapOf(id, audioSource(), ctl.signal).then((map) => {
-      if (beats.current.id === id) beats.current = { id, map };
+      if (beats.current.id !== id) return;
+      beats.current = { id, map };
+      follower.current.setMap(map);
       document.documentElement.dataset.beat = map ? 'kick' : 'lyric';
     });
     return () => ctl.abort();
@@ -100,80 +182,166 @@ export function Immersive({ open }: { open: boolean }) {
     if (!open) beats.current = { id: '', map: null };
   }, [open]);
 
-  // ---- 一条 rAF：节拍包络 → 舞台；当前句 → 逐字点亮 ----
-  const live = useRef({ lines, unsynced, active: -1, playing });
+  // ---- 一条 rAF：节拍包络 → 舞台；当前句 → 逐字点亮；歌词层跟着唱片一起浮动 ----
+  const live = useRef({ lines, unsynced, active: -1, playing, chars: [] as HTMLElement[], lit: [] as number[] });
   live.current.lines = lines;
   live.current.unsynced = unsynced;
   live.current.playing = playing;
   useEffect(() => {
     if (!open) return;
     let id = 0;
-    let last = performance.now();
     let lastT = -1;
-    let beatIdx = 0;
-    let kick = 0;
-    let lastPulse = -1e9;
     const loop = (now: number) => {
       id = requestAnimationFrame(loop);
       if (document.hidden) return;
-      const dt = Math.min(0.1, (now - last) / 1000);
-      last = now;
       const L = live.current;
       // 换歌加载中 <audio> 还停在上一首的时间上，按新歌的 0 算
       const ps = playerStore.get();
       const t = L.playing && !ps.loading ? audioTime() : ps.position;
       const map = beats.current.map;
       const jumped = lastT < 0 || t < lastT - 60 || t > lastT + 1200;
-      kick *= Math.exp(-dt / KICK_TAU);
-      if (map) {
-        if (jumped) beatIdx = beatIndexAt(map, t);
-        while (beatIdx < map.times.length && map.times[beatIdx] <= t) {
-          const s = map.strength[beatIdx++];
-          if (!L.playing) continue;
-          kick = Math.max(kick, s);
-          if (s > 0.55 && t - lastPulse > 300) {
-            lastPulse = t;
-            stageRef.current?.pulse(0.55 + s * 0.45);
-          }
-        }
-      }
       lastT = t;
+      const f = follower.current;
 
       if (!L.unsynced && L.lines.length) {
         const i = activeLineIndex(L.lines, t + LEAD_MS);
         if (i !== L.active) {
-          const prevActive = L.active;
           L.active = i;
           setActive(i);
-          if (prevActive >= 0 && L.lines[prevActive] && !jumped) setLeaving({ key: prevActive, text: L.lines[prevActive].text });
           // 没有节拍表时，换句就是这首歌的「鼓点」
-          if (!map && L.playing && !jumped && i >= 0) {
-            kick = Math.max(kick, 0.75);
-            stageRef.current?.pulse(0.85);
+          if (!map && L.playing && !jumped && i >= 0) f.push(t, 0.8, true);
+        }
+        const p = lineProgress(L.lines, i, t + LEAD_MS);
+        const cur = linesRef.current?.querySelector<HTMLElement>('.im-l.cur');
+        cur?.style.setProperty('--p', `${(p * 100).toFixed(1)}%`);
+        // 逐字点亮：只改变了的那几个字
+        const chars = L.chars;
+        if (chars.length) {
+          const front = p * chars.length;
+          for (let k = 0; k < chars.length; k++) {
+            const v = Math.min(1, Math.max(0, front - k));
+            if (Math.abs(v - (L.lit[k] ?? -1)) > 0.004) {
+              L.lit[k] = v;
+              chars[k].style.setProperty('--l', v.toFixed(3));
+            }
           }
         }
-        curRef.current?.style.setProperty('--p', `${(lineProgress(L.lines, i, t + LEAD_MS) * 100).toFixed(1)}%`);
       }
-      stageRef.current?.frame(kick, L.playing);
+
+      const b = f.update(t, L.playing);
+      const stage = stageRef.current;
+      if (b.hit && stage && (b.hit.accent || b.hit.strength > 0.7)) stage.pulse(b.hit.accent ? 0.95 : 0.55 + b.hit.strength * 0.3);
+      stage?.frame({ kick: b.kick, accent: b.accent, energy: energyAt(map, t) ?? 0.6, playing: L.playing });
+
+      // 歌词层：和唱片同一套视差，慢慢地上下浮；跟着唱片被拖歪的方向侧一点
+      const fl = floatRef.current;
+      if (fl) {
+        const par = stage?.parallax ?? { x: 0, y: 0, tiltX: 0, tiltY: 0 };
+        const s = now / 1000;
+        const m = still ? 0 : 1;
+        const bob = (Math.sin(s * 0.55) * 5 + Math.sin(s * 1.35 + 1) * 1.4) * m;
+        const x = -par.x * 12 * m;
+        const y = (-par.y * 7 + bob) * m;
+        const ry = (par.x * 2.4 + par.tiltY * 7) * m;
+        const rx = (par.y * 1.8 - par.tiltX * 5) * m;
+        const rz = Math.sin(s * 0.3) * 0.22 * m;
+        fl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotateX(${rx.toFixed(3)}deg) rotateY(${ry.toFixed(3)}deg) rotateZ(${rz.toFixed(3)}deg)`;
+        fl.style.setProperty('--k', (b.kick * 0.7 + b.accent * 0.3).toFixed(3));
+      }
     };
     id = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(id);
-  }, [open]);
+  }, [open, still]);
 
   useEffect(() => {
     live.current.active = -1;
-    setLeaving(null);
+    setActive(-1);
   }, [lyric]);
-  useEffect(() => {
-    if (!leaving) return;
-    const t = setTimeout(() => setLeaving(null), 900);
-    return () => clearTimeout(t);
-  }, [leaving]);
 
-  // ---- 控件：动一下鼠标出现，闲置后隐去；触屏上点一下切换 ----
+  // ---- 歌词窗口：当前句前后几句，换句时整列往上滑（每句自己的位置，量出高度后用 transform 摆） ----
+  const showTitle = !lines.length || unsynced;
+  const items: Item[] = [];
+  if (track && !showTitle) {
+    if (active < 0) items.push({ key: 'pre', o: 0, line: null, text: track.name });
+    for (let i = Math.max(0, active - 2); i <= Math.min(lines.length - 1, active + 3); i++) {
+      const o = active < 0 ? i + 1 : i - active;
+      items.push({ key: `l${i}`, o, line: lines[i], text: lines[i].text, sub: lines[i].translation });
+    }
+  }
+  const placed = useRef(new Set<string>());
+  const placedBox = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const box = linesRef.current;
+    if (!box) return;
+    // 换了一首（整列是新的）：整列一起滑进来，每句不再单独浮上来
+    const fresh = placedBox.current !== box;
+    placedBox.current = box;
+    const place = (animate: boolean) => {
+      const els = Array.from(box.children) as HTMLElement[];
+      const sc = split ? 0.72 : 0.8;
+      const gap = split ? 26 : 16;
+      const info = els.map((el) => ({ el, o: Number(el.dataset.o), h: el.offsetHeight }));
+      const cur = info.find((x) => x.o === 0);
+      if (!cur) return;
+      const ys = new Map<HTMLElement, number>();
+      ys.set(cur.el, -cur.h / 2);
+      let up = -cur.h / 2;
+      for (const x of info.filter((x) => x.o < 0).sort((a, b) => b.o - a.o)) {
+        up -= gap + x.h * sc;
+        ys.set(x.el, up - (x.h - x.h * sc) / 2);
+      }
+      let down = cur.h / 2;
+      for (const x of info.filter((x) => x.o > 0).sort((a, b) => a.o - b.o)) {
+        ys.set(x.el, down + gap - (x.h - x.h * sc) / 2);
+        down += gap + x.h * sc;
+      }
+      const seen = placed.current;
+      const next = new Set<string>();
+      for (const x of info) {
+        const key = x.el.dataset.key!;
+        next.add(key);
+        const y = ys.get(x.el)!;
+        const s = x.o === 0 ? 1 : sc;
+        const a = x.o === 0 ? 1 : x.o === -1 ? 0.34 : x.o === 1 ? 0.46 : x.o === 2 && split ? 0.18 : 0;
+        const tf = `translate3d(0, ${y.toFixed(1)}px, 0) scale(${s})`;
+        if (!seen.has(key) && animate) {
+          // 新出现的那句从下面浮上来
+          x.el.style.transition = 'none';
+          x.el.style.transform = `translate3d(0, ${(y + (x.o > 0 ? 36 : -36)).toFixed(1)}px, 0) scale(${s})`;
+          x.el.style.opacity = '0';
+          void x.el.offsetWidth;
+          x.el.style.transition = '';
+        }
+        x.el.style.transitionDelay = animate ? `${Math.max(0, x.o) * 55}ms` : '0ms';
+        x.el.style.transform = tf;
+        x.el.style.opacity = String(a);
+      }
+      placed.current = next;
+    };
+    place(!fresh);
+    // 当前句的字
+    const cur = box.querySelector('.im-l.cur');
+    live.current.chars = cur ? (Array.from(cur.querySelectorAll('.c')) as HTMLElement[]) : [];
+    live.current.lit = [];
+    const ro = new ResizeObserver(() => place(false));
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [active, lines, split, showTitle, track?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- 控件：动一下鼠标出现，闲置后隐去；触屏上点一下切换。全屏时一概不出，只管光标 ----
   const [ui, setUi] = useState(true);
+  const [cursorOff, setCursorOff] = useState(false);
   const idle = useRef(0);
+  const cursorIdle = useRef(0);
+  const bareRef = useRef(bare);
+  bareRef.current = bare;
   const wake = () => {
+    if (bareRef.current) {
+      setCursorOff(false);
+      clearTimeout(cursorIdle.current);
+      cursorIdle.current = window.setTimeout(() => setCursorOff(true), CURSOR_IDLE_MS);
+      return;
+    }
     setUi(true);
     clearTimeout(idle.current);
     idle.current = window.setTimeout(() => setUi(false), IDLE_MS);
@@ -190,13 +358,104 @@ export function Immersive({ open }: { open: boolean }) {
     } else if (open) wake();
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onPointerMove = (e: React.PointerEvent) => {
-    if (e.pointerType !== 'mouse') return;
-    stageRef.current?.setPointer((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
+  // ---- 全屏：只剩舞台和歌词。F 键或双击进出，Esc 退出；浏览器不给全屏（WebView）时就在页面里铺满 ----
+  const [hint, setHint] = useState(false);
+  const enterBare = () => {
+    bareRef.current = true;
+    setBare(true);
+    setHint(true);
+    setCursorOff(false);
+    clearTimeout(cursorIdle.current);
+    cursorIdle.current = window.setTimeout(() => setCursorOff(true), CURSOR_IDLE_MS);
+    const el = document.documentElement;
+    if (el.requestFullscreen && !document.fullscreenElement) el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  };
+  const exitBare = () => {
+    bareRef.current = false;
+    setBare(false);
+    setCursorOff(false);
+    clearTimeout(cursorIdle.current);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     wake();
   };
-  const onStageTap = (e: React.PointerEvent) => {
-    if (e.pointerType === 'mouse') return;
+  const toggleBare = () => (bareRef.current ? exitBare() : enterBare());
+  useEffect(() => {
+    if (!hint) return;
+    const t = setTimeout(() => setHint(false), 2600);
+    return () => clearTimeout(t);
+  }, [hint]);
+  useEffect(() => {
+    if (!open) {
+      if (bareRef.current) exitBare();
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest('input, textarea, [contenteditable="true"]') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleBare();
+      } else if (e.key === 'Escape' && bareRef.current) {
+        // 只退全屏，不让正在播放页自己的 Esc（收起面板）也跟着响：这里在捕获阶段先接住
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        exitBare();
+      }
+    };
+    // 浏览器自己处理全屏里的 Esc（页面收不到按键），这里跟着退
+    const onFs = () => {
+      if (!document.fullscreenElement && bareRef.current) exitBare();
+    };
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('fullscreenchange', onFs);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('fullscreenchange', onFs);
+    };
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const root = document.documentElement;
+    if (bare) root.dataset.stageBare = '';
+    else delete root.dataset.stageBare;
+    return () => {
+      delete root.dataset.stageBare;
+    };
+  }, [bare]);
+
+  // ---- 指针：悬停 / 按下 / 拖动唱片交给舞台；点空白处切控件；双击进出全屏 ----
+  const lastTap = useRef({ t: 0, x: 0, y: 0 });
+  /** 最近一次在舞台上按下的是鼠标还是手指：触屏双击时浏览器还会补发一个 dblclick，不能再切一次 */
+  const lastKind = useRef('mouse');
+  const onPointerMove = (e: React.PointerEvent) => {
+    const stage = stageRef.current;
+    if (e.pointerType === 'mouse') {
+      stage?.pointerMove(e.clientX, e.clientY);
+      const root = rootRef.current;
+      if (root && stage) root.dataset.over = stage.dragging ? 'drag' : stage.hit(e.clientX, e.clientY) && (e.target as HTMLElement).classList.contains('im-hit') ? 'disc' : '';
+      wake();
+    } else if (stage?.dragging || e.buttons) stage?.pointerMove(e.clientX, e.clientY);
+  };
+  const onHitDown = (e: React.PointerEvent) => {
+    if (e.button > 0) return;
+    lastKind.current = e.pointerType;
+    if (stageRef.current?.pointerDown(e.clientX, e.clientY)) (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const onHitUp = (e: React.PointerEvent) => {
+    const stage = stageRef.current;
+    const dragged = stage?.pointerUp() ?? false;
+    if (e.pointerType !== 'mouse') stage?.pointerLeave();
+    if (rootRef.current?.dataset.over === 'drag') rootRef.current.dataset.over = 'disc';
+    if (dragged || e.pointerType === 'mouse') return;
+    // 触屏：点一下切控件；很快地再点一下是双击，进出全屏（控件状态回到点之前）
+    const now = performance.now();
+    const lt = lastTap.current;
+    if (now - lt.t < DOUBLE_TAP_MS && Math.hypot(e.clientX - lt.x, e.clientY - lt.y) < 40) {
+      lastTap.current = { t: 0, x: 0, y: 0 };
+      toggleBare();
+      return;
+    }
+    lastTap.current = { t: now, x: e.clientX, y: e.clientY };
+    if (bareRef.current) return;
     if (ui) {
       clearTimeout(idle.current);
       setUi(false);
@@ -207,16 +466,17 @@ export function Immersive({ open }: { open: boolean }) {
   const baked = useBakedArt(track ? sized(coverOf(track), 160) : undefined);
 
   if (!track) return null;
-  const cur = active >= 0 ? lines[active] : null;
-  const upcoming = active + 1 < lines.length ? lines[active + 1] : null;
-  const showTitle = !lines.length || unsynced;
   const side = `SIDE ${String.fromCharCode(65 + Math.floor(index / 6) % 26)} · ${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+  const touchHint = typeof matchMedia !== 'undefined' && matchMedia('(hover: none)').matches;
 
   return (
     <div
-      className={`immersive ${ui ? 'ui' : ''} ${glFailed ? 'no-gl' : ''}`}
+      ref={rootRef}
+      className={`immersive ${ui ? 'ui' : ''} ${glFailed ? 'no-gl' : ''} ${split ? 'split' : 'stack'} ${bare ? 'bare' : ''} ${cursorOff ? 'cursor-off' : ''} ${dark ? 'dark' : 'light'} ${playing ? 'is-playing' : 'is-paused'}`}
       style={tintVars(tint)}
+      data-dir={dir}
       onPointerMove={onPointerMove}
+      onPointerLeave={(e) => e.pointerType === 'mouse' && stageRef.current?.pointerLeave()}
       // 点在控件上时续一下；点空白处由 .im-hit 自己切换显隐（这里也唤醒的话，抬手时读到的已经是「显示」，又给藏回去了）
       onPointerDown={(e) => {
         if (!(e.target as HTMLElement).classList.contains('im-hit')) wake();
@@ -224,68 +484,81 @@ export function Immersive({ open }: { open: boolean }) {
     >
       <canvas ref={canvasRef} className="im-gl" aria-hidden="true" />
       {glFailed && baked && <div className="im-fallback" style={{ backgroundImage: `url("${baked}")` }} aria-hidden="true" />}
-      <div className="im-hit" onPointerUp={onStageTap} aria-hidden="true" />
+      <div
+        className="im-hit"
+        onPointerDown={onHitDown}
+        onPointerUp={onHitUp}
+        onPointerCancel={() => stageRef.current?.pointerUp()}
+        onDoubleClick={(e) => {
+          if (lastKind.current === 'mouse') toggleBare();
+        }}
+        aria-hidden="true"
+      />
+
+      <div className="im-lyrics" aria-live="off">
+        <div className="im-float" ref={floatRef}>
+          {showTitle ? (
+            <div className="im-title-line" key={`t-${track.id}`}>
+              <span className="im-text">{track.name}</span>
+              <small>{lyric ? (unsynced ? '这首歌的歌词没有时间轴' : '纯音乐，安静听') : '正在找歌词…'}</small>
+            </div>
+          ) : (
+            <div className="im-lines" ref={linesRef} key={`ls-${track.id}`}>
+              {items.map((it) => (
+                <div key={it.key} data-key={it.key} data-o={it.o} className={`im-l ${it.o === 0 ? 'cur' : it.o < 0 ? 'past' : 'future'} ${it.key === 'pre' ? 'im-prelude' : ''}`}>
+                  <span className="im-text">{it.o === 0 && it.line ? <Chars text={it.text} /> : it.text}</span>
+                  {it.sub && <small>{it.sub}</small>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       <header className="im-top">
         <button className="im-btn" onClick={() => toggleNowPlaying(false)} aria-label="收起">
           <Icon name="down" size={20} />
         </button>
         <span className="im-side mono">{side}</span>
-        <button className="im-mode" onClick={toClassic} title="切换到普通唱机页">
-          <Icon name="disc" size={16} />
-          <span>普通</span>
-        </button>
+        <div className="im-top-r">
+          <button className="im-btn" onClick={enterBare} aria-label="全屏" title="全屏（F）">
+            <Icon name="expand" size={18} />
+          </button>
+          <button className="im-mode" onClick={toClassic} title="切换到普通唱机页">
+            <Icon name="disc" size={15} />
+            <span>普通</span>
+          </button>
+        </div>
       </header>
 
-      <div className="im-lyrics" aria-live="off">
-        {showTitle ? (
-          <div className="im-line im-title-line" key={`t-${track.id}`}>
-            <span className="im-text">{track.name}</span>
-            <small>{lyric ? (unsynced ? '这首歌的歌词没有时间轴' : '纯音乐，安静听') : '正在找歌词…'}</small>
-          </div>
-        ) : (
-          <>
-            {leaving && (
-              <div className="im-line out" key={`o-${leaving.key}`} aria-hidden="true">
-                <span className="im-text">{leaving.text}</span>
-              </div>
-            )}
-            {cur && (
-              <div className="im-line cur" key={`c-${active}`} ref={curRef}>
-                <span className="im-text" data-text={cur.text}>
-                  {cur.text}
-                </span>
-                {cur.translation && <small>{cur.translation}</small>}
-              </div>
-            )}
-            {!cur && <div className="im-line cur im-prelude" key="pre"><span className="im-text">{track.name}</span></div>}
-            {upcoming && (
-              <div className="im-next" key={`n-${active + 1}`}>
-                {upcoming.text}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
       <footer className="im-bottom">
-        <div className="im-meta">
+        <div className="im-meta" key={`m-${track.id}`}>
           <div className="im-name">{track.name}</div>
           <div className="im-by">
             {track.artists.map((a) => a.name).join(' / ')}
             {track.album?.name && <span className="im-album"> · {track.album.name}</span>}
           </div>
         </div>
-        <div className="im-transport">
-          <button className="im-btn" onClick={() => prev()} aria-label="上一首">
-            <Icon name="prev" size={22} />
-          </button>
-          <button className="im-play" onClick={() => toggle()} aria-label={playing ? '暂停' : '播放'}>
-            <Icon name={playing ? 'pause' : 'play'} size={26} />
-          </button>
-          <button className="im-btn" onClick={() => next()} aria-label="下一首">
-            <Icon name="next" size={22} />
-          </button>
+        <div className="im-center">
+          <div className="im-seek">
+            <SeekBar />
+          </div>
+          <div className="im-transport">
+            <button className="im-btn im-skip" onClick={() => prev()} aria-label="上一首">
+              <Icon name="prev" size={20} />
+            </button>
+            <button className={`im-play ${playing ? 'on' : ''} ${loading ? 'busy' : ''}`} onClick={() => toggle()} aria-label={playing ? '暂停' : '播放'}>
+              <span className="ic ic-play">
+                <Icon name="play" size={24} />
+              </span>
+              <span className="ic ic-pause">
+                <Icon name="pause" size={24} />
+              </span>
+            </button>
+            <button className="im-btn im-skip" onClick={() => next()} aria-label="下一首">
+              <Icon name="next" size={20} />
+            </button>
+          </div>
         </div>
         <div className="im-tools">
           <HeartButton className="im-btn" liked={liked} onToggle={() => toggleFavorite(track)} />
@@ -293,10 +566,13 @@ export function Immersive({ open }: { open: boolean }) {
             <Icon name="queue" size={20} />
           </button>
         </div>
-        <div className="im-seek">
-          <SeekBar />
-        </div>
       </footer>
+
+      {bare && (
+        <div className={`im-hint ${hint ? 'show' : ''}`} role="status">
+          {touchHint ? '双击退出全屏' : '双击或按 Esc 退出全屏'}
+        </div>
+      )}
     </div>
   );
 }

@@ -51,6 +51,8 @@ export const api = {
     track: '/api/music/track/:id',
     playUrl: '/api/music/track/:id/play-url',
     lyric: '/api/music/track/:id/lyric',
+    /** 节拍表（契约见 docs/beat-map-contract.md）；没部署时前端自己算 */
+    beats: '/api/music/track/:id/beats',
     qualityOptions: '/api/music/track/:id/quality-options',
     insight: '/api/music/track/:id/insight',
     downloadUrl: '/api/music/track/:id/download-url',

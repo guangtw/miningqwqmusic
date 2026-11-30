@@ -43,6 +43,7 @@ const paths = {
   close: <path d="M6 6l12 12M18 6 6 18" />,
   plus: <path d="M12 5v14M5 12h14" />,
   down: <path d="M6 9l6 6 6-6" />,
+  expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
   left: <path d="M15 6l-6 6 6 6" />,
   right: <path d="M9 6l6 6-6 6" />,
   arrow: <path d="M5 12h14m-5-5 5 5-5 5" />,

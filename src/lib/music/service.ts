@@ -1,3 +1,4 @@
+import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability } from "@/src/lib/music/quality";
 import { AppError } from "@/src/lib/errors";
 import type { ArtistSearchInput } from "@/src/lib/music/adapter";
 import type { MusicSourceAdapter } from "@/src/lib/music/adapter";
@@ -12,13 +13,10 @@ import type {
   DownloadSource,
   PagedResult,
   Playlist,
-  PlaySource,
-  PlaySourceRequestOptions,
   SceneData,
   SearchAssist,
   SongInsight,
   ToplistItem,
-  TrackQualityAvailability,
   Track,
   TrackLyric
 } from "@/src/types/music";
@@ -93,7 +91,7 @@ export async function getTrack(trackId: string): Promise<Track> {
   }
 }
 
-export async function getTrackQualityAvailability(trackId: string): Promise<TrackQualityAvailability> {
+export async function getTrackQualityAvailability(trackId: string): Promise<ApiQualityAvailability> {
   try {
     return await getAdapter().getTrackQualityAvailability(trackId);
   } catch (error) {
@@ -102,7 +100,7 @@ export async function getTrackQualityAvailability(trackId: string): Promise<Trac
   }
 }
 
-export async function getPlaySource(trackId: string, options?: PlaySourceRequestOptions): Promise<PlaySource> {
+export async function getPlaySource(trackId: string, options?: ApiPlaySourceRequestOptions): Promise<ApiPlaySource> {
   try {
     return await getAdapter().getPlaySource(trackId, options);
   } catch (error) {

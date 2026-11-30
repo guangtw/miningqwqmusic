@@ -1,3 +1,4 @@
+import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability } from "@/src/lib/music/quality";
 import type {
   AlbumDetail,
   ArtistSearchItem,
@@ -6,13 +7,10 @@ import type {
   DownloadSource,
   PagedResult,
   Playlist,
-  PlaySource,
-  PlaySourceRequestOptions,
   SceneData,
   SearchAssist,
   SongInsight,
   ToplistItem,
-  TrackQualityAvailability,
   Track,
   TrackLyric
 } from "@/src/types/music";
@@ -35,9 +33,9 @@ export interface MusicSourceAdapter {
   searchArtists(input: ArtistSearchInput): Promise<PagedResult<ArtistSearchItem>>;
   searchPlaylists(input: TrackSearchInput): Promise<PagedResult<Playlist>>;
   getTrackDetail(trackId: string): Promise<Track>;
-  getTrackQualityAvailability(trackId: string): Promise<TrackQualityAvailability>;
-  peekTrackQualityAvailability?(trackId: string): TrackQualityAvailability | undefined;
-  getPlaySource(trackId: string, options?: PlaySourceRequestOptions): Promise<PlaySource>;
+  getTrackQualityAvailability(trackId: string): Promise<ApiQualityAvailability>;
+  peekTrackQualityAvailability?(trackId: string): ApiQualityAvailability | undefined;
+  getPlaySource(trackId: string, options?: ApiPlaySourceRequestOptions): Promise<ApiPlaySource>;
   getTrackLyric(trackId: string): Promise<TrackLyric>;
   getPlaylist(playlistId: string): Promise<Playlist>;
   getSearchAssist(keyword: string): Promise<SearchAssist>;

@@ -157,6 +157,12 @@ export class MockMusicAdapter implements MusicSourceAdapter {
     return MOCK_TRACKS.find((track) => track.id === trackId) ?? MOCK_TRACKS[0];
   }
 
+  async getSimilarTracks(seedId: string): Promise<Track[]> {
+    return MOCK_TRACKS.some(track => track.id === seedId)
+      ? MOCK_TRACKS.filter(track => track.id !== seedId)
+      : [];
+  }
+
   async getTrackQualityAvailability(trackId: string): Promise<ApiQualityAvailability> {
     const availableLevels = ["standard", "higher", "exhigh", "lossless", "hires"] as const;
     const fallbackMap: ApiQualityAvailability["fallbackMap"] = {};

@@ -30,19 +30,6 @@ const DOUBLE_TAP_MS = 320;
 /** 宽屏（唱片在左、歌词在右）；和 stage.ts 的 split 布局对应 */
 const SPLIT_QUERY = '(min-width: 861px) and (min-aspect-ratio: 23/20)';
 
-/** 跟着 <html data-theme>（paper / night），没指定时跟随系统 */
-function useDark() {
-  const sys = useMedia('(prefers-color-scheme: dark)');
-  const [attr, setAttr] = useState(() => document.documentElement.dataset.theme);
-  useEffect(() => {
-    const root = document.documentElement;
-    const mo = new MutationObserver(() => setAttr(root.dataset.theme));
-    mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => mo.disconnect();
-  }, []);
-  return attr === 'night' || (attr !== 'paper' && sys);
-}
-
 /** 歌词切成「字」：汉字（和假名、谚文）一个一块；拉丁字母按词成块、词里再按字母切，换行只在词与词之间 */
 const TOKEN = /[⺀-鿿가-힯豈-﫿＀-￯]|[^\s⺀-鿿가-힯豈-﫿＀-￯]+|\s+/g;
 function tokens(text: string) {
@@ -75,6 +62,15 @@ function Chars({ text }: { text: string }) {
   );
 }
 
+/** iOS 要用户点一下才能问陀螺仪权限：第一次在舞台上抬手时问一次（Android 不用问） */
+let motionAsked = false;
+function askMotion() {
+  if (motionAsked || !motionEnabled()) return;
+  motionAsked = true;
+  const D = (window as unknown as { DeviceOrientationEvent?: { requestPermission?: () => Promise<string> } }).DeviceOrientationEvent;
+  D?.requestPermission?.().catch(() => {});
+}
+
 interface Item {
   key: string;
   /** 相对当前句的位置：0 当前句，负数唱过的，正数没唱的 */
@@ -99,7 +95,6 @@ export function Immersive({ open }: { open: boolean }) {
   const liked = useStore(libraryStore, (s) => (track ? track.id in s.favorites : false));
   const narrow = useMedia('(max-width: 860px)');
   const split = useMedia(SPLIT_QUERY);
-  const dark = useDark();
   const tint = useTint(track ? coverOf(track) : undefined);
   const still = !motionEnabled();
 
@@ -139,13 +134,32 @@ export function Immersive({ open }: { open: boolean }) {
   useEffect(() => {
     stageRef.current?.setLayout(split ? 'split' : 'stack', bare);
   }, [split, bare, glFailed, narrow]);
-  useEffect(() => {
-    stageRef.current?.setTheme(dark ? 'dark' : 'light');
-  }, [dark, glFailed, narrow]);
 
   useEffect(() => {
     if (open) stageRef.current?.intro();
   }, [open]);
+
+  // ---- 手机陀螺仪：转动手机就是换个角度看唱片。只改视差的目标值（和鼠标同一套平滑），不多画任何东西 ----
+  useEffect(() => {
+    if (!open || still || typeof window === 'undefined' || !('DeviceOrientationEvent' in window) || !matchMedia('(hover: none)').matches) return;
+    let base: { b: number; g: number } | null = null;
+    const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+    const onTilt = (e: DeviceOrientationEvent) => {
+      if (e.beta == null || e.gamma == null) return;
+      const b = e.beta, g = e.gamma;
+      if (!base) base = { b, g };
+      // 基准慢慢跟着手的姿势走（约 3 秒）：换个姿势拿手机，唱片不会一直歪着
+      base.b += (b - base.b) * 0.006;
+      base.g += (g - base.g) * 0.006;
+      const db = (b - base.b) / 16, dg = (g - base.g) / 16;
+      // 横屏时两个轴对调
+      const ang = (screen.orientation?.angle ?? 0) % 360;
+      const [x, y] = ang === 90 ? [db, -dg] : ang === 270 ? [-db, dg] : ang === 180 ? [-dg, -db] : [dg, db];
+      stageRef.current?.gyro(clamp(x), clamp(y));
+    };
+    window.addEventListener('deviceorientation', onTilt);
+    return () => window.removeEventListener('deviceorientation', onTilt);
+  }, [open, still]);
 
   // ---- 换歌：唱片从哪边换上来，歌名、歌词跟着同一个方向走 ----
   const coverUrl = track ? sized(coverOf(track), 300) : undefined;
@@ -184,7 +198,7 @@ export function Immersive({ open }: { open: boolean }) {
   }, [open]);
 
   // ---- 一条 rAF：节拍包络 → 舞台；当前句 → 逐字点亮；歌词层跟着唱片一起浮动 ----
-  const live = useRef({ lines, unsynced, active: -1, playing, chars: [] as HTMLElement[], lit: [] as number[] });
+  const live = useRef({ lines, unsynced, active: -1, playing, chars: [] as HTMLElement[], lit: [] as number[], k: 0, lastNow: 0 });
   live.current.lines = lines;
   live.current.unsynced = unsynced;
   live.current.playing = playing;
@@ -231,23 +245,29 @@ export function Immersive({ open }: { open: boolean }) {
 
       const b = f.update(t, L.playing);
       const stage = stageRef.current;
-      if (b.hit && stage && (b.hit.accent || b.hit.strength > 0.7)) stage.pulse(b.hit.accent ? 0.95 : 0.55 + b.hit.strength * 0.3);
-      stage?.frame({ kick: b.kick, accent: b.accent, energy: energyAt(map, t) ?? 0.6, playing: L.playing });
+      // 只有强拍才从标签沿推出一圈很淡的光；普通的鼓点只是唱片轻轻一送
+      if (b.hit?.accent && stage) stage.pulse(0.5 + b.hit.strength * 0.3);
+      stage?.frame({ kick: b.kick, accent: b.accent, energy: energyAt(map, t) ?? 0.6, progress: ps.duration > 0 ? t / ps.duration : 0, playing: L.playing });
 
-      // 歌词层：和唱片同一套视差，慢慢地上下浮；跟着唱片被拖歪的方向侧一点
+      // 歌词层：和唱片在同一个镜头里。整组按镜头的方位角、仰角转（每句前后错开的深度就出了视差），
+      // 整组慢慢地呼吸（缩放）、上下浮、前后漂，强拍时跟镜头一起往前推一点；鼓点只让当前句极轻地放大
       const fl = floatRef.current;
       if (fl) {
-        const par = stage?.parallax ?? { x: 0, y: 0, tiltX: 0, tiltY: 0 };
+        const par = stage?.parallax ?? { x: 0, y: 0, tiltX: 0, tiltY: 0, az: 0, el: 0, push: 0 };
         const s = now / 1000;
         const m = still ? 0 : 1;
-        const bob = (Math.sin(s * 0.55) * 5 + Math.sin(s * 1.35 + 1) * 1.4) * m;
-        const x = -par.x * 12 * m;
-        const y = (-par.y * 7 + bob) * m;
-        const ry = (par.x * 2.4 + par.tiltY * 7) * m;
-        const rx = (par.y * 1.8 - par.tiltX * 5) * m;
-        const rz = Math.sin(s * 0.3) * 0.22 * m;
-        fl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotateX(${rx.toFixed(3)}deg) rotateY(${ry.toFixed(3)}deg) rotateZ(${rz.toFixed(3)}deg)`;
-        fl.style.setProperty('--k', (b.kick * 0.7 + b.accent * 0.3).toFixed(3));
+        const dt = Math.min(0.1, Math.max(0.001, (now - (L.lastNow || now)) / 1000));
+        L.lastNow = now;
+        L.k += (b.kick * 0.7 + b.accent * 0.3 - L.k) * Math.min(1, dt * 9);
+        const x = -par.x * 14 * m;
+        const y = (-par.y * 8 + Math.sin(s * 0.55) * 4 + Math.sin(s * 1.35 + 1) * 1) * m;
+        const z = (Math.cos(s * 0.48) * 10 + par.push * 1100) * m;
+        const ry = (par.x * 4 + par.tiltY * 6) * m;
+        const rx = (par.y * 2.5 - par.tiltX * 4) * m;
+        const rz = Math.sin(s * 0.34) * 0.3 * m;
+        const sc = 1 + (Math.sin(s * 0.92) * 0.006 + Math.sin(s * 0.41 + 1) * 0.004) * m;
+        fl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateX(${rx.toFixed(3)}deg) rotateY(${ry.toFixed(3)}deg) rotateZ(${rz.toFixed(3)}deg) scale(${sc.toFixed(4)})`;
+        fl.style.setProperty('--k', L.k.toFixed(3));
       }
     };
     id = requestAnimationFrame(loop);
@@ -279,47 +299,64 @@ export function Immersive({ open }: { open: boolean }) {
     placedBox.current = box;
     const place = (animate: boolean) => {
       const els = Array.from(box.children) as HTMLElement[];
-      const sc = split ? 0.72 : 0.8;
-      const gap = split ? 26 : 16;
+      // 景深：离当前句越远，越往后退（translateZ）、略小、略淡。透视放大量 = P / (P - z)
+      const P = split ? 1100 : 900;
+      const DZ = split ? 120 : 90;
+      const gap = split ? 24 : 14;
+      const depth = (o: number) => {
+        const a = Math.min(Math.abs(o), 4);
+        const z = -Math.pow(a, 1.06) * DZ;
+        const s = 1 - a * 0.1;
+        return { z, s, k: P / (P - z) };
+      };
       const info = els.map((el) => ({ el, o: Number(el.dataset.o), h: el.offsetHeight }));
       const cur = info.find((x) => x.o === 0);
       if (!cur) return;
-      const ys = new Map<HTMLElement, number>();
-      ys.set(cur.el, -cur.h / 2);
+      // 先按「看上去」的大小一句挨一句排出每句中心的位置，再换回透视之前的 translateY
+      const centers = new Map<HTMLElement, number>();
+      centers.set(cur.el, 0);
       let up = -cur.h / 2;
       for (const x of info.filter((x) => x.o < 0).sort((a, b) => b.o - a.o)) {
-        up -= gap + x.h * sc;
-        ys.set(x.el, up - (x.h - x.h * sc) / 2);
+        const d = depth(x.o);
+        const h = x.h * d.s * d.k;
+        up -= gap;
+        centers.set(x.el, up - h / 2);
+        up -= h;
       }
       let down = cur.h / 2;
       for (const x of info.filter((x) => x.o > 0).sort((a, b) => a.o - b.o)) {
-        ys.set(x.el, down + gap - (x.h - x.h * sc) / 2);
-        down += gap + x.h * sc;
+        const d = depth(x.o);
+        const h = x.h * d.s * d.k;
+        down += gap;
+        centers.set(x.el, down + h / 2);
+        down += h;
       }
       const seen = placed.current;
       const next = new Set<string>();
       for (const x of info) {
         const key = x.el.dataset.key!;
         next.add(key);
-        const y = ys.get(x.el)!;
-        const s = x.o === 0 ? 1 : sc;
-        const a = x.o === 0 ? 1 : x.o === -1 ? 0.34 : x.o === 1 ? 0.46 : x.o === 2 && split ? 0.18 : 0;
-        const tf = `translate3d(0, ${y.toFixed(1)}px, 0) scale(${s})`;
+        const d = depth(x.o);
+        const y = centers.get(x.el)! / d.k - x.h / 2;
+        const ao = Math.abs(x.o);
+        const a = ao === 0 ? 1 : ao === 1 ? (x.o > 0 ? 0.5 : 0.36) : ao === 2 ? (split ? 0.2 : 0.12) : split ? 0.07 : 0;
+        const tf = (dy: number, dz: number) => `translate3d(0, ${(y + dy).toFixed(1)}px, ${(d.z + dz).toFixed(1)}px) scale(${d.s.toFixed(3)})`;
         if (!seen.has(key) && animate) {
-          // 新出现的那句从下面浮上来
+          // 新出现的那句从更深处浮上来
           x.el.style.transition = 'none';
-          x.el.style.transform = `translate3d(0, ${(y + (x.o > 0 ? 36 : -36)).toFixed(1)}px, 0) scale(${s})`;
-          x.el.style.opacity = '0';
+          x.el.style.transform = tf(x.o > 0 ? 30 : -30, -60);
+          x.el.style.setProperty('--a', '0');
           void x.el.offsetWidth;
           x.el.style.transition = '';
         }
         x.el.style.transitionDelay = animate ? `${Math.max(0, x.o) * 55}ms` : '0ms';
-        x.el.style.transform = tf;
-        x.el.style.opacity = String(a);
+        x.el.style.transform = tf(0, 0);
+        x.el.style.setProperty('--a', String(a));
       }
       placed.current = next;
     };
     place(!fresh);
+    if (fresh && !still) box.closest('.im-lyrics')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 900, delay: 150, easing: 'cubic-bezier(0.3, 0.7, 0.3, 1)', fill: 'backwards' });
     // 当前句的字
     const cur = box.querySelector('.im-l.cur');
     live.current.chars = cur ? (Array.from(cur.querySelectorAll('.c')) as HTMLElement[]) : [];
@@ -457,6 +494,7 @@ export function Immersive({ open }: { open: boolean }) {
     const dragged = stage?.pointerUp() ?? false;
     if (e.pointerType !== 'mouse') stage?.pointerLeave();
     if (rootRef.current?.dataset.over === 'drag') rootRef.current.dataset.over = 'disc';
+    if (e.pointerType !== 'mouse') askMotion();
     if (dragged || e.pointerType === 'mouse') return;
     // 触屏：点一下切控件；很快地再点一下是双击，进出全屏（控件状态回到点之前）
     const now = performance.now();
@@ -484,7 +522,7 @@ export function Immersive({ open }: { open: boolean }) {
   return (
     <div
       ref={rootRef}
-      className={`immersive ${ui ? 'ui' : ''} ${glFailed ? 'no-gl' : ''} ${split ? 'split' : 'stack'} ${bare ? 'bare' : ''} ${cursorOff ? 'cursor-off' : ''} ${dark ? 'dark' : 'light'} ${playing ? 'is-playing' : 'is-paused'}`}
+      className={`immersive ${ui ? 'ui' : ''} ${glFailed ? 'no-gl' : ''} ${split ? 'split' : 'stack'} ${bare ? 'bare' : ''} ${cursorOff ? 'cursor-off' : ''} ${playing ? 'is-playing' : 'is-paused'}`}
       style={tintVars(tint)}
       data-dir={dir}
       onPointerMove={onPointerMove}
@@ -518,8 +556,11 @@ export function Immersive({ open }: { open: boolean }) {
             <div className="im-lines" ref={linesRef} key={`ls-${track.id}`}>
               {items.map((it) => (
                 <div key={it.key} data-key={it.key} data-o={it.o} className={`im-l ${it.o === 0 ? 'cur' : it.o < 0 ? 'past' : 'future'} ${it.key === 'pre' ? 'im-prelude' : ''}`}>
-                  <span className="im-text">{it.o === 0 && it.line ? <Chars text={it.text} /> : it.text}</span>
-                  {it.sub && <small>{it.sub}</small>}
+                  {/* 每句自己慢慢浮（相位按句子错开），透明度也放在这一层：放在 .im-l 上会把 3D 压扁 */}
+                  <div className="im-bob" style={{ '--n': it.key === 'pre' ? 0 : Number(it.key.slice(1)) } as React.CSSProperties}>
+                    <span className="im-text">{it.o === 0 && it.line ? <Chars text={it.text} /> : it.text}</span>
+                    {it.sub && <small>{it.sub}</small>}
+                  </div>
                 </div>
               ))}
             </div>

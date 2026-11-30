@@ -253,7 +253,7 @@ export class BeatFollower {
 
   /** 外部推一下（比如没有节拍表时歌词换句） */
   push(t: number, strength: number, accent: boolean) {
-    this.pulses.push({ at: t, amp: strength, accent, release: 180 + strength * 160 });
+    this.pulses.push({ at: t, amp: strength, accent, release: 450 + strength * 300 });
     if (this.pulses.length > 6) this.pulses.shift();
   }
 
@@ -281,18 +281,19 @@ export class BeatFollower {
     this.lastT = t;
     let kick = 0;
     let accent = 0;
-    const ATTACK = 18;
-    const HOLD = 28;
+    // 软起、长落：起 90ms（缓入缓出，不是一下跳满），落 0.45~0.75s。舞台那边再过一道弹簧，看不出「一闪」
+    const ATTACK = 90;
     this.pulses = this.pulses.filter((p) => {
       const age = t - p.at;
       if (age < 0) return true;
       let v: number;
-      if (age < ATTACK) v = age / ATTACK;
-      else if (age < ATTACK + HOLD) v = 1;
-      else {
-        const r = (age - ATTACK - HOLD) / p.release;
+      if (age < ATTACK) {
+        const a = age / ATTACK;
+        v = a * a * (3 - 2 * a);
+      } else {
+        const r = (age - ATTACK) / p.release;
         if (r >= 1) return false;
-        v = 1 - r * r * (3 - 2 * r);
+        v = (1 - r) * (1 - r) * (1 + 2 * r);
       }
       kick = Math.max(kick, v * p.amp);
       if (p.accent) accent = Math.max(accent, v * Math.min(1, p.amp + 0.2));

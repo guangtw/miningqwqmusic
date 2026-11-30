@@ -104,6 +104,42 @@ test('the now-playing page opens as the immersive stage, with lyrics, beat-drive
   await expect(page.locator('.immersive.ui')).toHaveCount(1);
 });
 
+test('the stage stays dark under the light theme, and the lyrics form a depth stack around the current line', async ({ page }) => {
+  await backend(page);
+  await page.addInitScript(() => {
+    const s = JSON.parse(localStorage.getItem('cph.settings.v2') || '{}');
+    localStorage.setItem('cph.settings.v2', JSON.stringify({ ...s, theme: 'paper' }));
+  });
+  const stage = await openStage(page);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'paper');
+  // 浅色主题下打开也是暗场：舞台底色是深的，没有浅色版
+  const bg = await page.locator('.nowplaying.np-immersive').evaluate((el) => getComputedStyle(el).backgroundColor);
+  const [r, g, b] = bg.match(/\d+/g)!.map(Number);
+  expect(r + g + b).toBeLessThan(60);
+  await expect(stage).not.toHaveClass(/\blight\b/);
+  // 歌词是一叠有深度的句子：当前句在最前，别的句子往后退（translateZ < 0）、更淡
+  await expect(stage.locator('.im-l.future').first()).toBeVisible({ timeout: 8000 });
+  const depth = (sel: string) =>
+    stage.locator(sel).first().evaluate((el) => {
+      const m = (el as HTMLElement).style.transform.match(/translate3d\([^,]+,[^,]+,\s*(-?[\d.]+)px\)/);
+      return { z: m ? Number(m[1]) : NaN, a: Number(getComputedStyle(el.querySelector('.im-bob')!).getPropertyValue('--a')) };
+    });
+  await expect.poll(async () => (await depth('.im-l.future')).z).toBeLessThan(-50);
+  // 当前句和下一句在同一次读取里比（分两次读，中间正好换句的话会读串）
+  const pair = () =>
+    stage.evaluate((root) => {
+      const read = (el: Element | null) => {
+        if (!el) return { z: NaN, a: NaN };
+        const m = (el as HTMLElement).style.transform.match(/translate3d\([^,]+,[^,]+,\s*(-?[\d.]+)px\)/);
+        return { z: m ? Number(m[1]) : NaN, a: Number(getComputedStyle(el.querySelector('.im-bob')!).getPropertyValue('--a')) };
+      };
+      const cur = read(root.querySelector('.im-l.cur'));
+      const next = read(root.querySelector('.im-l.future'));
+      return cur.z === 0 && next.z < -50 && next.a < cur.a;
+    });
+  await expect.poll(pair).toBe(true);
+});
+
 test('without CORS on the audio CDN, lyric changes drive the stage instead', async ({ page }) => {
   await backend(page, { cors: false });
   await openStage(page);

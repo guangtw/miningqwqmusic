@@ -23,7 +23,8 @@ function wav() {
   return out;
 }
 
-async function backend(page: Page, { cors = true } = {}) {
+type Beats = Record<string, unknown> | null;
+async function backend(page: Page, { cors = true, beats = null as Beats } = {}) {
   const body = wav();
   await page.route('**/test-audio.wav', (route) => {
     // 节拍分析那一份是 fetch（CORS）；cors=false 时模拟 CDN 不给跨域
@@ -45,6 +46,8 @@ async function backend(page: Page, { cors = true } = {}) {
     if (p.endsWith('/quality-options')) return ok({ trackId: p.split('/')[4], availableLevels: ['standard', 'exhigh'], fallbackMap: {} });
     if (p.endsWith('/play-url')) return ok({ trackId: p.split('/')[4], url: '/test-audio.wav', preview: false, ttlSeconds: 600, access: 'free' });
     if (p.endsWith('/lyric')) return ok({ trackId: p.split('/')[4], lines });
+    // 节拍表接口（docs/beat-map-contract.md）：默认像还没部署那样回 Next 的 HTML 404
+    if (p.endsWith('/beats')) return beats ? ok({ trackId: p.split('/')[4], ...beats }) : route.fulfill({ status: 404, contentType: 'text/html', body: '<!doctype html><h1>404</h1>' });
     if (p.endsWith('/insight')) return ok({ trackId: p.split('/')[4], creators: [], alternatives: [] });
     if (p.includes('/track/')) return ok(tracks[0]);
     if (p.includes('/scene/')) return ok({ tags: [], resources: [] });
@@ -81,9 +84,13 @@ test('the now-playing page opens as the immersive stage, with lyrics, beat-drive
   await expect(stage.locator('canvas.im-gl')).toHaveCount(1);
   if (await stage.evaluate((el) => el.classList.contains('no-gl'))) await expect(stage.locator('.im-fallback')).toHaveCount(1);
   // 歌词跟着唱：当前句逐字点亮，下一句在下面
-  await expect(stage.locator('.im-line.cur .im-text')).toHaveText(/夜车穿过沉睡的城|窗外的灯一盏一盏地后退/, { timeout: 8000 });
-  await expect(stage.locator('.im-next')).toHaveCount(1);
-  await expect.poll(() => stage.locator('.im-line.cur').evaluate((el) => parseFloat(el.style.getPropertyValue('--p')) || 0)).toBeGreaterThan(0);
+  await expect(stage.locator('.im-l.cur .im-text')).toHaveText(/夜车穿过沉睡的城|窗外的灯一盏一盏地后退/, { timeout: 8000 });
+  await expect(stage.locator('.im-l.future').first()).toBeVisible();
+  await expect.poll(() => stage.locator('.im-l.cur').evaluate((el) => parseFloat(el.style.getPropertyValue('--p')) || 0)).toBeGreaterThan(0);
+  // 逐字：唱到的字 --l 是 1，没唱到的是 0
+  await expect.poll(() => stage.locator('.im-l.cur .c').first().evaluate((el) => parseFloat(el.style.getPropertyValue('--l')) || 0)).toBeGreaterThan(0.9);
+  // 换句：整列往上滑，上一句留在上面变淡
+  await expect(stage.locator('.im-l.past').first()).toHaveText(/夜车穿过沉睡的城/, { timeout: 6000 });
   // 能跨域取到整曲：按底鼓起伏
   await expect(page.locator('html')).toHaveAttribute('data-beat', 'kick', { timeout: 10000 });
 
@@ -122,3 +129,105 @@ test('switching to the classic record player is remembered, and the stage is one
   await expect(page.locator('.nowplaying.open .immersive')).toBeVisible();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).npMode)).toBe('immersive');
 });
+
+test('the beat map comes from the backend when it has one, without fetching the audio again', async ({ page }) => {
+  const t = Array.from({ length: 60 }, (_, i) => i * 500);
+  await backend(page, { beats: { status: 'ready', version: 1, durationMs: 30000, bpm: 120, beats: { t, s: t.map((_, i) => (i % 4 ? 0.5 : 1)), down: t.map((_, i) => (i % 4 ? 0 : 1)) } } });
+  const refetch: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('test-audio.wav') && r.resourceType() === 'fetch') refetch.push(r.url());
+  });
+  await openStage(page);
+  await expect(page.locator('html')).toHaveAttribute('data-beat', 'kick', { timeout: 10000 });
+  await page.waitForTimeout(500);
+  expect(refetch).toEqual([]);
+});
+
+test('fullscreen leaves only the stage: F or double-click toggles it, Esc leaves', async ({ page }, info) => {
+  test.skip(info.project.name === 'chromium-mobile', '触屏走双击，下一例');
+  await backend(page);
+  const stage = await openStage(page);
+  await page.mouse.move(700, 400);
+  await expect(stage.getByRole('button', { name: '全屏' })).toBeVisible();
+  await page.keyboard.press('f');
+  await expect(stage).toHaveClass(/\bbare\b/);
+  await expect(page.locator('html')).toHaveAttribute('data-stage-bare', '');
+  // 不留任何控件：顶栏、底栏都看不见、点不到
+  await expect(stage.locator('.im-bottom')).toBeHidden();
+  await expect(stage.locator('.im-top')).toBeHidden();
+  await page.mouse.move(800, 300);
+  await expect(stage.locator('.im-bottom')).toBeHidden();
+  // 鼠标不动一会儿光标也藏起来
+  await expect(stage).toHaveClass(/cursor-off/, { timeout: 4000 });
+  await page.keyboard.press('Escape');
+  await expect(stage).not.toHaveClass(/\bbare\b/);
+  // Esc 只退全屏，正在播放页还开着
+  await expect(page.locator('.nowplaying.open .immersive')).toBeVisible();
+  await expect(stage.locator('.im-bottom')).toBeVisible();
+  // 双击空白处也能进出
+  await stage.locator('.im-hit').dblclick({ position: { x: 1100, y: 160 } });
+  await expect(stage).toHaveClass(/\bbare\b/);
+  await stage.locator('.im-hit').dblclick({ position: { x: 1100, y: 160 } });
+  await expect(stage).not.toHaveClass(/\bbare\b/);
+});
+
+test('double-tap toggles fullscreen on touch screens', async ({ page }, info) => {
+  test.skip(info.project.name !== 'chromium-mobile', '只在触屏上');
+  await backend(page);
+  const stage = await openStage(page);
+  // 左下角空白处（不在唱片、歌词、控件上）
+  const tap = () => page.touchscreen.tap(30, 600);
+  // 双击：两下得在 320ms 内。这台机器软件渲染 + 并行跑测试时 CDP 两次点按之间可能超过这个间隔，所以在页面里一口气发两组触摸指针事件
+  const doubleTap = () =>
+    stage.locator('.im-hit').evaluate((el) => {
+      for (let i = 0; i < 2; i++)
+        for (const type of ['pointerdown', 'pointerup'])
+          el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'touch', isPrimary: true, clientX: 30, clientY: 600, button: 0 }));
+    });
+  await doubleTap();
+  await expect(stage).toHaveClass(/\bbare\b/);
+  await expect(stage.locator('.im-bottom')).toBeHidden();
+  // 单点不再叫出控件
+  await page.waitForTimeout(500);
+  await tap();
+  await page.waitForTimeout(500);
+  await expect(stage.locator('.im-bottom')).toBeHidden();
+  await doubleTap();
+  await expect(stage).not.toHaveClass(/\bbare\b/);
+});
+
+test('the record can be grabbed and tilted, and springs back when let go', async ({ page }, info) => {
+  test.skip(info.project.name === 'chromium-mobile', '桌面指针');
+  await backend(page);
+  const stage = await openStage(page);
+  test.skip(await stage.evaluate((el) => el.classList.contains('no-gl')), '没有 WebGL');
+  await page.waitForTimeout(2500);
+  const tilt = () => page.evaluate(() => (window as unknown as { __stage: { parallax: { tiltY: number } } }).__stage.parallax.tiltY);
+  // 唱片在左边三分之一处
+  await page.mouse.move(440, 380);
+  await expect(stage).toHaveAttribute('data-over', 'disc');
+  await page.mouse.down();
+  await page.mouse.move(640, 380, { steps: 10 });
+  await expect(stage).toHaveAttribute('data-over', 'drag');
+  expect(await tilt()).toBeGreaterThan(0.2);
+  await page.mouse.up();
+  await expect.poll(tilt, { timeout: 4000 }).toBeLessThan(0.08);
+});
+
+test('switching tracks swaps the record in from the side the next track comes from', async ({ page }, info) => {
+  const touch = info.project.name === 'chromium-mobile';
+  await backend(page);
+  const stage = await openStage(page);
+  await page.waitForTimeout(1500);
+  await expect(stage).toHaveAttribute('data-dir', '1');
+  await wake(page, touch);
+  await stage.getByRole('button', { name: '下一首' }).click();
+  await expect(stage.locator('.im-meta .im-name')).toHaveText('晨光唱片');
+  await expect(stage).toHaveAttribute('data-dir', '1');
+  // 「上一首」在放了 4 秒以上时是回到开头：刚换过来，马上点
+  await wake(page, touch);
+  await stage.getByRole('button', { name: '上一首' }).click();
+  await expect(stage.locator('.im-meta .im-name')).toHaveText('夜间列车');
+  await expect(stage).toHaveAttribute('data-dir', '-1');
+});
+

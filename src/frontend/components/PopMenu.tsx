@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePresence } from '../lib/motion';
@@ -22,6 +23,7 @@ export function PopMenu({
   children: React.ReactNode;
 }) {
   const { mounted, state } = usePresence(open, 200);
+  useBackClose(open, onClose);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: 'hidden' });
 

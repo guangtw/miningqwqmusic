@@ -10,7 +10,7 @@ import { TrackList } from '../components/TrackList';
 import { api, searchTabs } from '../config/site';
 import { markHero, setPreview } from '../lib/motion';
 import { tintVars, useTint } from '../lib/palette';
-import { href, navigate } from '../lib/router';
+import { href, replaceRoute } from '../lib/router';
 import { clearSearchHistory, forgetSearch, rememberSearch, searchHistoryStore } from '../lib/searchHistory';
 import { useStore } from '../lib/store';
 import { useAsync } from '../lib/useAsync';
@@ -336,10 +336,11 @@ export function SearchView({ q, type }: { q: string; type: string }) {
     setSuggest([]);
     setCursor(-1);
     inputRef.current?.blur();
-    if (kw.trim()) navigate(href.search(kw.trim(), tab === 'all' ? undefined : tab));
+    // 在搜索页里换关键词、换分类都换掉当前这条记录：返回时不用一个个退过以前搜过的词
+    if (kw.trim()) replaceRoute(href.search(kw.trim(), tab === 'all' ? undefined : tab));
   };
   const goTab = (t: TabKey) => {
-    navigate(href.search(q, t === 'all' ? undefined : t));
+    replaceRoute(href.search(q, t === 'all' ? undefined : t));
     tabsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
   const turn = (n: number) => {

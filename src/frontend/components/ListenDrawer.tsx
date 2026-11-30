@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useEffect, useState } from 'react';
 import { coverOf } from '../api';
 import { authStore, displayName } from '../lib/account';
@@ -205,6 +206,7 @@ export function ListenDrawer() {
   const status = useStore(authStore, (s) => s.status);
   const room = useStore(listenStore, (s) => s.room);
   const close = () => uiStore.set({ listen: false });
+  useBackClose(open, close);
 
   useEffect(() => {
     if (!open) return;

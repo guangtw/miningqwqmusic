@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useEffect, useRef, useState } from 'react';
 import type { Playlist } from '../api';
 import { libraryStore } from '../lib/account';
@@ -12,6 +13,7 @@ import { Icon } from './Icon';
 
 /** 对话框外壳：遮罩、关闭按钮、Esc 关闭、打开时聚焦第一个输入框 */
 export function Shell({ open, onClose, labelledBy, className = '', children }: { open: boolean; onClose: () => void; labelledBy: string; className?: string; children: React.ReactNode }) {
+  useBackClose(open, onClose);
   const { mounted, state } = usePresence(open, 220);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {

@@ -19,7 +19,7 @@
 - HTTP 音频、封面、头像、取色用图片、`srcset` 和系统媒体封面在设置地址前升级为 HTTPS，不放开明文流量或混合内容。生成封面的 SVG/data URL 与 Blob URL 保持原样。允许网页在异步取得歌曲地址后开始播放，避免 Android 将点击后的异步播放误判为无手势播放。
 - 登录、注册、续期和退出的成功响应，必须等原生 Cookie 存储完成落盘确认才交还网页。v1.0.3 回到 v1.0.1 的同步保存及确认路径。保留 HttpOnly Cookie 与现有服务端轮换机制，不把刷新令牌复制到 JavaScript、LocalStorage 或 SharedPreferences。页面暂停时仍额外保存 Cookie。
 - 用户主动选择头像或导入文件时，使用 Android 系统文件选择器。下载通过 Android 下载服务或受来源约束的消息桥保存，支持网页 Blob 下载，不打开浏览器下载页。Android 10+ 保存至 `Download/MiningQwQMusic/`；Android 8–9 保存至应用专属外部 Downloads 目录。Blob 单文件上限 256 MiB，按块确认传输以限制内存。
-- Android 返回键先返回站内历史，首页返回桌面；不额外加入退出确认弹窗。
+- Android 返回键先问网页（`window.__qwqBack()`，见 `src/frontend/lib/systemBack.ts`），由网页一层层退：菜单 / 抽屉 / 对话框 → 舞台全屏 → 全屏歌词 → 正在播放页 → 上一页；一级页面先回首页。网页回 `exit`（首页、什么都没开）时才 `moveTaskToBack`，不 `finish()`，音乐接着放；不额外加入退出确认弹窗。网页没有这个入口（旧站点、加载失败页）时退回原来的 WebView 历史返回。
 
 ## 缓存、回滚与视觉约束
 

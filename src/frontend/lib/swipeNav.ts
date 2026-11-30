@@ -8,7 +8,7 @@
 // - 只换路由，不碰播放器：歌曲、进度、队列都不受影响。
 import { useEffect, useLayoutEffect, type RefObject } from 'react';
 import { isAndroid } from './device';
-import { navigate } from './router';
+import { navigateTab } from './router';
 import { motionEnabled } from './settings';
 
 /** 屏幕左右各留这么宽给系统的边缘返回手势 */
@@ -179,7 +179,7 @@ export function useSwipeNav(mainRef: RefObject<HTMLElement>, path: string) {
         return;
       }
       if (s.animate) markDirection(dx < 0 ? 'next' : 'prev');
-      navigate(target!.replace(/^#/, ''));
+      navigateTab(target!);
     };
 
     const onCancel = () => {

@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { libraryStore } from '../lib/account';
@@ -29,6 +30,7 @@ export function TrackMenu() {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: 'hidden' });
   const close = () => uiStore.set({ menu: null });
+  useBackClose(!!live, close);
 
   // 量好自己的高度再摆：默认开在锚点下方/上方，右边对齐锚点，贴边时往里收
   useLayoutEffect(() => {

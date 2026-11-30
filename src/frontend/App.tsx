@@ -42,6 +42,7 @@ import { HelpView } from './views/HelpView';
 import { DownloadView } from './views/DownloadView';
 import { isNativeClient } from './lib/clientDownloads';
 import { SharedPlaylistView } from './views/SharedPlaylist';
+import { installEdgeBack } from './lib/systemBack';
 
 function ClientDownloadRoute({ topic }: { topic: string }) {
   const native = isNativeClient();
@@ -103,6 +104,8 @@ function View({ route }: { route: Route }) {
 }
 
 function useShortcuts() {
+  // 系统返回（安卓返回键调 window.__qwqBack）+ iPhone 主屏幕 App 的左边缘返回手势
+  useEffect(() => installEdgeBack(), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;

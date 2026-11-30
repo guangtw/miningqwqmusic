@@ -1,3 +1,4 @@
+import { useBackClose } from '../lib/backstack';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, waitLabel } from '../api/http';
 import { emailLoginStatus, loginWithCode, login, register, requestLoginCode, type EmailLoginStatus } from '../lib/account';
@@ -34,6 +35,7 @@ export function LoginDialog() {
     ? Math.max(0, Math.ceil((cooldown.until - clock) / 1000)) : 0;
   const emailRef = useRef<HTMLInputElement>(null);
   const close = () => uiStore.set({ login: false });
+  useBackClose(open, close);
 
   useEffect(() => {
     if (!open) return;

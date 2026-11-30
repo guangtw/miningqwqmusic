@@ -805,3 +805,26 @@ html[data-device='iphone'] .np-art {
     background-color: var(--glass-solid);
   }
 }
+
+/* iPhone 主屏幕 App 的左边缘返回手势（lib/systemBack.ts）：手指拉出来一颗小圆，拉够了变实 */
+.edge-back {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 200;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ink);
+  background: var(--glass-solid, rgba(240, 238, 232, 0.9));
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.edge-back.ready {
+  color: var(--bg, #fff);
+  background: var(--ink);
+}

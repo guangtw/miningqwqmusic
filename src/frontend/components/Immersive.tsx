@@ -171,7 +171,8 @@ export function Immersive({ open }: { open: boolean }) {
     if (before && track && before.id !== track.id && open) d = index >= before.index ? 1 : -1;
     shown.current = track ? { id: track.id, index } : null;
     if (d) setDir(d);
-    stageRef.current?.setCover(coverUrl, d);
+    // 还是这一张唱片：光点原地变成新封面
+    stageRef.current?.setCover(coverUrl, d !== 0);
   }, [coverUrl, track?.id, glFailed, narrow]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- 节拍表：放到这首、地址就绪后取（后端优先，退回前端自己算）；都取不到就用歌词换句当鼓点 ----
@@ -198,7 +199,7 @@ export function Immersive({ open }: { open: boolean }) {
   }, [open]);
 
   // ---- 一条 rAF：节拍包络 → 舞台；当前句 → 逐字点亮；歌词层跟着唱片一起浮动 ----
-  const live = useRef({ lines, unsynced, active: -1, playing, chars: [] as HTMLElement[], lit: [] as number[], k: 0, lastNow: 0 });
+  const live = useRef({ lines, unsynced, active: -1, playing, chars: [] as HTMLElement[], lit: [] as number[] });
   live.current.lines = lines;
   live.current.unsynced = unsynced;
   live.current.playing = playing;
@@ -245,29 +246,23 @@ export function Immersive({ open }: { open: boolean }) {
 
       const b = f.update(t, L.playing);
       const stage = stageRef.current;
-      // 只有强拍才从标签沿推出一圈很淡的光；普通的鼓点只是唱片轻轻一送
-      if (b.hit?.accent && stage) stage.pulse(0.5 + b.hit.strength * 0.3);
-      stage?.frame({ kick: b.kick, accent: b.accent, energy: energyAt(map, t) ?? 0.6, progress: ps.duration > 0 ? t / ps.duration : 0, playing: L.playing });
+      // 节拍只碰三处：起伏的呼吸、标签亮度、强拍时镜头轻推（都在舞台里，都有上限）
+      stage?.frame({ kick: b.kick, accent: b.accent, energy: energyAt(map, t) ?? 0.6, playing: L.playing });
 
       // 歌词层：和唱片在同一个镜头里。整组按镜头的方位角、仰角转（每句前后错开的深度就出了视差），
-      // 整组慢慢地呼吸（缩放）、上下浮、前后漂，强拍时跟镜头一起往前推一点；鼓点只让当前句极轻地放大
+      // 整组慢慢地上下浮、前后漂，强拍时跟镜头一起往前推一点。字本身不跟节拍动
       const fl = floatRef.current;
       if (fl) {
         const par = stage?.parallax ?? { x: 0, y: 0, tiltX: 0, tiltY: 0, az: 0, el: 0, push: 0 };
         const s = now / 1000;
         const m = still ? 0 : 1;
-        const dt = Math.min(0.1, Math.max(0.001, (now - (L.lastNow || now)) / 1000));
-        L.lastNow = now;
-        L.k += (b.kick * 0.7 + b.accent * 0.3 - L.k) * Math.min(1, dt * 9);
         const x = -par.x * 14 * m;
         const y = (-par.y * 8 + Math.sin(s * 0.55) * 4 + Math.sin(s * 1.35 + 1) * 1) * m;
         const z = (Math.cos(s * 0.48) * 10 + par.push * 1100) * m;
         const ry = (par.x * 4 + par.tiltY * 6) * m;
         const rx = (par.y * 2.5 - par.tiltX * 4) * m;
         const rz = Math.sin(s * 0.34) * 0.3 * m;
-        const sc = 1 + (Math.sin(s * 0.92) * 0.006 + Math.sin(s * 0.41 + 1) * 0.004) * m;
-        fl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateX(${rx.toFixed(3)}deg) rotateY(${ry.toFixed(3)}deg) rotateZ(${rz.toFixed(3)}deg) scale(${sc.toFixed(4)})`;
-        fl.style.setProperty('--k', L.k.toFixed(3));
+        fl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateX(${rx.toFixed(3)}deg) rotateY(${ry.toFixed(3)}deg) rotateZ(${rz.toFixed(3)}deg)`;
       }
     };
     id = requestAnimationFrame(loop);

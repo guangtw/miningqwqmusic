@@ -254,14 +254,34 @@ test('the record can be grabbed and tilted, and springs back when let go', async
   await expect.poll(yawDegrees, { timeout: 4000 }).toBeLessThan(0.8);
 });
 
-test('switching tracks swaps the record in from the side the next track comes from', async ({ page }, info) => {
+test('switching tracks morphs the same record in place (only ever one record on screen); the title comes from the side of the next track', async ({ page }, info) => {
   const touch = info.project.name === 'chromium-mobile';
   await backend(page);
   const stage = await openStage(page);
   await page.waitForTimeout(1500);
   await expect(stage).toHaveAttribute('data-dir', '1');
   await wake(page, touch);
+  const gl = !(await stage.evaluate((el) => el.classList.contains('no-gl')));
+  // 换歌后的 1.4 秒里每一帧都看：画面上始终只画一张唱片，而且确实走了一次原地过渡
+  const watch = stage.locator('canvas.im-gl').evaluate(
+    (c) =>
+      new Promise<{ min: number; max: number; morphed: boolean }>((done) => {
+        const el = c as HTMLCanvasElement;
+        const out = { min: 9, max: 0, morphed: false };
+        const t0 = performance.now();
+        const tick = () => {
+          const n = Number(el.dataset.discs ?? 0);
+          out.min = Math.min(out.min, n);
+          out.max = Math.max(out.max, n);
+          if (el.dataset.morph === 'on') out.morphed = true;
+          if (performance.now() - t0 < 1400) requestAnimationFrame(tick);
+          else done(out);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
   await stage.getByRole('button', { name: '下一首' }).click();
+  if (gl) expect(await watch).toEqual({ min: 1, max: 1, morphed: true });
   await expect(stage.locator('.im-meta .im-name')).toHaveText('晨光唱片');
   await expect(stage).toHaveAttribute('data-dir', '1');
   // 「上一首」在放了 4 秒以上时是回到开头：刚换过来，马上点

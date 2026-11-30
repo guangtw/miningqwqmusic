@@ -252,9 +252,10 @@ html[data-immersive] .dock {
   display: inline-block;
   max-width: 100%;
   font-size: clamp(28px, 2.7cqw, 50px);
-  font-weight: 600;
-  line-height: 1.26;
-  letter-spacing: -0.012em;
+  /* 唱片行的气质：克制。字重收到 500，中文字距放开一点，留白 */
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
   text-wrap: balance;
 }
 .stack .im-text {
@@ -267,12 +268,9 @@ html[data-immersive] .dock {
 .im-l.future .im-text {
   color: var(--im-dim);
 }
-/* 当前句：随鼓点极轻地放大一点（--k 已经过平滑）；字按唱到的进度依次点亮，只变亮、不跳 */
+/* 当前句只靠亮度区分（字重和别的句子一样，换句时字宽不跳）：字按唱到的进度依次点亮，只变亮、不跳，也不跟节拍动 */
 .im-l.cur .im-text {
   color: var(--im-ink);
-  transform: scale(calc(1 + var(--k, 0) * 0.01));
-  transform-origin: inherit;
-  text-shadow: 0 0 20px hsl(var(--tint-h, 30) 50% 60% / 0.2);
 }
 .im-l .w {
   white-space: nowrap;

@@ -1,3 +1,4 @@
+import { createAudio } from './createAudio';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
 import { api } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
@@ -57,7 +58,7 @@ export const playerStore = createStore<PlayerState>({
   canSwitchToStableSource: false,
 });
 
-const audio = new Audio();
+const audio = createAudio();
 audio.preload = 'auto';
 // iOS Safari 的 volume 是只读的（永远读回 1），那里没法渐变，播放暂停照旧立刻生效
 audio.volume = 0.5;
@@ -241,7 +242,7 @@ audio.addEventListener('error', () => {
   if (!audio.getAttribute('src')) return;
   const at = audio.currentTime * 1000;
   // 播放地址是短时效的：第一次出错先续签再接着放
-  if (!renewedOnce) {
+  if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && !renewedOnce) {
     renewedOnce = true;
     void resolveAndPlay(get().index, { resumeAt: at, autoplay: intendedPlaying });
     return;
@@ -613,7 +614,7 @@ export function clearQueue() {
 
 // ---- 系统媒体控制 ----
 function updateMediaSession(track: Track) {
-  if (!('mediaSession' in navigator)) return;
+  if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1' || !('mediaSession' in navigator)) return;
   const cover = coverOf(track);
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.name,
@@ -623,7 +624,7 @@ function updateMediaSession(track: Track) {
   });
 }
 
-if ('mediaSession' in navigator) {
+if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => { if (!audible()) toggle(); });
   navigator.mediaSession.setActionHandler('pause', () => {
     intendedPlaying = false;

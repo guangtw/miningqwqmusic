@@ -36,6 +36,7 @@ function useLoginHint(show: boolean) {
 const SECTION_ALIAS: Record<string, string> = { mine: 'library', friends: 'inbox', chat: 'inbox', help: 'settings', download: 'settings' };
 
 export function Sidebar() {
+  const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const route = useRoute();
   const status = useStore(authStore, (s) => s.status);
   const user = useStore(authStore, (s) => s.user);
@@ -43,9 +44,9 @@ export function Sidebar() {
   const waiting = useStore(socialStore, (s) => s.requests.incoming.length + s.invites.length);
   const unread = useStore(messagesStore, unreadTotal);
   const member = useStore(authStore, (s) => !!s.playbackAuthorization?.enabled);
-  const [hint, hideHint] = useLoginHint(status === 'guest');
+  const [hint, hideHint] = useLoginHint(!localOnly && status === 'guest');
   // 自建歌单归在唱片架下
-  const section = SECTION_ALIAS[route.parts[0] ?? ''] ?? route.parts[0] ?? '';
+  const section = localOnly && route.parts[0] !== 'settings' ? 'library' : SECTION_ALIAS[route.parts[0] ?? ''] ?? route.parts[0] ?? '';
   const navRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
 
@@ -87,14 +88,14 @@ export function Sidebar() {
 
       <div className="nav" ref={navRef}>
         <span className="nav-pill" ref={pillRef} aria-hidden="true" />
-        {nav.map((n) => (
+        {(localOnly ? nav.filter(n => n.key === 'library' || n.key === 'settings') : nav).map((n) => (
           <a key={n.key} href={n.to} data-key={n.key || 'home'} className={section === n.key ? 'on' : ''} aria-current={section === n.key ? 'page' : undefined}>
             {n.label}
           </a>
         ))}
       </div>
 
-      <div className="side-foot">
+      {!localOnly && <div className="side-foot">
         {status === 'authenticated' && user && (
           <a
             href={href.friends()}
@@ -155,7 +156,7 @@ export function Sidebar() {
             还没登录，点这里登录后收藏和歌单会同步
           </button>
         )}
-      </div>
+      </div>}
     </nav>
   );
 }

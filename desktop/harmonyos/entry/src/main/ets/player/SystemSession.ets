@@ -1,0 +1,202 @@
+import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { avSession } from '@kit.AVSessionKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { webview } from '@kit.ArkWeb';
+import { image } from '@kit.ImageKit';
+import { media } from '@kit.MediaKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { http } from '@kit.NetworkKit';
+
+interface TrackInfo {
+  title: string;
+  artist: string;
+  album: string;
+  cover: string;
+  lyric: string;
+}
+
+export class SystemSession {
+  private session?: avSession.AVSession;
+  private launch?: WantAgent;
+  private background: boolean = false;
+  private work: Promise<void> = Promise.resolve();
+  private context: common.UIAbilityContext;
+  private controller: webview.WebviewController;
+  private track?: TrackInfo;
+  private cover?: image.PixelMap;
+  private duration: number = 0;
+  private generation: number = 0;
+  private closed: boolean = false;
+  nativePlayback: boolean = false;
+
+  constructor(context: common.UIAbilityContext, controller: webview.WebviewController) {
+    this.context = context;
+    this.controller = controller;
+  }
+
+  private enqueue(job: () => Promise<void>): void {
+    this.work = this.work.then(job).catch(() => console.error('更新系统媒体会话失败'));
+  }
+
+  private command(action: string, time: number = 0): void {
+    this.controller.runJavaScript(`window.echoMusicCommand?.('${action}', ${time / 1000})`)
+      .catch(() => console.warn('网页暂时无法接收播控操作'));
+  }
+
+  private async connect(): Promise<avSession.AVSession> {
+    if (this.session) return this.session;
+    this.launch = await wantAgent.getWantAgent({
+      wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name }],
+      operationType: wantAgent.OperationType.START_ABILITY,
+      requestCode: 1,
+      wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+    });
+    const session = await avSession.createAVSession(this.context, 'Mining 唱片行', 'audio');
+    try {
+      session.on('play', () => this.command('play'));
+      session.on('pause', () => this.command('pause'));
+      session.on('playNext', () => this.command('nexttrack'));
+      session.on('playPrevious', () => this.command('previoustrack'));
+      session.on('seek', (time: number) => this.command('seekto', time));
+      await session.setLaunchAbility(this.launch);
+      await session.activate();
+      this.session = session;
+      return session;
+    } catch (err) {
+      await session.destroy();
+      throw new Error('系统媒体会话初始化失败');
+    }
+  }
+
+  private async stopBackground(): Promise<void> {
+    if (!this.background) return;
+    await backgroundTaskManager.stopBackgroundRunning(this.context);
+    this.background = false;
+  }
+
+  private async publish(): Promise<void> {
+    const t = this.track;
+    if (!t || !this.session || this.closed) return;
+    const data: avSession.AVMetadata = {
+      assetId: JSON.stringify([t.title, t.artist, t.album]), title: t.title, artist: t.artist,
+      album: t.album, duration: this.duration, lyric: t.lyric
+    };
+    if (this.cover) data.mediaImage = this.cover;
+    await this.session.setAVMetadata(data);
+  }
+
+  private replaceCover(next?: image.PixelMap): void {
+    const previous = this.cover;
+    this.cover = next;
+    if (previous) this.enqueue(async () => { await previous.release(); });
+  }
+
+  metadataChanged(json: string): void {
+    if (this.closed || typeof json !== 'string' || json.length > 32000) return;
+    let next: TrackInfo;
+    try { next = JSON.parse(json) as TrackInfo; } catch { return; }
+    if (!next || typeof next.title !== 'string' || !next.title || typeof next.cover !== 'string' ||
+      typeof next.artist !== 'string' || typeof next.album !== 'string' || typeof next.lyric !== 'string') return;
+    const old = this.track;
+    const changed = !old || next.title !== old.title || next.album !== old.album ||
+      next.artist !== old.artist || next.cover !== old.cover;
+    if (!changed && next.lyric === old?.lyric) return;
+    this.track = next;
+    if (changed) {
+      const generation = ++this.generation;
+      this.replaceCover();
+      if (next.cover.startsWith('https://')) this.loadCover(next.cover, generation).catch(() => console.warn('封面不可用'));
+    }
+    this.enqueue(() => this.publish());
+  }
+
+  private async loadCover(address: string, generation: number): Promise<void> {
+    const request = http.createHttp();
+    try {
+      const response = await request.request(address, { expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        maxLimit: 6 * 1024 * 1024, connectTimeout: 5000, readTimeout: 7000 });
+      if (response.responseCode !== 200 || generation !== this.generation) return;
+      const source = image.createImageSource(response.result as ArrayBuffer);
+      try {
+        const cover = await source.createPixelMap({ desiredSize: { width: 384, height: 384 } });
+        if (generation !== this.generation) { await cover.release(); return; }
+        this.replaceCover(cover);
+        this.enqueue(() => this.publish());
+      } finally { await source.release(); }
+    } finally { request.destroy(); }
+  }
+
+  selectLocal(path: string, filename: string): void {
+    const generation = ++this.generation;
+    this.replaceCover();
+    this.track = { title: filename.replace(/\.[^.]+$/, ''), artist: '', album: '', cover: '', lyric: '' };
+    this.enqueue(() => this.publish());
+    this.readLocal(path, generation).catch(() => console.warn('本地音频标签不可用'));
+  }
+
+  private async readLocal(path: string, generation: number): Promise<void> {
+    const reader = await media.createAVMetadataExtractor();
+    try {
+      const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      try {
+        reader.fdSrc = { fd: file.fd };
+        const tags = await reader.fetchMetadata();
+        if (generation !== this.generation || !this.track) return;
+        this.track.title = tags.title || this.track.title;
+        this.track.artist = tags.artist || tags.albumArtist || '';
+        this.track.album = tags.album || '';
+        const customs = tags.customInfo;
+        const lyrics = customs?.['LYRICS'] || customs?.['lyrics'] || customs?.['USLT'] || '';
+        if (/\[\d+:\d+/.test(lyrics)) this.track.lyric = lyrics.slice(0, 10000);
+        this.enqueue(() => this.publish());
+        const cover = await reader.fetchAlbumCover();
+        if (generation !== this.generation) { await cover.release(); return; }
+        this.replaceCover(cover);
+        this.enqueue(() => this.publish());
+      } finally { fs.closeSync(file); }
+    } finally { await reader.release(); }
+  }
+
+  webPlayback(playing: boolean, position: number, duration: number): void {
+    if (this.nativePlayback || typeof playing !== 'boolean' || !Number.isFinite(position) || !Number.isFinite(duration)) return;
+    this.update(playing, position, duration);
+  }
+
+  update(playing: boolean, position: number, duration: number): void {
+    if (this.closed) return;
+    this.enqueue(async () => {
+      if (!playing) await this.stopBackground();
+      if (!playing && !this.session) return;
+      const session = await this.connect();
+      this.duration = Math.max(0, duration);
+      await this.publish().catch(() => console.warn('更新媒体卡片失败'));
+      if (playing && !this.background && this.launch) {
+        try {
+          await backgroundTaskManager.startBackgroundRunning(this.context,
+            backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, this.launch);
+          this.background = true;
+        } catch (err) {
+          console.warn('系统未授予本次后台播放任务');
+        }
+      }
+      await session.setAVPlaybackState({
+        state: playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
+        speed: 1, position: { elapsedTime: Math.max(0, position), updateTime: Date.now() }
+      });
+    });
+  }
+
+  close(): void {
+    this.closed = true;
+    this.generation++;
+    this.replaceCover();
+    this.enqueue(async () => {
+      try {
+        await this.stopBackground();
+      } finally {
+        await this.session?.destroy();
+        this.session = undefined;
+      }
+    });
+  }
+}

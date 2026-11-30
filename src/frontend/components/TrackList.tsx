@@ -183,7 +183,7 @@ const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, dr
       className={`track ${i < STAGGER_ROWS ? 'reveal' : ''} ${isCur ? 'current' : ''} ${dragClass}`}
       style={{ '--i': i } as React.CSSProperties}
       onClick={() => on.row(i)}
-      onContextMenu={(e) => on.menu(i, e)}
+      onContextMenu={process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1' ? undefined : (e) => on.menu(i, e)}
       draggable={draggable}
       onDragStart={draggable ? (e) => on.dragStart(i, e) : undefined}
       onDragOver={(e) => on.dragOver(i, e)}
@@ -241,10 +241,10 @@ const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, dr
         <HeartButton liked={liked} onToggle={() => toggleFavorite(t)} />
       </span>
       <span className="dur">
-        <button className="icon-btn more" aria-label="更多操作" aria-haspopup="menu" title="下一首播放、加到歌单…" onClick={(e) => on.menu(i, e)}>
+        {process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && <button className="icon-btn more" aria-label="更多操作" aria-haspopup="menu" title="下一首播放、加到歌单…" onClick={(e) => on.menu(i, e)}>
           <Icon name="more" />
-        </button>
-        <span className="hide-on-hover">{formatTime(t.durationMs)}</span>
+        </button>}
+        <span className={process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1' ? undefined : "hide-on-hover"}>{formatTime(t.durationMs)}</span>
       </span>
     </div>
   );

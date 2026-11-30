@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "cn.miningqwq.echo",
+    "vendor": "MiningQwQ",
+    "versionCode": 8,
+    "versionName": "0.1.7",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

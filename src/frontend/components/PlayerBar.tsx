@@ -77,6 +77,7 @@ function swapIn(el: HTMLDivElement | null) {
 }
 
 export function PlayerBar() {
+  const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const track = useStore(playerStore, (s) => currentTrack(s));
   const playing = useStore(playerStore, (s) => s.playing);
   const loading = useStore(playerStore, (s) => s.loading);
@@ -112,7 +113,7 @@ export function PlayerBar() {
             <div className="np-text" onClick={() => toggleNowPlaying()}>
               <div className="np-title">{track.name}</div>
               <div className="np-artist">{artistNames(track.artists)}</div>
-              <SourceRecovery variant="bar" />
+              {!localOnly && <SourceRecovery variant="bar" />}
             </div>
             <HeartButton className="hide-sm" liked={liked} onToggle={() => toggleFavorite(track)} />
           </div>
@@ -134,7 +135,7 @@ export function PlayerBar() {
         <div className="transport-btns">
           {/* 左右对称：一起听 · 播放模式 | 上一首 播放 下一首 | 音质 · 队列 */}
           <div className="t-side t-left">
-            <button
+            {!localOnly && <button
               className={`icon-btn t-extra ${lOpen || listeners ? 'on' : ''}`}
               onClick={() => uiStore.set({ listen: !lOpen, queue: false })}
               aria-label="一起听"
@@ -142,7 +143,7 @@ export function PlayerBar() {
             >
               <Icon name="people" />
               {listeners > 0 && <span className="badge mono">{listeners}</span>}
-            </button>
+            </button>}
             <button className="icon-btn t-mode" onClick={cycleMode} aria-label={MODE_LABEL[mode]} title={MODE_LABEL[mode]}>
               <span className="swap-icon" key={mode}>
                 <Icon name={mode} />
@@ -169,7 +170,7 @@ export function PlayerBar() {
             <Icon name="next" />
           </button>
           <div className="t-side t-right">
-            <QualityMenu />
+            {!localOnly && <QualityMenu />}
             <button
               className={`icon-btn t-extra ${qOpen ? 'on' : ''}`}
               onClick={() => uiStore.set({ queue: !qOpen, listen: false })}

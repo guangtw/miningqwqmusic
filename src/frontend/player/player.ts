@@ -168,6 +168,27 @@ export function onPlayerAction(fn: (type: PlayerAction) => void) {
 }
 const emit = (type: PlayerAction) => actionListeners.forEach((fn) => fn(type));
 
+/**
+ * 队列层面的事，给心动模式这类「在播放器外面续队列」的会话用：
+ * - leave：这首被换走了，带原因。只有 skip 是用户主动切歌；ended 是自然放完，failed 是音源失败，
+ *   remote 是一起听同步，back / jump 是往回或在列表里点。续签、重连、换音质不算换歌，不会发。
+ * - replace：整条队列被别人换掉了（放了一张新歌单、清空、一起听换队列）。
+ * - end：顺序播放放到了队尾、没有下一首。
+ */
+export type LeaveReason = 'ended' | 'skip' | 'failed' | 'remote' | 'back' | 'jump';
+export type QueueEvent = { type: 'leave'; track: Track; reason: LeaveReason } | { type: 'replace' } | { type: 'end' };
+const queueListeners = new Set<(e: QueueEvent) => void>();
+export function onQueueEvent(fn: (e: QueueEvent) => void) {
+  queueListeners.add(fn);
+  return () => void queueListeners.delete(fn);
+}
+const notify = (e: QueueEvent) => queueListeners.forEach((fn) => fn(e));
+const leave = (reason: LeaveReason, track = currentTrack()) => { if (track) notify({ type: 'leave', track, reason }); };
+
+/** 用户用「下一首播放」插进来、还没轮到的歌。换到它、或整条队列被换掉时移出 */
+const upNext = new Set<string>();
+export const isUpNext = (id: string) => upNext.has(id);
+
 // A cached guest/authorized URL must not survive an account or entitlement change.
 const authorizationKey = () => {
   const auth = authStore.get();
@@ -235,7 +256,10 @@ function advanceOnEnd() {
     audio.currentTime = 0;
     void softPlay().catch(() => set({ playing: false }));
     emit('seek');
-  } else next(true);
+  } else {
+    leave('ended');
+    next(true);
+  }
 }
 audio.addEventListener('ended', advanceOnEnd);
 audio.addEventListener('error', () => {
@@ -248,6 +272,7 @@ audio.addEventListener('error', () => {
     return;
   }
   set({ loading: false, playing: false });
+  leave('failed');
   toast('这首歌加载失败，稍后再试。');
   // Repeated media errors must not walk the entire queue requesting fresh URLs.
 });
@@ -295,6 +320,7 @@ async function resolveAndPlay(
   if (!audio.paused) set({ playing: false });
   const silenced = fadeTo(0, FADE_OUT_MS).then(() => { if (token === loadToken) audio.pause(); });
   if (fresh) {
+    upNext.delete(track.id);
     stableSourceTrackId = null;
     lastQualityNotice = '';
     renewedOnce = false;
@@ -361,6 +387,7 @@ async function resolveAndPlay(
     }
     const skipped = (opts.skipped ?? 0) + 1;
     const songUnavailable = e instanceof ApiError && [3001, 3002].includes(e.code);
+    if (fresh) leave('failed', track);
     if (songUnavailable && fresh && canAutoAdvance() && !opts.remote && skipped < Math.min(queue.length, 3)) {
       toast(`《${track.name}》暂时放不了：${(e as Error).message}`);
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -399,6 +426,8 @@ function nextIndex(from: number): number {
 export function playList(tracks: Track[], start = 0) {
   if (!tracks.length) return toast('这里没有能播放的歌。');
   history.length = 0;
+  upNext.clear();
+  notify({ type: 'replace' });
   set({ queue: tracks, index: start });
   void resolveAndPlay(start);
   emit('queue');
@@ -437,12 +466,14 @@ export function addNext(track: Track) {
   const q = queue.filter((t) => t.id === cur?.id || t.id !== track.id);
   const at = cur ? q.findIndex((t) => t.id === cur.id) + 1 : 0;
   q.splice(at, 0, track);
+  if (track.id !== cur?.id) upNext.add(track.id);
   set({ queue: q, index: cur ? at - 1 : get().index });
   toast(`《${track.name}》会在下一首播放。`);
   emit('queue');
 }
 
 export function jumpTo(i: number, startAt?: number) {
+  if (i !== get().index) leave(i < get().index ? 'back' : 'jump');
   if (get().index >= 0) history.push(get().index);
   void resolveAndPlay(i, { startAt });
   emit('playback');
@@ -479,8 +510,10 @@ export function next(auto = false) {
   if (auto && mode === 'order' && index === queue.length - 1) {
     set({ playing: false });
     emit('playback');
+    notify({ type: 'end' });
     return;
   }
+  if (!auto) leave('skip');
   history.push(index);
   step = { index: nextIndex(index), dir: 1, at: performance.now() };
   void resolveAndPlay(step.index);
@@ -496,6 +529,7 @@ export function prev() {
     return;
   }
   const back = mode === 'shuffle' ? history.pop() : undefined;
+  leave('back');
   step = { index: back ?? (index - 1 + queue.length) % queue.length, dir: -1, at: performance.now() };
   void resolveAndPlay(step.index);
   emit('playback');
@@ -518,7 +552,12 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
   remoteTarget = { positionMs: Math.max(0, r.positionMs), playing: r.playing, receivedAt: performance.now() };
   intendedPlaying = r.playing;
   const sameQueue = s.queue.length === r.queue.length && s.queue.every((t, i) => t.id === r.queue[i]?.id);
-  if (!sameQueue) history.length = 0;
+  if (!sameQueue) {
+    history.length = 0;
+    upNext.clear();
+    notify({ type: 'replace' });
+  }
+  if (currentTrack(s) && currentTrack(s)!.id !== r.queue[r.index]?.id) leave('remote', currentTrack(s)!);
   set({ ...(sameQueue ? {} : { queue: r.queue }), ...(r.mode ? { mode: r.mode } : {}) });
   const track = r.queue[r.index];
   if (!track) {
@@ -608,8 +647,40 @@ export function removeAt(i: number) {
 export function clearQueue() {
   unload();
   history.length = 0;
+  upNext.clear();
+  notify({ type: 'replace' });
   set({ queue: [], index: -1, playing: false, position: 0, duration: 0, lyric: null });
   emit('queue');
+}
+
+/**
+ * 换一条队列但不打断正在出声的这首：新队列 index 处还是同一首歌时只改队列和序号，
+ * 否则从那一格开始放。给心动模式开启、退出还原用；不算「换掉队列」（不发 replace）。
+ */
+export function replaceQueue(queue: Track[], index: number, opts: { autoplay?: boolean } = {}) {
+  const same = queue[index] && queue[index].id === currentTrack()?.id;
+  history.length = 0;
+  if (same || !queue[index]) {
+    set({ queue, index: queue[index] ? index : -1 });
+  } else {
+    set({ queue });
+    void resolveAndPlay(index, { autoplay: opts.autoplay });
+  }
+  emit('queue');
+}
+
+/** 往队尾追加，不动正在放的和手动插进来的下一首 */
+export function appendToQueue(tracks: Track[]) {
+  if (!tracks.length) return;
+  set({ queue: [...get().queue, ...tracks] });
+  emit('queue');
+}
+
+/** 不弹提示地设定播放模式（心动模式进出时用） */
+export function setMode(mode: PlayMode) {
+  if (get().mode === mode) return;
+  set({ mode });
+  emit('mode');
 }
 
 // ---- 系统媒体控制 ----

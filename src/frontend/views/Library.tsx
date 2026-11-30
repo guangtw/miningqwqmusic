@@ -10,6 +10,7 @@ import { TrackList } from '../components/TrackList';
 import { Vinyl } from '../components/Vinyl';
 import { authStore, displayName, libraryStore, pullLibrary } from '../lib/account';
 import { tintVars, useTint } from '../lib/palette';
+import { heartStore, startHeartbeat } from '../lib/heartMode';
 import { kindOf, playlistCover } from '../lib/playlists';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
@@ -104,6 +105,7 @@ export function Library() {
   const order = useStore(libraryStore, (s) => s.favoriteOrder);
   const recent = useStore(libraryStore, (s) => s.recent);
   const playlistCount = useStore(libraryStore, (s) => Object.keys(s.importedPlaylists).length);
+  const heart = useStore(heartStore, (s) => s.phase !== 'off');
   // 记住上次看的是哪一栏：从歌单返回时还停在歌单
   const [tab, setTab] = useState<Tab>(() => {
     try {
@@ -196,6 +198,16 @@ export function Library() {
                 <Icon name="shuffle" size={16} />
                 <span>随机</span>
               </button>
+              {!localOnly && (
+                <button
+                  className={`btn shelf-heart ${heart ? 'on' : ''}`}
+                  onClick={() => startHeartbeat({ context: list })}
+                  title="从正在听的或第一首收藏出发，在熟歌之间穿插相似的新歌"
+                >
+                  <Icon name={heart ? 'heartFill' : 'heart'} size={16} />
+                  <span>心动模式</span>
+                </button>
+              )}
             </span>
           )}
         </div>

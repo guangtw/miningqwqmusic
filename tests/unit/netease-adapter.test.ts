@@ -106,6 +106,77 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("uses the requested ID in a batch and identifies the actual native CDN tier by catalog size", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"] });
+    const cdn = "https://m801.music.126.net/full";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD") return headResponse(28051793);
+      if (new URL(String(input)).pathname === "/song/detail") return jsonResponse({ songs: [
+        { id: 1365221826, dt: 276447, fee: 1, sq: { size: 28051793, br: 811779 }, hr: { size: 54615282, br: 1580488 } }] });
+      return jsonResponse({ data: [
+        { id: 1365225156, url: "https://cdn.test/instrumental" },
+        { id: 1365221826, url: cdn, level: "jymaster" }] });
+    });
+    await expect(adapter.getPlaySource("1365221826", { level: "hires", unblockMode: "force_on" }))
+      .resolves.toMatchObject({ url: cdn, access: "vip", level: "lossless", bitrate: 811779, preview: false });
+    const first = new URL(String(fetchMock.mock.calls[0][0]));
+    expect([first.pathname, first.searchParams.get("source")]).toEqual(["/song/url/match", "byfuns"]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("discards a mismatched ID and tries the other authorized source before the official preview", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"] });
+    const calls = mockPlaySourceFetch([
+      jsonResponse({ data: [{ id: 42, url: "https://cdn.test/wrong" }] }),
+      jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/full", time: 240000, level: "hires" }] })
+    ]);
+    await expect(adapter.getPlaySource("108485", { level: "hires", unblockMode: "force_on" }))
+      .resolves.toMatchObject({ url: "https://cdn.test/full", level: "hires", preview: false });
+    expect(calls.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("source")).filter(Boolean))
+      .toEqual(["byfuns", "unm"]);
+  });
+
+  it.each([["jyeffect", "je"], ["dolby", "db"], ["sky", "sk"], ["vivid", "vi"], ["jymaster", "jm"]] as const)(
+    "keeps a complete native %s edition even with the high-quality matching preference enabled", async (level, field) => {
+      const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"] });
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === "HEAD") return headResponse();
+        if (url.pathname === "/song/detail") return trackDetailResponse();
+        if (url.pathname === "/song/music/detail") return jsonResponse({ data: { songId: 108485, [field]: { size: 10000000 } } });
+        expect(url.searchParams.get("unblock")).toBe("false");
+        expect(url.searchParams.get("level")).toBe(level);
+        return jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/native", level, time: 240000 }] });
+      });
+      await expect(adapter.getPlaySource("108485", { level, unblockMode: "force_on" }))
+        .resolves.toMatchObject({ resolvedVia: "primary", preview: false, level });
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/song/url/match"))).toBe(false);
+    });
+
+  it("preserves the match response quality tag when a native preview is replaced and the file cannot be identified", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"] });
+    mockPlaySourceFetch([
+      jsonResponse({ data: [{ url: "https://cdn.test/preview", time: 30000, level: "exhigh" }] }),
+      jsonResponse({ data: "https://cdn.test/unknown", level: "lossless" })
+    ]);
+    const result = await adapter.getPlaySource("108485", { level: "sky", unblockMode: "force_on" });
+    expect(result.url).toBe("https://cdn.test/unknown");
+    expect(result.level).toBe("lossless");
+  });
+
+  it("keeps concurrent immersive variants separate all the way to native playback", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "HEAD") return headResponse();
+      if (url.pathname === "/song/detail") return trackDetailResponse();
+      return jsonResponse({ data: [{ url: "https://cdn.test/" + url.searchParams.get("immerseType"), level: "sky", time: 240000 }] });
+    });
+    const variants = ["c512", "ste2"] as const;
+    const songs = await Promise.all(variants.map(immerseType => adapter.getPlaySource("108485", { level: "sky", unblockMode: "force_off", immerseType })));
+    expect(songs.map(song => song.url)).toEqual(["https://cdn.test/c512", "https://cdn.test/ste2"]);
+  });
+
   it("never falls through to other unblock sources after a rate limit", async () => {
     const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["unm", "msls"] });
     const fetchMock = mockPlaySourceFetch([
@@ -295,9 +366,8 @@ describe("NeteaseLikeAdapter mapping", () => {
 
     const adapter = createNeteaseLikeAdapterFromEnv();
     expect((adapter as unknown as { config: { unblockSources: string[] } }).config.unblockSources).toEqual([
-      "unm",
-      "msls",
-      "qijieya"
+      "byfuns",
+      "unm"
     ]);
 
     if (previousBaseUrl === undefined) {

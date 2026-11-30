@@ -4,7 +4,7 @@ import { toAppError } from "@/src/lib/errors";
 import { resolvePlaybackAuthorizationState } from "@/src/lib/music-playback-auth";
 import { getTrackQualityAvailability } from "@/src/lib/music/service";
 import { createTraceId } from "@/src/lib/trace";
-import type { TrackQualityAvailability } from "@/src/types/music";
+import type { ApiQualityAvailability } from "@/src/lib/music/quality";
 
 type Context = {
   params: Promise<{ id: string }>;
@@ -19,7 +19,7 @@ async function handleGET(request: Request, context: Context) {
     const authorizationVersion = canUseUnblock ? authorizationState.version : 0;
     const availability = await getTrackQualityAvailability(id);
 
-    const payload: TrackQualityAvailability = {
+    const payload: ApiQualityAvailability = {
       ...availability,
       authorizationScope: canUseUnblock ? "authorized" : "guest",
       authorizationVersion

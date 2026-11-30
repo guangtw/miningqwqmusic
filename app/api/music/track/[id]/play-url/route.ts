@@ -2,8 +2,9 @@ import { runMusicRequest } from "@/src/lib/music/request-context";
 import { failure, success } from "@/src/lib/api-response";
 import { toAppError } from "@/src/lib/errors";
 import { getPlaySource } from "@/src/lib/music/service";
-import { resolvePlaybackAuthorizationState, toPlayQualityLevel, toPlayUnblockMode } from "@/src/lib/music-playback-auth";
+import { resolvePlaybackAuthorizationState, toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { createTraceId } from "@/src/lib/trace";
+import { parseApiQualityLevel, toImmerseType } from "@/src/lib/music/quality";
 
 type Context = {
   params: Promise<{ id: string }>;
@@ -14,7 +15,8 @@ async function handleGET(request: Request, context: Context) {
   try {
     const { id } = await context.params;
     const { searchParams } = new URL(request.url);
-    const requestedLevel = toPlayQualityLevel(searchParams.get("level"));
+    const requestedLevel = parseApiQualityLevel(searchParams.get("level"));
+    const immerseType = requestedLevel === "sky" ? toImmerseType(searchParams.get("immerseType")) : undefined;
     const requestedUnblockMode = toPlayUnblockMode(searchParams.get("unblockMode"));
     const authorizationState =
       requestedUnblockMode === "force_off"
@@ -32,6 +34,7 @@ async function handleGET(request: Request, context: Context) {
     // was opened. The source reports its actual level on this very response.
     const data = await getPlaySource(id, {
       level: requestedLevel,
+      ...(immerseType ? { immerseType } : {}),
       unblockMode: effectiveUnblockMode
     });
     const response = success(

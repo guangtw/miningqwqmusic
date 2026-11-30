@@ -101,7 +101,8 @@ async function api(path, method='GET', body, authenticated=true) {
       const playback=await api('/api/music/track/'+encodeURIComponent(playbackTrackId)+'/play-url?level=exhigh');
       if(!playback.data.url||playback.data.authorizationScope!=='authorized') throw Error('Authorized playback address missing');
       console.log('REAL_AUTHORIZED_PLAYBACK_PASSED',JSON.stringify({elapsedMs:Date.now()-started,preview:playback.data.preview}));
-      const officialPath = '/api/music/track/1926623288/play-url?level=jymaster';
+      const editionPath = '/api/music/track/1926623288/play-url?level=jymaster';
+      const officialPath = editionPath + '&unblockMode=force_off';
       const cold = (await api(officialPath)).data;
       if (!cold.url || cold.preview || cold.resolvedVia !== 'primary' || cold.level !== 'exhigh' || cold.requestedLevel !== 'jymaster') {
         throw Error('Complete official audio or immediate downgraded quality missing');
@@ -112,6 +113,21 @@ async function api(path, method='GET', body, authenticated=true) {
       if (warm.level !== cold.level || warm.requestedLevel !== cold.requestedLevel || warm.resolvedVia !== 'primary') {
         throw Error('Opening the quality menu changed playback resolution');
       }
+      const automatic = (await api(editionPath + '&unblockMode=auto')).data;
+      if (String(automatic.trackId) !== '1926623288' || !automatic.url || automatic.preview ||
+          automatic.requestedLevel !== 'jymaster' || automatic.authorizationScope !== 'authorized' || automatic.access !== 'free' ||
+          !['primary', 'unblock'].includes(automatic.resolvedVia) || !new URL(automatic.url).hostname.endsWith('.music.126.net')) {
+        throw Error('Complete authorized edition fallback missing');
+      }
+      const catalogResponse = await fetch('http://127.0.0.1:3000/song/music/detail?id=1926623288', { signal: AbortSignal.timeout(5000) });
+      const editionCatalog = (await catalogResponse.json()).data;
+      const grade = { exhigh: 'h', lossless: 'sq', hires: 'hr', jymaster: 'jm' }[automatic.level];
+      const editionFile = await fetch(automatic.url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+      if (!catalogResponse.ok || String(editionCatalog?.songId) !== '1926623288' || !grade || !editionCatalog[grade]?.size ||
+          !editionFile.ok || Number(editionFile.headers.get('content-length')) !== editionCatalog[grade].size) {
+        throw Error('Automatic playback file differs from the reported same-track edition');
+      }
+      console.log('AUTOMATIC_EDITION_FILE_VERIFIED', JSON.stringify({ level: automatic.level, resolvedVia: automatic.resolvedVia }));
       const limited = (await api('/api/music/track/108485/play-url?level=exhigh')).data;
       if (!limited.url || limited.preview || limited.resolvedVia !== 'unblock') throw Error('Incomplete official audio did not recover through matching');
       if (limited.level !== 'exhigh' || limited.requestedLevel !== 'exhigh') throw Error('URL-only unblock quality was not filled from the requested tier');

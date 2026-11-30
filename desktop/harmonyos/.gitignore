@@ -1,0 +1,16 @@
+.idea/
+.hvigor/
+.ohpm/
+oh_modules/
+build/
+/dist/
+/entry/src/main/resources/rawfile/local.html
+local.properties
+*.p12
+*.p7b
+*.cer
+*.dpapi
+*.pem
+*.key
+.env
+.env.*

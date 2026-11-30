@@ -31,6 +31,7 @@ import { Turntable } from './Turntable';
 const LEAD_MS = 220;
 
 export function NowPlaying() {
+  const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const open = useStore(uiStore, (s) => s.nowPlaying);
   const track = useStore(playerStore, (s) => currentTrack(s));
   const index = useStore(playerStore, (s) => s.index);
@@ -62,7 +63,7 @@ export function NowPlaying() {
     return () => clearTimeout(t);
   }, [glows]);
   // 沉浸舞台是默认样子；用户切回普通唱机页后记住
-  const immersive = useSyncExternalStore(subscribeSettings, () => getSettings().npMode !== 'classic', () => true);
+  const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode !== 'classic', () => !localOnly);
   useEffect(() => {
     const root = document.documentElement;
     if (open && immersive && track) root.dataset.immersive = '';
@@ -254,7 +255,7 @@ export function NowPlaying() {
       {/* 沉浸舞台（默认）：整页换成 WebGL 舞台，普通唱机页的内容一概不挂 */}
       {immersive && track && <Immersive open={open} />}
       {/* 整页铺一层放大、虚化的封面，颜色比光斑更饱满；封面只取小图，反正要糊掉 */}
-      {!immersive && track && (
+      {!immersive && track && artUrl && (
         <div
           className={`np-art ${baked ? 'baked' : ''}`}
           key={coverOf(track)}
@@ -284,9 +285,9 @@ export function NowPlaying() {
           </span>
         )}
         <span className="np-head-tools">
-          <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸舞台">
+          {!localOnly && <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸舞台">
             <Icon name="pulse" /> 沉浸
-          </button>
+          </button>}
           <button className="btn ghost" onClick={close}>
             收起 <Icon name="down" />
           </button>
@@ -300,7 +301,7 @@ export function NowPlaying() {
             <div className="np-deck-stack">
               <Turntable vtName={open ? 'np-disc' : undefined} open={open} active={open && !(narrow && focus)} />
               {/* 手机上音质不放播放台（会把播放队列挤出去），挪到唱机正下方 */}
-              {narrow && <QualityMenu plate className="np-quality" />}
+              {!localOnly && narrow && <QualityMenu plate className="np-quality" />}
             </div>
           </div>
 
@@ -344,8 +345,8 @@ export function NowPlaying() {
                   ))}
                 </p>
               )}
-              <SourceRecovery variant="line" />
-              <div className="np-actions">
+              {!localOnly && <SourceRecovery variant="line" />}
+              {!localOnly && <div className="np-actions">
                 <button className="np-chip" onClick={(e) => openTrackMenu(e, [track], { addOnly: true })} aria-haspopup="menu">
                   <Icon name="listAdd" size={16} />
                   <span>
@@ -413,12 +414,12 @@ export function NowPlaying() {
                     <Icon name="share" /> 分享给好友
                   </button>
                 </PopMenu>
-              </div>
+              </div>}
             </div>
 
-            {view === 'comments' ? (
+            {!localOnly && view === 'comments' ? (
               <Comments trackId={track.id} onTotal={setCommentTotal} />
-            ) : view === 'notes' ? (
+            ) : !localOnly && view === 'notes' ? (
               <LinerNotes track={track} insight={insight.data} loading={insight.loading} onChorus={fromChorus} />
             ) : lines.length ? (
               <div
@@ -437,7 +438,7 @@ export function NowPlaying() {
               </div>
             ) : (
               <p className="lyrics-empty">
-                {lyric ? '纯音乐，安静听。' : '正在找歌词…'}
+                {localOnly ? '本地曲目暂无歌词' : lyric ? '纯音乐，安静听。' : '正在找歌词…'}
               </p>
             )}
           </div>

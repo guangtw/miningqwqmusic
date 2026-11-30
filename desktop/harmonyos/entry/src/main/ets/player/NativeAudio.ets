@@ -1,0 +1,164 @@
+import { webview } from '@kit.ArkWeb';
+import { audio } from '@kit.AudioKit';
+import { media } from '@kit.MediaKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+
+export type PlaybackUpdate = (playing: boolean, position: number, duration: number) => void;
+
+export class NativeAudio implements webview.NativeMediaPlayerBridge {
+  private player?: media.AVPlayer;
+  private localFile?: fs.File;
+  private released: boolean = false;
+  private wantsPlay: boolean = false;
+  private pendingSeek: number = -1;
+  private requestedVolume: number = 1;
+  private muted: boolean;
+  private speed: number = 1;
+  private handler: webview.NativeMediaPlayerHandler;
+  private update: PlaybackUpdate;
+  private onRelease: () => void;
+
+  constructor(handler: webview.NativeMediaPlayerHandler, source: string, muted: boolean,
+    update: PlaybackUpdate, onRelease: () => void, headers: Record<string, string> = {}) {
+    this.handler = handler;
+    this.muted = muted;
+    this.update = update;
+    this.onRelease = onRelease;
+    this.open(source, headers).catch(() => this.fail());
+  }
+
+  private fail(): void {
+    if (this.released) return;
+    this.update(false, 0, 0);
+    this.handler.handleError(webview.MediaError.NETWORK_ERROR, '无法播放此音源');
+  }
+
+  private async open(source: string, headers: Record<string, string>): Promise<void> {
+    const player = await media.createAVPlayer();
+    if (this.released) {
+      await player.release();
+      return;
+    }
+    this.player = player;
+    player.on('error', () => this.fail());
+    player.on('timeUpdate', (ms: number) => {
+      if (!this.released) this.handler.handleTimeUpdate(ms / 1000);
+    });
+    player.on('seekDone', (ms: number) => {
+      if (this.released) return;
+      this.handler.handleTimeUpdate(ms / 1000);
+      this.handler.handleSeekFinished();
+      this.update(player.state === 'playing', ms, player.duration);
+    });
+    player.on('audioInterrupt', (event: audio.InterruptEvent) => {
+      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+        event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) this.pause();
+    });
+    player.on('stateChange', (state: media.AVPlayerState) => {
+      if (this.released) return;
+      if (state === 'initialized') {
+        player.audioRendererInfo = { usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0 };
+        player.prepare().catch(() => this.fail());
+      } else if (state === 'prepared') {
+        this.handler.handleDurationChanged(player.duration / 1000);
+        this.handler.handleNetworkStateChanged(webview.NetworkState.IDLE);
+        this.handler.handleReadyStateChanged(webview.ReadyState.HAVE_ENOUGH_DATA);
+        this.applyVolume();
+        if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
+        if (this.speed !== 1) this.setPlaybackRate(this.speed);
+        if (this.wantsPlay) this.play();
+      } else if (state === 'playing' || state === 'paused') {
+        const playing = state === 'playing';
+        this.handler.handleStatusChanged(playing ? webview.PlaybackStatus.PLAYING : webview.PlaybackStatus.PAUSED);
+        this.update(playing, player.currentTime, player.duration);
+        if (playing && !this.wantsPlay) this.pause();
+        if (!playing && this.wantsPlay) this.play();
+      } else if (state === 'completed') {
+        this.wantsPlay = false;
+        this.update(false, player.duration, player.duration);
+        this.handler.handleEnded();
+      }
+    });
+    this.handler.handleNetworkStateChanged(webview.NetworkState.LOADING);
+    if (source.startsWith('/')) {
+      this.localFile = fs.openSync(source, fs.OpenMode.READ_ONLY);
+      player.fdSrc = { fd: this.localFile.fd };
+    } else if (Object.keys(headers).length > 0) {
+      const sourceWithHeaders = media.createMediaSourceWithUrl(source, headers);
+      if (!sourceWithHeaders) {
+        this.fail();
+        return;
+      }
+      await player.setMediaSource(sourceWithHeaders);
+    } else {
+      player.url = source;
+    }
+  }
+
+  private ready(): boolean {
+    const state = this.player?.state;
+    return state === 'prepared' || state === 'playing' || state === 'paused' || state === 'completed';
+  }
+
+  play(): void {
+    this.wantsPlay = true;
+    if (this.ready() && this.player?.state !== 'playing') this.player?.play().catch(() => this.fail());
+  }
+
+  pause(): void {
+    this.wantsPlay = false;
+    if (this.player?.state === 'playing') this.player.pause().catch(() => this.fail());
+  }
+
+  seek(seconds: number): void {
+    this.pendingSeek = seconds;
+    if (!this.ready()) return;
+    this.pendingSeek = -1;
+    this.handler.handleSeeking();
+    this.player?.seek(Math.round(seconds * 1000));
+  }
+
+  private applyVolume(): void {
+    if (this.ready()) this.player?.setVolume(this.muted ? 0 : this.requestedVolume);
+  }
+
+  setVolume(volume: number): void {
+    this.requestedVolume = volume;
+    this.applyVolume();
+    this.handler.handleVolumeChanged(volume);
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.applyVolume();
+    this.handler.handleMutedChanged(muted);
+  }
+
+  setPlaybackRate(rate: number): void {
+    let mode = media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
+    if (rate === 0.75) mode = media.PlaybackSpeed.SPEED_FORWARD_0_75_X;
+    else if (rate === 1.25) mode = media.PlaybackSpeed.SPEED_FORWARD_1_25_X;
+    else if (rate === 1.5) mode = media.PlaybackSpeed.SPEED_FORWARD_1_50_X;
+    else if (rate === 1.75) mode = media.PlaybackSpeed.SPEED_FORWARD_1_75_X;
+    else if (rate === 2) mode = media.PlaybackSpeed.SPEED_FORWARD_2_00_X;
+    const actual = mode === media.PlaybackSpeed.SPEED_FORWARD_1_00_X ? 1 : rate;
+    this.speed = actual;
+    if (this.ready()) this.player?.setSpeed(mode);
+    this.handler.handlePlaybackRateChanged(actual);
+  }
+
+  release(): void {
+    if (this.released) return;
+    this.released = true;
+    const localFile = this.localFile;
+    this.player?.release().catch(() => console.warn('音频释放失败')).finally(() => {
+      if (localFile) fs.closeSync(localFile);
+    });
+    this.onRelease();
+  }
+
+  // The music player has no video surface.
+  updateRect(x: number, y: number, width: number, height: number): void {}
+  enterFullscreen(): void {}
+  exitFullscreen(): void {}
+}

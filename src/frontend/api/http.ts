@@ -58,6 +58,7 @@ function isFailure(p: unknown): p is ApiFailure {
 
 /** 调 BFF：成功返回 data，失败抛 ApiError（带后端的 code / traceId） */
 export async function request<T>(urlPath: string, init: RequestInitEx = {}): Promise<T> {
+  if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') throw new Error('当前使用本地曲库');
   const auth = urlPath.startsWith('/api/account/auth/');
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(init.query ?? {})) if (v !== undefined && v !== '') qs.set(k, String(v));

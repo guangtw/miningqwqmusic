@@ -101,7 +101,8 @@ async function api(path, method='GET', body, authenticated=true) {
       const playback=await api('/api/music/track/'+encodeURIComponent(playbackTrackId)+'/play-url?level=exhigh');
       if(!playback.data.url||playback.data.authorizationScope!=='authorized') throw Error('Authorized playback address missing');
       console.log('REAL_AUTHORIZED_PLAYBACK_PASSED',JSON.stringify({elapsedMs:Date.now()-started,preview:playback.data.preview}));
-      const officialPath = '/api/music/track/1926623288/play-url?level=jymaster';
+      const editionPath = '/api/music/track/1926623288/play-url?level=jymaster';
+      const officialPath = editionPath + '&unblockMode=force_off';
       const cold = (await api(officialPath)).data;
       if (!cold.url || cold.preview || cold.resolvedVia !== 'primary' || cold.level !== 'exhigh' || cold.requestedLevel !== 'jymaster') {
         throw Error('Complete official audio or immediate downgraded quality missing');
@@ -112,6 +113,21 @@ async function api(path, method='GET', body, authenticated=true) {
       if (warm.level !== cold.level || warm.requestedLevel !== cold.requestedLevel || warm.resolvedVia !== 'primary') {
         throw Error('Opening the quality menu changed playback resolution');
       }
+      const automatic = (await api(editionPath + '&unblockMode=auto')).data;
+      if (String(automatic.trackId) !== '1926623288' || !automatic.url || automatic.preview ||
+          automatic.requestedLevel !== 'jymaster' || automatic.authorizationScope !== 'authorized' || automatic.access !== 'free' ||
+          !['primary', 'unblock'].includes(automatic.resolvedVia) || !new URL(automatic.url).hostname.endsWith('.music.126.net')) {
+        throw Error('Complete authorized edition fallback missing');
+      }
+      const catalogResponse = await fetch('http://127.0.0.1:3000/song/music/detail?id=1926623288', { signal: AbortSignal.timeout(5000) });
+      const editionCatalog = (await catalogResponse.json()).data;
+      const grade = { exhigh: 'h', lossless: 'sq', hires: 'hr', jymaster: 'jm' }[automatic.level];
+      const editionFile = await fetch(automatic.url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+      if (!catalogResponse.ok || String(editionCatalog?.songId) !== '1926623288' || !grade || !editionCatalog[grade]?.size ||
+          !editionFile.ok || Number(editionFile.headers.get('content-length')) !== editionCatalog[grade].size) {
+        throw Error('Automatic playback file differs from the reported same-track edition');
+      }
+      console.log('AUTOMATIC_EDITION_FILE_VERIFIED', JSON.stringify({ level: automatic.level, resolvedVia: automatic.resolvedVia }));
       const limited = (await api('/api/music/track/108485/play-url?level=exhigh')).data;
       if (!limited.url || limited.preview || limited.resolvedVia !== 'unblock') throw Error('Incomplete official audio did not recover through matching');
       if (limited.level !== 'exhigh' || limited.requestedLevel !== 'exhigh') throw Error('URL-only unblock quality was not filled from the requested tier');
@@ -120,8 +136,33 @@ async function api(path, method='GET', body, authenticated=true) {
       if (jiangnan.access !== 'vip') throw Error('Jiangnan VIP classification missing');
       console.log('JIANGNAN_QUALITY_REPORT_VERIFIED', JSON.stringify({level:jiangnan.level,requestedLevel:jiangnan.requestedLevel,resolvedVia:jiangnan.resolvedVia}));
       const spatial = (await api('/api/music/track/1953696921/play-url?level=dolby&unblockMode=force_on')).data;
-      if (!spatial.url || spatial.preview || spatial.requestedLevel !== 'dolby' || spatial.level !== 'sky') throw Error('Dolby-to-immersive fallback is inconsistent');
+      const catalog = (await api('/api/music/track/1953696921/quality-options')).data;
+      if (!spatial.url || spatial.preview || spatial.requestedLevel !== 'dolby' || catalog.fallbackMap.dolby !== 'sky') throw Error('Dolby-to-immersive fallback is inconsistent');
+      if (spatial.level !== 'sky') {
+        // A provider can serve stereo even when the catalog offers immersive.
+        // Independently check the selected file against this track's exact catalog entry.
+        const key = { lossless: 'sq', hires: 'hr' }[spatial.level];
+        if (!key || !new URL(spatial.url).hostname.endsWith('.music.126.net')) throw Error('Unconfirmed spatial fallback');
+        const detail = await fetch('http://127.0.0.1:3000/song/detail?ids=1953696921', { signal: AbortSignal.timeout(5000) });
+        const expected = (await detail.json()).songs.find(song => String(song.id) === '1953696921')?.[key];
+        const file = await fetch(spatial.url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+        if (!file.ok || !expected?.size || Number(file.headers.get('content-length')) !== expected.size || spatial.bitrate !== expected.br) throw Error('Spatial file differs from declared stereo fallback');
+      }
       console.log('DOLBY_TO_IMMERSIVE_FALLBACK_VERIFIED');
+      const original = (await api('/api/music/track/1365221826/play-url?level=hires&unblockMode=force_on')).data;
+      if (original.preview || original.level !== 'hires' || original.access !== 'vip' || original.resolvedVia !== 'unblock' ||
+          !new URL(original.url).hostname.endsWith('.music.126.net')) throw Error('Four Yuan Five original Hi-Res missing');
+      const audio = await fetch(original.url, { headers: { Range: 'bytes=0-41' }, signal: AbortSignal.timeout(6000) });
+      if (audio.status !== 206 || audio.headers.get('content-range')?.split('/')[0] !== 'bytes 0-41') {
+        await audio.body?.cancel(); throw Error('Four Yuan Five audio header unavailable');
+      }
+      const header = Buffer.from(await audio.arrayBuffer());
+      if (header.length !== 42 || header.toString('ascii', 0, 4) !== 'fLaC') throw Error('Expected a FLAC recording');
+      const rate = header.readUIntBE(18, 3) >>> 4;
+      const bits = ((header.readUInt16BE(20) >>> 4) & 31) + 1;
+      const duration = ((header[21] & 15) * 0x100000000 + header.readUInt32BE(22)) / rate;
+      if (rate < 48000 || bits < 24 || Math.abs(duration - 276.447) > 0.1) throw Error('Four Yuan Five audio differs from the full Hi-Res recording');
+      console.log('FOUR_YUAN_FIVE_FULL_HIRES_VERIFIED', JSON.stringify({ rate, bits, duration }));
       console.log('OFFICIAL_FIRST_AND_IMMEDIATE_QUALITY_VERIFIED');
       await api('/api/music/search?q='+encodeURIComponent('播放验收')+'&page=1&pageSize=1');
       console.log('SEARCH_AFTER_PLAYBACK_PASSED');

@@ -218,6 +218,8 @@ let failed = false;
   fs.writeFileSync(backup + '/upstream-before.json', JSON.stringify(originalUpstream), { mode: 0o600 });
   if (originalWorker) fs.writeFileSync(backup + '/worker-before.json', JSON.stringify(originalWorker), { mode: 0o600 });
   fs.copyFileSync(packageDir + '/ops/music-egress.cjs', work + '/music-egress.cjs');
+  fs.copyFileSync(packageDir + '/ops/recording-match.cjs', work + '/recording-match.cjs');
+  execFileSync(node, [work + '/recording-match.cjs'], { cwd: originalUpstream.pm_cwd, stdio: 'inherit' });
   execFileSync(node, ['--check', work + '/music-egress.cjs']);
   // Real sockets, fake DNS to loopback only. Never load-test the music provider.
   execFileSync(node, [packageDir + '/ops/verify-music-egress.cjs'], { stdio: 'inherit', timeout: 15000 });
@@ -236,6 +238,7 @@ let failed = false;
   await ready(3000);
   const policy = await fetchLocal('http://127.0.0.1:3000/');
   if (policy.headers.get('x-echo-egress-policy') !== 'netease-api-v2') throw Error('Actual NetEase egress guard is not installed');
+  if (policy.headers.get('x-echo-recording-policy') !== 'direct-id-v1') throw Error('Recording selector is not active');
   console.log('MUSIC_EGRESS_INSTALLED', 'netease-api-v2', 'burst=3', 'refill=1000ms', 'maxConcurrent=2');
   startCandidate('candidate-login', loginRelease, 3102);
   startCandidate('candidate-music', musicRelease, 3101, { ACCOUNT_SERVICE_BASE_URL: 'http://127.0.0.1:3102',

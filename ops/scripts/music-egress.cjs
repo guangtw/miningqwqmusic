@@ -7,6 +7,8 @@ const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const recordingMatch = require('./recording-match.cjs');
+let recordingPolicyActive = false;
 
 const bounded = (value, fallback, min, max) => Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Number(value))) : fallback;
 const waitError = (seconds = 3) => Object.assign(new Error('Music upstream admission deferred'), { code: 'ECHO_ADMISSION', retryAfter: seconds });
@@ -248,13 +250,15 @@ function install(options = {}) {
       const ctx = context.getStore();
       if (Number(headArgs[0]) === 429 && ctx?.neteaseRequested && !ctx.externalRequested && !(netease.limited && netease.until > Date.now())) gate.pause('netease', undefined, true);
       res.setHeader('x-echo-egress-policy', 'netease-api-v2');
+      if (recordingPolicyActive) res.setHeader('x-echo-recording-policy', 'direct-id-v1');
       if (Number(headArgs[0]) >= 400 && context.getStore()?.neteaseRequested && netease.limited && netease.until > Date.now()) {
         res.setHeader('x-echo-rate-limited', 'netease');
         res.setHeader('Retry-After', String(Math.max(1, Math.ceil((netease.until - Date.now()) / 1000))));
       }
       return writeHead.apply(this, headArgs);
     };
-    return context.run({ priority, owner, budget: 8, signal: controller.signal }, () => originalEmit.call(this, event, ...args));
+    return context.run({ priority, owner, budget: 8, signal: controller.signal }, () =>
+      recordingMatch.withPlaybackQuality(req.url, controller.signal, () => originalEmit.call(this, event, ...args)));
   };
   const timer = setInterval(() => console.log(JSON.stringify({ event: 'music_egress', ...gate.snapshot() })), 60000);
   timer.unref();
@@ -264,6 +268,7 @@ function install(options = {}) {
 
 module.exports = { EgressGate, scopeOf, isNeteaseApi, install };
 if (process.env.ECHO_MUSIC_EGRESS_ENABLED === '1') {
+  recordingPolicyActive = recordingMatch.install();
   const key = Symbol.for('echo.music.egress');
   if (!globalThis[key]) globalThis[key] = install({
     interval: bounded(process.env.ECHO_MUSIC_EGRESS_INTERVAL_MS, 1000, 1000, 5000), maxConcurrent: 2,

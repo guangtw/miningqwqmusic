@@ -1,3 +1,4 @@
+import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability } from "@/src/lib/music/quality";
 import { AppError } from "@/src/lib/errors";
 import type { ArtistSearchInput, MusicSourceAdapter, TrackSearchInput } from "@/src/lib/music/adapter";
 import { parseLyric } from "@/src/lib/lyrics";
@@ -9,13 +10,10 @@ import type {
   DownloadSource,
   PagedResult,
   Playlist,
-  PlaySource,
-  PlaySourceRequestOptions,
   SceneData,
   SearchAssist,
   SongInsight,
   ToplistItem,
-  TrackQualityAvailability,
   Track,
   TrackLyric
 } from "@/src/types/music";
@@ -159,9 +157,9 @@ export class MockMusicAdapter implements MusicSourceAdapter {
     return MOCK_TRACKS.find((track) => track.id === trackId) ?? MOCK_TRACKS[0];
   }
 
-  async getTrackQualityAvailability(trackId: string): Promise<TrackQualityAvailability> {
+  async getTrackQualityAvailability(trackId: string): Promise<ApiQualityAvailability> {
     const availableLevels = ["standard", "higher", "exhigh", "lossless", "hires"] as const;
-    const fallbackMap: TrackQualityAvailability["fallbackMap"] = {};
+    const fallbackMap: ApiQualityAvailability["fallbackMap"] = {};
     for (const level of PLAY_QUALITY_LEVELS) {
       const fallback = resolvePlayableQualityFallback(level, availableLevels);
       if (fallback) {
@@ -175,7 +173,7 @@ export class MockMusicAdapter implements MusicSourceAdapter {
     };
   }
 
-  async getPlaySource(trackId: string, options?: PlaySourceRequestOptions): Promise<PlaySource> {
+  async getPlaySource(trackId: string, options?: ApiPlaySourceRequestOptions): Promise<ApiPlaySource> {
     const level = options?.level ?? "standard";
     const bitrateByLevel: Record<string, number> = {
       standard: 128000,

@@ -43,6 +43,7 @@ Mining 唱片行使用 Next.js、React 和 TypeScript 构建，前端沿用 [唱
 | Web | [打开唱片行](https://echo.miningqwq.cn) | 浏览器直接使用，也可安装为 PWA |
 | Windows | [下载安装包](https://echo.miningqwq.cn/api/downloads/windows) | x64 EXE 安装版，需 WebView2 Runtime；[客户端说明](desktop/windows/README.md) |
 | Android | [下载 APK](https://echo.miningqwq.cn/api/downloads/android) | 在线加载站点；[客户端说明](desktop/android/README.md) |
+| HarmonyOS | [源码与构建说明](desktop/harmonyos/README.md) | API 12 起，支持导入本地音乐，也可手动连接 HTTPS 站点。 |
 
 版本和校验信息可在[客户端下载页](https://echo.miningqwq.cn/#/download)查看。GitHub 中的 `windows-*`、`android-*` Release 对应客户端，`echo-*` Release 是网站与账户服务的源码发布包。
 
@@ -90,7 +91,7 @@ src/frontend/        React 界面、播放器与浏览器状态
 src/lib/music/       音源适配、请求调度与服务层
 src/types/           共享类型
 public/              PWA、图标与静态资源
-desktop/             Windows / Android 客户端
+desktop/             Windows / Android / HarmonyOS 客户端
 tests/               单元、集成与浏览器测试
 docs/                开发、功能协议与维护文档
 ops/                 部署、备份与服务器配置

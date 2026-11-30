@@ -51,20 +51,21 @@ function markDirection(dir: 'next' | 'prev') {
   swipeTimer = window.setTimeout(() => delete root.dataset.swipe, 900);
 }
 
-export function useSwipeNav(mainRef: RefObject<HTMLElement>, path: string) {
+export function useSwipeNav(mainRef: RefObject<HTMLElement>, path: string, enabled = true) {
   // 被拖动过的那一页：换页后如果还是同一个元素（没重新挂载），把位移清掉
   useLayoutEffect(() => {
+    if (!enabled) return;
     const page = mainRef.current?.firstElementChild as HTMLElement | null;
     if (page?.style.transform) {
       page.style.transition = '';
       page.style.transform = '';
       page.style.opacity = '';
     }
-  }, [path, mainRef]);
+  }, [path, mainRef, enabled]);
 
   useEffect(() => {
     const main = mainRef.current;
-    if (!main || !isAndroid()) return;
+    if (!enabled || !main || !isAndroid()) return;
     const narrow = window.matchMedia(NARROW);
     main.classList.add('swipe-nav');
 
@@ -198,5 +199,5 @@ export function useSwipeNav(mainRef: RefObject<HTMLElement>, path: string) {
       document.removeEventListener('touchend', onEnd);
       document.removeEventListener('touchcancel', onCancel);
     };
-  }, [mainRef]);
+  }, [mainRef, enabled]);
 }

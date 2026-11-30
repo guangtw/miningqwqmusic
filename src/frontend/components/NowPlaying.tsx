@@ -8,6 +8,7 @@ import { useInsight } from '../lib/insight';
 import { useBakedArt } from '../lib/bakedArt';
 import { activeLineIndex, displayLines, isUnsynced, lineProgress, splitCredits } from '../lib/lrc';
 import { tweenScroll, useFrame, useMedia } from '../lib/motion';
+import { heartStore, startHeartbeat, stopHeartbeat } from '../lib/heartMode';
 import { getSettings, motionEnabled, subscribeSettings, updateSettings } from '../lib/settings';
 import { openShare } from '../lib/share';
 import { tintVars, useTint } from '../lib/palette';
@@ -18,6 +19,7 @@ import { openTrackMenu, uiStore } from '../player/ui';
 import { Comments } from './Comments';
 import { sized } from './Cover';
 import { HeartButton } from './HeartButton';
+import { HeartNote } from './HeartNote';
 import { Immersive } from './Immersive';
 import { Icon } from './Icon';
 import { LinerNotes } from './LinerNotes';
@@ -38,6 +40,7 @@ export function NowPlaying() {
   const total = useStore(playerStore, (s) => s.queue.length);
   const playing = useStore(playerStore, (s) => s.playing);
   const lyric = useStore(playerStore, (s) => s.lyric);
+  const heart = useStore(heartStore, (s) => s.phase !== 'off');
   const position = useStore(playerStore, (s) => s.position);
   const tint = useTint(track ? coverOf(track) : undefined);
   // 背景光斑换色：新旧两套光斑交叉淡化，颜色直接融过去（CSS 见 motion.css）。
@@ -345,8 +348,20 @@ export function NowPlaying() {
                   ))}
                 </p>
               )}
+              {!localOnly && <HeartNote id={track.id} className="np-heart-note" />}
               {!localOnly && <SourceRecovery variant="line" />}
               {!localOnly && <div className="np-actions">
+                <button
+                  className={`np-chip np-heart ${heart ? 'on' : ''}`}
+                  aria-pressed={heart}
+                  onClick={() => (heart ? stopHeartbeat() : startHeartbeat({ track }))}
+                  title={heart ? '退出心动模式，接回原来的队列' : '从这首出发，在收藏和相似的新歌之间穿插着听'}
+                >
+                  <Icon name={heart ? 'heartFill' : 'heart'} size={16} />
+                  <span>
+                    心动<span className="chip-long">模式</span>
+                  </span>
+                </button>
                 <button className="np-chip" onClick={(e) => openTrackMenu(e, [track], { addOnly: true })} aria-haspopup="menu">
                   <Icon name="listAdd" size={16} />
                   <span>

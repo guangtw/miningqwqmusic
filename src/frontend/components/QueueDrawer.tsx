@@ -9,6 +9,8 @@ import { uiStore } from '../player/ui';
 import { Cover } from './Cover';
 import { Equalizer } from './Equalizer';
 import { Icon } from './Icon';
+import { HeartNote } from './HeartNote';
+import { heartStore, stopHeartbeat } from '../lib/heartMode';
 
 export function QueueDrawer() {
   const open = useStore(uiStore, (s) => s.queue);
@@ -16,6 +18,7 @@ export function QueueDrawer() {
   const queue = useStore(playerStore, (s) => s.queue);
   const index = useStore(playerStore, (s) => s.index);
   const playing = useStore(playerStore, (s) => s.playing);
+  const heart = useStore(heartStore, (s) => s);
   const listRef = useRef<HTMLDivElement>(null);
   const close = () => uiStore.set({ queue: false });
   useBackClose(open, close);
@@ -45,6 +48,15 @@ export function QueueDrawer() {
             <Icon name="close" />
           </button>
         </div>
+        {heart.phase !== 'off' && (
+          <div className="hb-bar">
+            <Icon name="heartFill" size={16} />
+            <span className="hb-bar-t">
+              心动模式 · 从<b>《{heart.startName}》</b>出发{heart.filling ? ' · 正在找歌…' : heart.phase === 'drained' ? ' · 这一轮快听完了' : ''}
+            </span>
+            <button className="btn ghost sm" onClick={() => stopHeartbeat()}>退出</button>
+          </div>
+        )}
         <div className="drawer-list" ref={listRef}>
           {queue.length === 0 && <p className="empty-note">队列是空的，去挑几张唱片吧。</p>}
           {queue.map((t, i) => (
@@ -58,6 +70,7 @@ export function QueueDrawer() {
               <span style={{ minWidth: 0 }}>
                 <div className="t">{t.name}</div>
                 <div className="a">{artistNames(t.artists)}</div>
+                {heart.phase !== 'off' && i > index && <HeartNote id={t.id} />}
               </span>
               <span className="mono faint">{i === index ? <Equalizer playing={playing} /> : formatTime(t.durationMs)}</span>
               <button

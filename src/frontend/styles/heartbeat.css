@@ -1,0 +1,304 @@
+/* ============ 心动模式 ============
+   开启：从点的地方跳两下（lub-dub），两圈涟漪推满整页，中央浮出字标；退出：一圈涟漪收回模式键。
+   颜色跟着当前封面的强调色走（--accent-h/s）。只动 transform / opacity，不用毛玻璃和滤镜叠层。 */
+
+.hb-layer {
+  --hb: hsl(var(--accent-h) var(--accent-s) 62%);
+  --hb-deep: hsl(var(--accent-h) var(--accent-s) var(--accent-l));
+  position: fixed;
+  inset: 0;
+  z-index: 66;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+
+/* 涟漪：直径 = 到最远角的两倍，从原点缩放出去。环宽用相对半径，近处细、推远了变成一层柔光 */
+.hb-ring,
+.hb-wash {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: calc(var(--r) * 2);
+  height: calc(var(--r) * 2);
+  margin: calc(var(--r) * -1) 0 0 calc(var(--r) * -1);
+  border-radius: 50%;
+  will-change: transform, opacity;
+}
+.hb-ring {
+  background: radial-gradient(circle closest-side, transparent 86%, var(--hb) 95%, transparent 100%);
+  opacity: 0;
+  transform: scale(0.02);
+}
+.hb-in .hb-ring {
+  animation: hb-ripple 1.25s cubic-bezier(0.16, 0.84, 0.3, 1) 0.06s forwards;
+}
+.hb-in .hb-ring-2 {
+  animation-delay: 0.34s;
+  animation-duration: 1.4s;
+}
+@keyframes hb-ripple {
+  0% { transform: scale(0.02); opacity: 0.9; }
+  60% { opacity: 0.5; }
+  100% { transform: scale(1); opacity: 0; }
+}
+
+/* 一层很淡的暖光跟着第一圈铺开，衬住字标 */
+.hb-wash {
+  background: radial-gradient(circle closest-side, hsl(var(--accent-h) var(--accent-s) 60% / 0.2), hsl(var(--accent-h) var(--accent-s) 60% / 0.08) 55%, transparent);
+  opacity: 0;
+  transform: scale(0.04);
+  animation: hb-wash 2.3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+@keyframes hb-wash {
+  0% { transform: scale(0.04); opacity: 0; }
+  14% { opacity: 1; }
+  45% { transform: scale(1.05); opacity: 0.9; }
+  100% { transform: scale(1.15); opacity: 0; }
+}
+
+/* 字标后面一盏柔光：用页面底色把中央压干净，涟漪从它下面穿过去 */
+.hb-veil {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(min(78vw, 680px) min(26vh, 230px) at 50% 42%,
+    color-mix(in srgb, var(--bg) 94%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 78%, transparent) 42%,
+    color-mix(in srgb, var(--bg) 30%, transparent) 72%,
+    transparent 100%);
+  opacity: 0;
+  animation: hb-veil 2.5s var(--ease-soft) 0.12s forwards;
+}
+@keyframes hb-veil {
+  0% { opacity: 0; }
+  20% { opacity: 1; }
+  74% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* 原点那颗心：咚、咚两下，然后往上飘散 */
+.hb-heart {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  fill: var(--hb-deep);
+  stroke: none;
+  filter: drop-shadow(0 6px 18px hsl(var(--accent-h) var(--accent-s) 50% / 0.45));
+  opacity: 0;
+  animation: hb-pop 1.15s linear forwards;
+}
+@keyframes hb-pop {
+  0% { transform: scale(0.3); opacity: 0; animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1.4); }
+  12% { transform: scale(1.28); opacity: 1; animation-timing-function: ease-in-out; }
+  22% { transform: scale(0.94); }
+  32% { transform: scale(1.16); animation-timing-function: ease-in-out; }
+  44% { transform: scale(1); opacity: 1; animation-timing-function: cubic-bezier(0.5, 0, 0.75, 0); }
+  100% { transform: translateY(-46px) scale(0.6); opacity: 0; }
+}
+
+/* 字标：小号等宽 kicker + 宋体大字 + 起点，一根细线从中间拉开 */
+.hb-mark {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(86vw, 520px);
+  transform: translate(-50%, -50%);
+  text-align: center;
+  color: var(--ink);
+  animation: hb-mark-out 0.6s var(--ease-soft) 1.9s forwards;
+}
+.hb-mark > * {
+  opacity: 0;
+  animation: hb-rise 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+.hb-kicker {
+  font-size: 11px;
+  letter-spacing: 0.42em;
+  text-transform: uppercase;
+  color: var(--hb-deep);
+  animation-delay: 0.22s !important;
+}
+.hb-title {
+  font-family: var(--serif-sc);
+  color: var(--ink);
+  font-size: clamp(34px, 6vw, 56px);
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  /* letter-spacing 会在最后一个字后面也留空，补回去让字标真正居中 */
+  margin-right: -0.34em;
+  line-height: 1.1;
+  animation-name: hb-title !important;
+  animation-duration: 1.1s !important;
+  animation-delay: 0.3s !important;
+}
+.hb-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--ink-2);
+  text-shadow: 0 0 12px var(--bg);
+  animation-delay: 0.5s !important;
+}
+.hb-rule {
+  width: 120px;
+  height: 1px;
+  margin-top: 4px;
+  background: linear-gradient(90deg, transparent, var(--hb-deep), transparent);
+  transform: scaleX(0);
+  animation: hb-rule 1s cubic-bezier(0.2, 0.8, 0.2, 1) 0.55s forwards !important;
+}
+@keyframes hb-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes hb-title {
+  from { opacity: 0; letter-spacing: 0.7em; margin-right: -0.7em; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; letter-spacing: 0.34em; margin-right: -0.34em; transform: none; }
+}
+@keyframes hb-rule {
+  from { opacity: 0; transform: scaleX(0); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes hb-mark-out {
+  to { opacity: 0; transform: translate(-50%, calc(-50% - 10px)); }
+}
+
+/* 退出：一圈从外往模式键里收 */
+.hb-out .hb-ring {
+  background: radial-gradient(circle closest-side, transparent 70%, var(--hb) 88%, transparent 100%);
+  animation: hb-gather 0.6s cubic-bezier(0.5, 0, 0.2, 1) forwards;
+}
+@keyframes hb-gather {
+  0% { transform: scale(1); opacity: 0; }
+  30% { opacity: 0.7; }
+  100% { transform: scale(0.12); opacity: 0; }
+}
+
+/* ---- 开着的时候 ---- */
+
+/* 模式键换成心形，安静地跳：每 2.4 秒咚咚一下 */
+.t-heart.on {
+  color: var(--accent);
+}
+.t-heart .swap-icon svg {
+  transform-origin: 50% 55%;
+  animation: hb-idle 2.4s ease-in-out 0.9s infinite;
+}
+.np-chip.np-heart.on svg {
+  transform-origin: 50% 55%;
+  animation: hb-idle 2.4s ease-in-out infinite;
+}
+@keyframes hb-idle {
+  0%, 30%, 100% { transform: scale(1); }
+  8% { transform: scale(1.16); }
+  15% { transform: scale(0.96); }
+  22% { transform: scale(1.1); }
+}
+
+/* 唱片架、歌单页的「心动」按钮开着时点亮 */
+.btn.shelf-heart.on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 来历标注：因为你听了《…》/ 已收藏 */
+.heart-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+  animation: hb-note-in 0.6s var(--ease-out) both;
+}
+.heart-note svg {
+  flex: none;
+  color: var(--accent);
+}
+.heart-note-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.heart-note.is-new {
+  color: var(--accent);
+}
+@keyframes hb-note-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.np-heart-note {
+  margin-top: 10px;
+  font-size: 13px;
+}
+.q-item .heart-note {
+  display: flex;
+  margin-top: 2px;
+  font-size: 11px;
+}
+.im-meta .heart-note {
+  margin-top: 6px;
+  color: var(--im-dim);
+}
+.im-meta .heart-note.is-new,
+.im-meta .heart-note svg {
+  color: var(--im-ink);
+}
+
+/* 队列抽屉顶上的心动条 */
+.hb-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px 8px 22px;
+  padding: 9px 8px 9px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.hb-bar > svg {
+  flex: none;
+  color: var(--accent);
+  transform-origin: 50% 55%;
+  animation: hb-idle 2.4s ease-in-out infinite;
+}
+.hb-bar-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hb-bar-t b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.hb-bar .btn {
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-layer {
+    display: none;
+  }
+  .t-heart .swap-icon svg,
+  .np-chip.np-heart.on svg,
+  .hb-bar > svg {
+    animation: none;
+  }
+}
+html[data-motion='reduced'] .hb-layer {
+  display: none;
+}

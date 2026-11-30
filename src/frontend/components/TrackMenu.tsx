@@ -1,4 +1,5 @@
 import { useBackClose } from '../lib/backstack';
+import { startHeartbeat } from '../lib/heartMode';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { libraryStore } from '../lib/account';
@@ -94,6 +95,18 @@ export function TrackMenu() {
               }}
             >
               <Icon name="queue" /> 下一首播放
+            </button>
+          )}
+          {single && process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && (
+            <button
+              role="menuitem"
+              className="t-menu-item"
+              onClick={() => {
+                startHeartbeat({ track: single });
+                close();
+              }}
+            >
+              <Icon name="heart" /> 从这首开启心动模式
             </button>
           )}
           {single && (

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { HeartNote } from './HeartNote';
 import { coverOf } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
@@ -586,6 +587,7 @@ export function Immersive({ open }: { open: boolean }) {
             {track.artists.map((a) => a.name).join(' / ')}
             {track.album?.name && <span className="im-album"> · {track.album.name}</span>}
           </div>
+          <HeartNote id={track.id} />
         </div>
         <div className="im-center">
           <div className="im-seek">

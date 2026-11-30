@@ -9,6 +9,7 @@ import { getPreview } from '../lib/motion';
 import { href } from '../lib/router';
 import { useAsync } from '../lib/useAsync';
 import { libraryStore } from '../lib/account';
+import { startHeartbeat } from '../lib/heartMode';
 import { deletePlaylist, kindOf, linkPlaylist } from '../lib/playlists';
 import { openShare, sharedAlbum, sharedPlaylist, type ShareTarget } from '../lib/share';
 import { useStore } from '../lib/store';
@@ -31,6 +32,11 @@ export function PlayActions({ tracks, addable = false }: { tracks: Track[]; adda
       <button className="btn" onClick={() => playList([...tracks].sort(() => Math.random() - 0.5))} disabled={!tracks.length}>
         <Icon name="shuffle" /> 随机
       </button>
+      {process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && tracks.length > 0 && (
+        <button className="btn" onClick={() => startHeartbeat({ context: tracks })} title="从这张里的收藏出发，穿插相似的新歌">
+          <Icon name="heart" /> 心动
+        </button>
+      )}
       {addable && tracks.length > 0 && (
         <button className="btn ghost" onClick={(e) => openTrackMenu(e, tracks, { addOnly: true })} aria-haspopup="menu">
           <Icon name="listAdd" /> 加到歌单

@@ -1,3 +1,4 @@
+import { deviceLibrary, deviceTracks } from '../lib/deviceLibrary';
 import { useEffect, useMemo, useState } from 'react';
 import type { Track } from '../api';
 import { Avatar } from '../components/Avatar';
@@ -15,7 +16,7 @@ import { useStore } from '../lib/store';
 import { currentTrack, playerStore, playList } from '../player/player';
 import { uiStore } from '../player/ui';
 
-type Tab = 'favorites' | 'playlists' | 'recent';
+type Tab = 'device' | 'favorites' | 'playlists' | 'recent';
 
 /** 歌单一栏：开头两张「空封套」是新建和导入，后面是自建歌单和收藏的网易云歌单 */
 function Playlists() {
@@ -95,6 +96,8 @@ const minutes = (tracks: Track[]) => Math.round(tracks.reduce((n, t) => n + (t.d
 const TAB_KEY = 'cph.library.tab';
 
 export function Library() {
+  const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
+  const files = useStore(deviceTracks, s => s.tracks);
   const status = useStore(authStore, (s) => s.status);
   const user = useStore(authStore, (s) => s.user);
   const favorites = useStore(libraryStore, (s) => s.favorites);
@@ -104,9 +107,11 @@ export function Library() {
   // 记住上次看的是哪一栏：从歌单返回时还停在歌单
   const [tab, setTab] = useState<Tab>(() => {
     try {
-      return (sessionStorage.getItem(TAB_KEY) as Tab | null) ?? 'favorites';
+      const saved = sessionStorage.getItem(TAB_KEY);
+      if (saved === 'recent' || saved === 'favorites') return saved;
+      return localOnly ? 'device' : saved === 'playlists' ? 'playlists' : 'favorites';
     } catch {
-      return 'favorites';
+      return localOnly ? 'device' : 'favorites';
     }
   });
   useEffect(() => {
@@ -118,19 +123,21 @@ export function Library() {
   }, [tab]);
 
   useEffect(() => {
-    void pullLibrary();
-  }, []);
+    if (localOnly) deviceLibrary().refresh();
+    else void pullLibrary();
+  }, [localOnly]);
 
   // 进入页面时固定一次顺序，取消收藏不会让行立刻消失
   const [favSnapshot] = useState(() => order.map((id) => favorites[id]).filter(Boolean));
-  const favList = favSnapshot.length ? favSnapshot : order.map((id) => favorites[id]).filter(Boolean);
-  const list = tab === 'favorites' ? favList : recent;
+  const favList = !localOnly && favSnapshot.length ? favSnapshot : order.map((id) => favorites[id]).filter(Boolean);
+  const list = tab === 'device' ? files : tab === 'favorites' ? favList : recent;
 
-  const shelf = favList.length ? favList : recent;
+  const shelf = localOnly ? files : favList.length ? favList : recent;
   const tint = useTint(shelf[0]?.coverUrl ?? shelf[0]?.album?.coverUrl);
   const tabs: { key: Tab; label: string; n: number }[] = [
+    ...(localOnly ? [{ key: 'device' as const, label: '本地音乐', n: files.length }] : []),
     { key: 'favorites', label: '收藏', n: order.length },
-    { key: 'playlists', label: '歌单', n: playlistCount },
+    ...(!localOnly ? [{ key: 'playlists' as const, label: '歌单', n: playlistCount }] : []),
     { key: 'recent', label: '最近播放', n: recent.length },
   ];
   const at = tabs.findIndex((t) => t.key === tab);
@@ -144,7 +151,11 @@ export function Library() {
           <h1 className="page-title">{user ? displayName(user) : '我的唱片架'}</h1>
         </div>
         <Crate tracks={shelf.slice(0, 4)} />
-        {status === 'authenticated' && user ? (
+        {localOnly ? (
+          <div className="account-line">
+            <button className="btn" onClick={() => deviceLibrary().importFiles()}><Icon name="plus" size={16} /> 导入音乐</button>
+          </div>
+        ) : status === 'authenticated' && user ? (
           <div className="account-line">
             <Avatar user={user} size={28} />
             <span className="muted small account-mail">{user.email} · 已同步</span>
@@ -174,7 +185,7 @@ export function Library() {
       {(tab === 'playlists' || list.length > 0) && (
         <div className="shelf-bar">
           <span className="mono faint">
-            {tab === 'playlists' ? `${playlistCount} 张歌单` : `${list.length} 首 · ${minutes(list)} 分钟`}
+            {tab === 'playlists' ? `${playlistCount} 张歌单` : `${list.length} 首${localOnly ? '' : ` · ${minutes(list)} 分钟`}`}
           </span>
           {tab !== 'playlists' && list.length > 0 && (
             <span className="shelf-actions">
@@ -190,14 +201,14 @@ export function Library() {
         </div>
       )}
 
-      {tab === 'playlists' ? (
+      {!localOnly && tab === 'playlists' ? (
         <Playlists />
       ) : list.length === 0 ? (
-        <Empty title={tab === 'favorites' ? '还没有收藏' : '还没听过歌'}>
-          <p className="muted">{tab === 'favorites' ? '在任意曲目旁点一下心形，它就会摆到这里。' : '放一首歌，这里就会记下来。'}</p>
+        <Empty title={tab === 'device' ? '唱片架还是空的' : tab === 'favorites' ? '还没有收藏' : '还没听过歌'}>
+          <p className="muted">{tab === 'device' ? '从设备导入音乐，放上第一张唱片。' : tab === 'favorites' ? '在任意曲目旁点一下心形，它就会摆到这里。' : '放一首歌，这里就会记下来。'}</p>
         </Empty>
       ) : (
-        <TrackList key={tab} tracks={list} covers />
+        <TrackList key={tab} tracks={list} showAlbum={!localOnly} covers />
       )}
     </div>
   );

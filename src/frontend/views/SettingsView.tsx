@@ -1,4 +1,5 @@
-import { useRef, useSyncExternalStore } from 'react';
+import { deviceLibrary } from '../lib/deviceLibrary';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { music } from '../api';
 import { api } from '../config/site';
 import { Icon } from '../components/Icon';
@@ -51,25 +52,26 @@ export function SettingsView() {
 
 /** 设置项本体：单独的设置页和手机上个人中心的「设置」分页共用 */
 export function SettingsPanel() {
+  const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const s = useSyncExternalStore(subscribeSettings, getSettings);
-  const status = useStore(authStore, (x) => x.status);
-  // 用推荐接口探一下 BFF 是否可用
-  const probe = useAsync(() => music.searchAssist(''), []);
 
   return (
     <>
       <div className="form">
-        <div className="field reveal" style={{ '--i': 0 } as React.CSSProperties}>
-          <span className="label">音质</span>
-          <div>
-            <div className="qp-standalone">
-              <QualityPicker value={s.quality} onPick={setQuality} />
+        {localOnly ? <ConnectionField /> : (
+          <>
+            <div className="field reveal" style={{ '--i': 0 } as React.CSSProperties}>
+              <span className="label">音质</span>
+              <div>
+                <div className="qp-standalone">
+                  <QualityPicker value={s.quality} onPick={setQuality} />
+                </div>
+                <p className="help">立即生效：正在放的歌会从当前位置按新音质接着放。账号权限或音源不够时，后端会自动降到可用的最高一档。</p>
+              </div>
             </div>
-            <p className="help">立即生效：正在放的歌会从当前位置按新音质接着放。账号权限或音源不够时，后端会自动降到可用的最高一档。</p>
-          </div>
-        </div>
-
-        <SourceField />
+            <SourceField />
+          </>
+        )}
 
         <div className="field reveal" style={{ '--i': 2 } as React.CSSProperties}>
           <span className="label">外观</span>
@@ -84,7 +86,7 @@ export function SettingsPanel() {
           </div>
         </div>
 
-        {!isNativeClient() && <div className="field reveal" style={{ '--i': 4 } as React.CSSProperties}>
+        {!localOnly && !isNativeClient() && <div className="field reveal" style={{ '--i': 4 } as React.CSSProperties}>
           <span className="label">客户端</span>
           <a className="dl-entry" href={href.download()}>
             <span className="dl-entry-glyphs" aria-hidden="true">
@@ -99,18 +101,7 @@ export function SettingsPanel() {
           </a>
         </div>}
 
-        <div className="field reveal" style={{ '--i': 5 } as React.CSSProperties}>
-          <span className="label">后端</span>
-          <div>
-            <div className="field-inline">
-              <span className={`status-dot ${probe.loading ? '' : probe.error ? 'bad' : 'ok'}`} />
-              <span className="small">{probe.loading ? '连接中…' : probe.error ? probe.error.message : '已连接'}</span>
-              <span className="mono faint">{api.base || '同源 /api'}</span>
-            </div>
-            {/* 账号相关都在个人中心（点侧栏头像），这里只报账户服务有没有开 */}
-            {status === 'unavailable' && <p className="help">后端未启用账户服务，收藏只保存在本机。</p>}
-          </div>
-        </div>
+        {!localOnly && <BackendStatus />}
       </div>
 
       <section className="section keys-section">
@@ -126,8 +117,7 @@ export function SettingsPanel() {
           <dd>上一首 / 下一首</dd>
           <dt>L</dt>
           <dd>打开唱机和歌词</dd>
-          <dt>/</dt>
-          <dd>搜索</dd>
+          {!localOnly && <><dt>/</dt><dd>搜索</dd></>}
         </dl>
       </section>
     </>
@@ -182,5 +172,45 @@ function SourceField() {
         )}
       </div>
     </div>
+  );
+}
+
+function BackendStatus() {
+  const status = useStore(authStore, (x) => x.status);
+  // 用推荐接口探一下 BFF 是否可用
+  const probe = useAsync(() => music.searchAssist(''), []);
+  return (
+        <div className="field reveal" style={{ '--i': 5 } as React.CSSProperties}>
+          <span className="label">后端</span>
+          <div>
+            <div className="field-inline">
+              <span className={`status-dot ${probe.loading ? '' : probe.error ? 'bad' : 'ok'}`} />
+              <span className="small">{probe.loading ? '连接中…' : probe.error ? probe.error.message : '已连接'}</span>
+              <span className="mono faint">{api.base || '同源 /api'}</span>
+            </div>
+            {/* 账号相关都在个人中心（点侧栏头像），这里只报账户服务有没有开 */}
+            {status === 'unavailable' && <p className="help">后端未启用账户服务，收藏只保存在本机。</p>}
+          </div>
+        </div>
+  );
+}
+
+function ConnectionField() {
+  const [address, setAddress] = useState('');
+  return (
+    <form className="field reveal" onSubmit={event => {
+      event.preventDefault();
+      if (address.trim()) deviceLibrary().configure(address.trim());
+    }}>
+      <label className="label" htmlFor="device-site">网站地址</label>
+      <div>
+        <div className="field-inline">
+          <input className="input" id="device-site" type="text" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="输入域名或粘贴网址"
+            value={address} onChange={event => setAddress(event.target.value)} />
+          <button className="btn" disabled={!address.trim()}>连接</button>
+        </div>
+        <p className="help">只填域名即可连接，留空使用本地曲库。</p>
+      </div>
+    </form>
   );
 }

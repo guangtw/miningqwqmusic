@@ -2,8 +2,8 @@
 function normalizeLegacyUnblockSources(env) {
   return env.replace(/^MUSIC_SOURCE_UNBLOCK_SOURCES=([^\r\n]*)/m, (line, value) => {
     const sources = value.trim().replace(/^(["'])(.*)\1$/, '$2').split(',').map(source => source.trim());
-    return ['kuwo,kugou,migu', 'unm,msls,qijieya'].includes(sources.join(','))
-      ? 'MUSIC_SOURCE_UNBLOCK_SOURCES=byfuns,unm' : line;
+    return ['kuwo,kugou,migu', 'unm,msls,qijieya', 'byfuns,unm'].includes(sources.join(','))
+      ? 'MUSIC_SOURCE_UNBLOCK_SOURCES=byfuns,unm,qijieya' : line;
   });
 }
 function setEnvValues(env, values) {

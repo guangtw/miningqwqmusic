@@ -23,6 +23,17 @@ describe("Enhanced recording matches", () => {
     expect(select([requested], wrong[1])).toBeUndefined();
   });
 
+  it("rejects a different recording when only the album identifies the live or instrumental edition", () => {
+    const live = track("四块五", "隔壁老樊", requested.duration, "隔壁老樊巡回演唱会");
+    const instrumental = track("四块五", "隔壁老樊", requested.duration, "我曾 (Instrumental)");
+    const compilation = track("四块五", "隔壁老樊", requested.duration, "精选集");
+    expect(select([live, instrumental], requested)).toBeUndefined();
+    expect(select([requested], live)).toBeUndefined();
+    expect(select([instrumental], live)).toBeUndefined();
+    expect(select([compilation], requested)).toBe(compilation);
+    expect(select([live], live)).toBe(live);
+  });
+
   it("prefers the correct album among eligible versions and preserves guests and ordinary quality", async () => {
     expect(select([track("四块五", "隔壁老樊", 276447, "合辑"), requested], requested)).toBe(requested);
     const readFlag = async () => { await Promise.resolve(); return select.ENABLE_FLAC; };
@@ -81,5 +92,18 @@ describe("Enhanced recording matches", () => {
       { id: "42", level: "hires" }]);
     await expect(high(() => byfuns("42"))).resolves.toBe("native-lossless");
     expect(original).toHaveBeenCalledWith("42");
+  });
+
+  it("requests the public lossless option from qijieya for high tiers only", async () => {
+    const original = vi.fn(async () => "ordinary");
+    const cdn = "https://m801.music.126.net/track.flac";
+    const http = { get: vi.fn().mockResolvedValueOnce({ headers: { location: cdn } })
+      .mockResolvedValueOnce({ headers: { location: "https://foreign.test/track.flac" } }) };
+    const lookup = select.qijieyaWithQuality(original, http);
+    await expect(high(() => lookup("42"))).resolves.toBe(cdn);
+    expect(http.get.mock.calls[0][1].params).toEqual({ id: "42", type: "url", br: 2000 });
+    await expect(high(() => lookup("42"))).resolves.toBe("ordinary");
+    await expect(high(() => lookup("42"), "standard")).resolves.toBe("ordinary");
+    expect(http.get).toHaveBeenCalledTimes(2);
   });
 });

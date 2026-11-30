@@ -103,6 +103,13 @@ function matchWithQuality(match, find) {
 // The Enhanced byfuns plugin uses the NetEase ID but hardcodes "lossless".
 // Its same endpoint also accepts higher tiers. Keep the plugin's original
 // full lossless lookup when a requested tier is unavailable.
+function nativeCdnLocation(response) {
+  const location = response.headers?.location ?? response.data?.url ?? response.data;
+  if (typeof location !== 'string' || !/^https?:\/\//i.test(location.trim())) return;
+  const url = new URL(location.trim());
+  if (url.hostname.endsWith('.music.126.net')) return url.href;
+}
+
 function byfunsWithQuality(original, http) {
   return async id => {
     const request = quality.getStore();
@@ -115,11 +122,25 @@ function byfunsWithQuality(original, http) {
           params: { id, level }, maxRedirects: 0, timeout: 2000,
           signal: request.signal, validateStatus: status => status >= 200 && status < 400
         });
-        const location = response.headers.location ?? response.data;
-        if (typeof location === 'string' && /^https?:\/\//i.test(location.trim())) {
-          const url = new URL(location.trim());
-          if (url.hostname.endsWith('.music.126.net')) return url.href;
-        }
+        const url = nativeCdnLocation(response);
+        if (url) return url;
+      } catch { request.signal?.throwIfAborted(); }
+    }
+    return original(id);
+  };
+}
+
+function qijieyaWithQuality(original, http) {
+  return async id => {
+    const request = quality.getStore();
+    if (losslessLevels.has(request?.level) && process.env.DISABLE_FLAC !== 'true') {
+      try {
+        const response = await http.get('https://api.qijieya.cn/meting/', {
+          params: { type: 'url', id, br: 2000 }, maxRedirects: 0, timeout: 2000,
+          signal: request.signal, validateStatus: status => status >= 200 && status < 400
+        });
+        const url = nativeCdnLocation(response);
+        if (url) return url;
       } catch { request.signal?.throwIfAborted(); }
     }
     return original(id);
@@ -143,6 +164,9 @@ function sameArtists(expected, actual, sameAlbum) {
   return sameAlbum && expected.length === 1 && actual[0].split('_').map(text).includes(expected[0]);
 }
 
+// Catalogs sometimes put the edition on the album and leave the song title bare.
+const alternateAlbum = /演唱会|现场版|现场录音|伴奏版|混音版|重制版|环绕版|\b(?:live|remix|instrumental|remaster(?:ed)?|karaoke)\b/u;
+
 function selectRecording(list, info) {
   const title = text(info.name);
   if (!title || !(info.duration > 0)) return;
@@ -155,7 +179,9 @@ function selectRecording(list, info) {
   for (const song of list) {
     if (text(song.name) !== title || !(song.duration > 0)) continue;
     const delta = Math.abs(song.duration - info.duration);
-    const sameAlbum = Boolean(album && text(song.album?.name) === album);
+    const candidateAlbum = text(song.album?.name);
+    const sameAlbum = Boolean(album && candidateAlbum === album);
+    if (album && candidateAlbum && !sameAlbum && (alternateAlbum.test(album) || alternateAlbum.test(candidateAlbum))) continue;
     if (delta > tolerance || !sameArtists(artists, credits(song), sameAlbum)) continue;
     if (!best || (sameAlbum && !bestAlbum) || (sameAlbum === bestAlbum && delta < bestDelta)) {
       best = song;
@@ -186,12 +212,16 @@ function install(root = process.cwd()) {
   const provider = require(byfunsFile);
   if (typeof provider.byfuns !== 'function') throw Error('Unsupported byfuns module');
   provider.byfuns = byfunsWithQuality(provider.byfuns, createRequire(byfunsFile)('axios'));
+  const qijieyaFile = utils.resolve('./modules/qijieya');
+  const qijieyaProvider = require(qijieyaFile);
+  if (typeof qijieyaProvider.qijieya !== 'function') throw Error('Unsupported qijieya module');
+  qijieyaProvider.qijieya = qijieyaWithQuality(qijieyaProvider.qijieya, createRequire(qijieyaFile)('axios'));
   const match = require(matchFile);
   require.cache[matchFile].exports = matchWithQuality(match, unm('./find'));
   return true;
 }
 
 Object.defineProperty(selectRecording, 'ENABLE_FLAC', { get: () => losslessLevels.has(quality.getStore()?.level) || nativeFlac });
-module.exports = Object.assign(selectRecording, { install, withPlaybackQuality, matchWithQuality, byfunsWithQuality });
+module.exports = Object.assign(selectRecording, { install, withPlaybackQuality, matchWithQuality, byfunsWithQuality, qijieyaWithQuality });
 
 if (require.main === module && !install()) throw Error('Enhanced API root unavailable');

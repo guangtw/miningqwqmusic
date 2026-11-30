@@ -164,6 +164,76 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(result.level).toBe("lossless");
   });
 
+  describe("same-recording upgrades for a complete ordinary native file", () => {
+    const native = "https://m8.music.126.net/native";
+    const matched = "https://m8.music.126.net/matched";
+    function setup(nativeLevel: string, matchSize: number, onMatch?: (signal: AbortSignal) => Promise<Response>) {
+      const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"] });
+      const calls = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === "HEAD") return headResponse(url.href === matched ? matchSize : 11065965);
+        if (url.pathname === "/song/detail") return trackDetailResponse();
+        if (url.pathname === "/song/music/detail") return jsonResponse({ data: { songId: 108485,
+          h: { size: 11065965 }, hr: { size: 59653782 }, sq: { size: 33032071 } } });
+        if (url.pathname === "/song/url/v1") return jsonResponse({ data: [{ id: 108485, url: native, time: 240000, level: nativeLevel }] });
+        if (url.pathname === "/song/url/match") return onMatch ? onMatch(init!.signal!) : jsonResponse({ data: matched });
+        throw Error("Unexpected request");
+      });
+      return { adapter, requests: () => calls.mock.calls.map(([u]) => new URL(String(u))) };
+    }
+    it.each(["auto", "force_on"] as const)("tries the exact native variant before a single verified upgrade in %s", async mode => {
+      const { adapter, requests } = setup("exhigh", 59653782);
+      await expect(adapter.getPlaySource("108485", { level: "sky", immerseType: "aac2", unblockMode: mode }))
+        .resolves.toMatchObject({ url: matched, level: "hires", preview: false });
+      const [first] = requests();
+      expect([first.pathname, first.searchParams.get("level"), first.searchParams.get("unblock"), first.searchParams.get("immerseType")])
+        .toEqual(["/song/url/v1", "sky", "false", "aac2"]);
+      const matches = requests().filter(u => u.pathname === "/song/url/match");
+      expect(matches.map(u => [u.searchParams.get("source"), u.searchParams.get("level")])).toEqual([["byfuns", "hires"]]);
+    });
+    it.each([11065965, 11065966, 500000])("retains the original for a lower, unidentified or short candidate (%i bytes)", async size => {
+      const { adapter, requests } = setup("lossless", size);
+      await expect(adapter.getPlaySource("108485", { level: "dolby", unblockMode: "auto" }))
+        .resolves.toMatchObject({ url: native, level: "lossless", preview: false });
+      expect(requests().some(u => u.searchParams.get("source") === "unm")).toBe(false);
+    });
+    it("retains a playable native file when the optional source is rate limited", async () => {
+      const { adapter, requests } = setup("exhigh", 0, async () => jsonResponse({ code: 429 }, 429));
+      await expect(adapter.getPlaySource("108485", { level: "sky" })).resolves.toMatchObject({ url: native });
+      expect(requests().filter(u => u.pathname === "/song/url/match")).toHaveLength(1);
+    });
+    it("upgrades a verified SQ fallback through qijieya after the native preview", async () => {
+      const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm", "qijieya"] });
+      const sources: Array<string | null> = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === "HEAD") return headResponse(url.pathname === "/sq" ? 33032071 : 59653782);
+        if (url.pathname === "/song/detail") return trackDetailResponse();
+        if (url.pathname === "/song/music/detail") return jsonResponse({ data: { hr: { size: 59653782 }, sq: { size: 33032071 } } });
+        if (url.pathname === "/song/url/v1") return jsonResponse({ data: [{ url: native, time: 20000, freeTrialInfo: {} }] });
+        const source = url.searchParams.get("source");
+        sources.push(source);
+        return jsonResponse({ data: "https://m8.music.126.net/" + (source === "byfuns" ? "sq" : "hr") });
+      });
+      await expect(adapter.getPlaySource("108485", { level: "sky" })).resolves.toMatchObject({ level: "hires", preview: false });
+      expect(sources).toEqual(["byfuns", "qijieya"]);
+    });
+    it("cancels a stalled optional lookup and serves the complete native file", async () => {
+      let signal: AbortSignal | undefined;
+      const { adapter } = setup("exhigh", 0, async s => {
+        signal = s;
+        return new Promise((_, reject) => s.addEventListener("abort", () => reject(s.reason), { once: true }));
+      });
+      await expect(adapter.getPlaySource("108485", { level: "sky" })).resolves.toMatchObject({ url: native });
+      expect(signal?.aborted).toBe(true);
+    });
+    it.each(["hires", "sky"])("starts complete native %s immediately", async level => {
+      const { adapter, requests } = setup(level, 0);
+      await expect(adapter.getPlaySource("108485", { level: "sky" })).resolves.toMatchObject({ url: native, level });
+      expect(requests().some(u => u.pathname === "/song/url/match")).toBe(false);
+    });
+  });
+
   it("keeps concurrent immersive variants separate all the way to native playback", async () => {
     const adapter = createAdapter();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -367,7 +437,8 @@ describe("NeteaseLikeAdapter mapping", () => {
     const adapter = createNeteaseLikeAdapterFromEnv();
     expect((adapter as unknown as { config: { unblockSources: string[] } }).config.unblockSources).toEqual([
       "byfuns",
-      "unm"
+      "unm",
+      "qijieya"
     ]);
 
     if (previousBaseUrl === undefined) {

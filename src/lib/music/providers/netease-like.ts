@@ -2,7 +2,7 @@ import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability
 import { AppError, isUpstreamBackpressure } from "@/src/lib/errors";
 import { fetchWithRetry } from "@/src/lib/http";
 import { getMusicRequestCoordinator, MusicRequestCoordinator } from "@/src/lib/music/request-coordinator";
-import { requestContext, spendRequestBudget } from "@/src/lib/music/request-context";
+import { musicContext, requestContext, spendRequestBudget } from "@/src/lib/music/request-context";
 import { decodeCommentCursor, normalizeTrackComments } from "@/src/lib/music/comments";
 import { parseLyric } from "@/src/lib/lyrics";
 import type { ArtistSearchInput, MusicSourceAdapter, TrackSearchInput } from "@/src/lib/music/adapter";
@@ -150,6 +150,7 @@ type PlayCandidate = {
   raw: unknown;
   data: PlayData;
   resolvedVia: "primary" | "unblock";
+  catalogLevel?: ApiQualityLevel;
 };
 
 type AudioUrlProbe = {
@@ -212,8 +213,9 @@ function parseCsvList(value: string | undefined): string[] {
     .filter((item) => Boolean(item));
 }
 
-const DEFAULT_UNBLOCK_SOURCES = ["byfuns", "unm"];
+const DEFAULT_UNBLOCK_SOURCES = ["byfuns", "unm", "qijieya"];
 const SPECIAL_RECORDINGS = new Set(["jyeffect", "sky", "dolby", "vivid", "jymaster"]);
+const EDITION_UPGRADE_TIMEOUT_MS = 2200;
 
 function normalizePath(path: string): string {
   return path.startsWith("/") ? path : `/${path}`;
@@ -630,7 +632,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
         ? (await this.requestSafe<{ data?: NeteaseSongQualityDetail }>(this.config.pathSongMusicDetail, { id: trackId }))?.data
         : undefined;
       const edition = detail?.songId == null || String(detail.songId) === trackId ? detail : undefined;
-      const tiers = { standard: song?.l, higher: song?.m, exhigh: song?.h, lossless: song?.sq, hires: song?.hr,
+      const tiers = { standard: song?.l ?? edition?.l, higher: song?.m ?? edition?.m, exhigh: song?.h ?? edition?.h,
+        lossless: song?.sq ?? edition?.sq, hires: song?.hr ?? edition?.hr,
         jyeffect: edition?.je, dolby: edition?.db, vivid: edition?.vi, jymaster: edition?.jm, sky: edition?.sk };
       const files: NonNullable<PlaybackMetadata["files"]> = [];
       for (const [level, file] of Object.entries(tiers)) {
@@ -722,6 +725,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     if (candidate.resolvedVia === "unblock" && probe?.nativeCdn && probe.contentLength) {
       const files = metadata.files?.filter(file => file.size === probe.contentLength);
       if (files?.length === 1) {
+        candidate.catalogLevel = files[0].level;
         data.level = files[0].level;
         data.br = files[0].bitrate ?? data.br;
       }
@@ -914,7 +918,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     const unblockMode = this.resolvePlayUnblockMode(options);
     const requestedLevel = this.resolvePlayLevel(options);
     const nativeEdition = this.config.unblockSources?.[0] === "byfuns" && SPECIAL_RECORDINGS.has(requestedLevel);
-    let level = unblockMode === "force_on" ? await this.resolveUnblockPlayLevel(trackId, requestedLevel) : requestedLevel;
+    let level = !nativeEdition && unblockMode === "force_on"
+      ? await this.resolveUnblockPlayLevel(trackId, requestedLevel) : requestedLevel;
     let sourceError: unknown;
     const candidateRequest = async (path: string, query: Record<string, string | number | boolean>) => {
       try { return await this.request<AnyRecord>(path, query); }
@@ -947,6 +952,39 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       return validation === "mismatch";
     };
     const unblockPath = this.config.pathPlayUrlUnblock;
+    const matchSource = async (source: string, tier: string): Promise<PlayCandidate | null> => {
+      if (!unblockPath) return null;
+      const raw = await candidateRequest(unblockPath, { id: trackId, level: tier, ...(source ? { source } : {}) });
+      const data = await candidateData(raw);
+      if (!this.hasPlayableUrl(data)) return null;
+      const candidate: PlayCandidate = { raw, data, resolvedVia: "unblock" };
+      return await shouldRejectCandidate(candidate, source ? `match-${source}` : "match-default") ? null : candidate;
+    };
+    const bestOrdinaryTier = async () => {
+      const { files } = await ensureTrackMetadata();
+      if (files?.some(file => file.level === "hires")) return "hires";
+      if (files?.some(file => file.level === "lossless")) return "lossless";
+      return undefined;
+    };
+    const tryEditionUpgrade = async (current: PlayCandidate, source: string) => {
+      const currentTier = parseApiQualityLevel(current.data.level);
+      const parent = requestContext();
+      if (!parent || parent.budget.remaining <= 0 || !currentTier || currentTier === "hires" || SPECIAL_RECORDINGS.has(currentTier)) return current;
+      const target = await bestOrdinaryTier();
+      if (!target || target === currentTier) return current;
+
+      const deadline = AbortSignal.timeout(EDITION_UPGRADE_TIMEOUT_MS);
+      const signal = parent.signal ? AbortSignal.any([parent.signal, deadline]) : deadline;
+      try {
+        const upgrade = await musicContext.run({ ...parent, signal }, () => matchSource(source, target));
+        const tier = upgrade?.catalogLevel;
+        if (upgrade && !this.isRestrictedPlaySource(upgrade.raw, upgrade.data) &&
+            (tier === requestedLevel || tier === "hires" || (tier === "lossless" && currentTier !== "lossless"))) return upgrade;
+      } catch {
+        parent.signal?.throwIfAborted();
+      }
+      return current;
+    };
     const primaryQuery = this.buildPrimaryPlayQuery(trackId, level, nativeEdition ? "force_off" : unblockMode);
     if (requestedLevel === "sky" && level === "sky" && options?.immerseType) primaryQuery.immerseType = options.immerseType;
     // Enhanced's forced v1 silently falls back to official audio if its plugin
@@ -965,8 +1003,13 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       bestCandidate = null;
     }
 
-    const seekEdition = nativeEdition && unblockMode === "force_on" && data?.level !== level;
-    const shouldTryUnblock = unblockMode !== "force_off" && (!bestCandidate || this.shouldAttemptUnblock(raw, data) || seekEdition);
+    // Once a complete native file is available, only spend a short extra window
+    // on the same-ID provider, and only if this recording has a better ordinary tier.
+    if (nativeEdition && unblockMode !== "force_off" && unblockPath && bestCandidate && !primaryRestricted) {
+      bestCandidate = await tryEditionUpgrade(bestCandidate, "byfuns");
+      return this.toPlaySource(trackId, bestCandidate.raw, bestCandidate.data, bestCandidate.resolvedVia, requestedLevel);
+    }
+    const shouldTryUnblock = unblockMode !== "force_off" && (!bestCandidate || this.shouldAttemptUnblock(raw, data));
     this.debugUnblockTrace(trackId, "v1", {
       level,
       unblockMode,
@@ -983,7 +1026,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       throw new AppError("Play source unavailable", { code: 3002, status: 404, retryable: true });
     }
 
-    if (unblockMode === "auto") level = await this.resolveUnblockPlayLevel(trackId, requestedLevel);
+    if (nativeEdition) level = await bestOrdinaryTier() ?? "hires";
+    else if (unblockMode === "auto") level = await this.resolveUnblockPlayLevel(trackId, requestedLevel);
 
     const fallbackSources = this.config.unblockSources?.length
       ? this.config.unblockSources
@@ -995,43 +1039,15 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
 
     for (const source of sourceCandidates) {
       try {
-        const unblockRaw = await candidateRequest(unblockPath, {
-          id: trackId,
-          level,
-          ...(source ? { source } : {})
-        });
-        if (!unblockRaw) {
-          this.debugUnblockTrace(trackId, source ? "match-source-empty-response" : "match-no-source-empty-response", { source });
-          continue;
-        }
-        const unblockData = await candidateData(unblockRaw);
-        if (!this.hasPlayableUrl(unblockData)) {
-          this.debugUnblockTrace(trackId, source ? "match-source-no-url" : "match-no-source-no-url", { source });
-          continue;
-        }
-        const unblockRestricted = this.isRestrictedPlaySource(unblockRaw, unblockData);
-        this.debugUnblockTrace(trackId, source ? "match-source-hit" : "match-no-source-hit", {
-          source: source || "none",
-          preview: this.isVipPreview(unblockData),
-          restricted: unblockRestricted
-        });
-        const unblockCandidate: PlayCandidate = {
-          raw: unblockRaw,
-          data: unblockData,
-          resolvedVia: "unblock"
-        };
-        if (
-          !(await shouldRejectCandidate(unblockCandidate, source ? `match-${source}` : "match-default"))
-        ) {
-          if (!unblockRestricted) {
-            if (seekEdition && bestCandidate && !this.isRestrictedPlaySource(bestCandidate.raw, bestCandidate.data)) {
-              const rank = (value?: string | null) => API_QUALITY_LEVELS.indexOf(parseApiQualityLevel(value) as ApiQualityLevel);
-              if (unblockData.level !== level && rank(unblockData.level) <= rank(bestCandidate.data.level)) continue;
-            }
-            return this.toPlaySource(trackId, unblockRaw, unblockData, "unblock", level);
+        let candidate = await matchSource(source, level);
+        if (!candidate) continue;
+        if (!this.isRestrictedPlaySource(candidate.raw, candidate.data)) {
+          if (nativeEdition && source === "byfuns" && fallbackSources.includes("qijieya")) {
+            candidate = await tryEditionUpgrade(candidate, "qijieya");
           }
-          bestCandidate = this.pickBetterPlayCandidate(bestCandidate, unblockCandidate);
+          return this.toPlaySource(trackId, candidate.raw, candidate.data, "unblock", level);
         }
+        bestCandidate = this.pickBetterPlayCandidate(bestCandidate, candidate);
       } catch (error) {
         if (requestContext()?.signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
         if (error instanceof AppError && [2002, 2008, 2011].includes(error.code)) throw error;

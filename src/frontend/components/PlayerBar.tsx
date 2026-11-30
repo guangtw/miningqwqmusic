@@ -9,6 +9,7 @@ import { useStore } from '../lib/store';
 import { currentTrack, cycleMode, MODE_LABEL, next, playerStore, prev, setVolume, swapDirection, toggle, toggleMute } from '../player/player';
 import { uiStore } from '../player/ui';
 import { listenStore } from '../lib/listen';
+import { heartStore, stopHeartbeat } from '../lib/heartMode';
 import { HeartButton } from './HeartButton';
 import { Icon } from './Icon';
 import { QualityMenu } from './QualityMenu';
@@ -83,6 +84,7 @@ export function PlayerBar() {
   const loading = useStore(playerStore, (s) => s.loading);
   const volume = useStore(playerStore, (s) => s.volume);
   const muted = useStore(playerStore, (s) => s.muted);
+  const heart = useStore(heartStore, (s) => s.phase !== 'off');
   const mode = useStore(playerStore, (s) => s.mode);
   const queueLen = useStore(playerStore, (s) => s.queue.length);
   const liked = useStore(libraryStore, (s) => (track ? track.id in s.favorites : false));
@@ -144,11 +146,20 @@ export function PlayerBar() {
               <Icon name="people" />
               {listeners > 0 && <span className="badge mono">{listeners}</span>}
             </button>}
-            <button className="icon-btn t-mode" onClick={cycleMode} aria-label={MODE_LABEL[mode]} title={MODE_LABEL[mode]}>
-              <span className="swap-icon" key={mode}>
-                <Icon name={mode} />
-              </span>
-            </button>
+            {heart ? (
+              // 心动模式接管了播放顺序：模式键换成心形，点一下退出、接回原来的队列
+              <button className="icon-btn t-mode t-heart on" onClick={() => stopHeartbeat()} aria-label="心动模式（点一下退出）" title="心动模式 · 点一下退出">
+                <span className="swap-icon" key="heart">
+                  <Icon name="heartFill" />
+                </span>
+              </button>
+            ) : (
+              <button className="icon-btn t-mode" onClick={cycleMode} aria-label={MODE_LABEL[mode]} title={MODE_LABEL[mode]}>
+                <span className="swap-icon" key={mode}>
+                  <Icon name={mode} />
+                </span>
+              </button>
+            )}
           </div>
           <button className="icon-btn nudge-left t-prev" onClick={prev} aria-label="上一首">
             <Icon name="prev" />

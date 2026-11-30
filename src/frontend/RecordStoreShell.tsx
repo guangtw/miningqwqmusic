@@ -3,6 +3,7 @@ import { coverOf } from './api';
 import { NowPlaying } from './components/NowPlaying';
 import { PlayerBar, toggleNowPlaying } from './components/PlayerBar';
 import { QueueDrawer } from './components/QueueDrawer';
+import { HeartBurst } from './components/HeartBurst';
 import { Sidebar } from './components/Sidebar';
 import { Toast } from './components/Toast';
 import { RECORD_LAND_MS } from './components/Turntable';
@@ -120,6 +121,7 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
       <NowPlaying />
       <QueueDrawer />
       {overlays}
+      <HeartBurst />
       <Toast />
     </div>
   );

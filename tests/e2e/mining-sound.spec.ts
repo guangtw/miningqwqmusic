@@ -48,7 +48,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => new Promise<void>((ok) => bare.close(() => ok())));
 
-async function backend(page: Page, { cors = true, level = 'hires' as string | null } = {}) {
+async function backend(page: Page, { cors = true, level = 'hires' as string | null, levelInferred = false } = {}) {
   const body = wav();
   const origin = cors ? CDN : bareOrigin;
   await page.route(`${CDN}/**`, (route) => {
@@ -71,7 +71,7 @@ async function backend(page: Page, { cors = true, level = 'hires' as string | nu
     if (p.endsWith('/quality-options')) return ok({ trackId: p.split('/')[4], availableLevels: ['standard', 'exhigh', 'lossless', 'hires'], fallbackMap: {} });
     if (p.endsWith('/play-url')) {
       requested.push(url.searchParams.get('level') ?? '');
-      return ok({ trackId: p.split('/')[4], url: `${origin}/${p.split('/')[4]}.wav`, preview: false, ttlSeconds: 600, access: 'free', ...(level ? { level } : {}) });
+      return ok({ trackId: p.split('/')[4], url: `${origin}/${p.split('/')[4]}.wav`, preview: false, ttlSeconds: 600, access: 'free', ...(level ? { level } : {}), ...(levelInferred ? { levelInferred: true } : {}) });
     }
     if (p.endsWith('/lyric')) return ok({ trackId: p.split('/')[4], lines: [] });
     if (p.endsWith('/beats')) return route.fulfill({ status: 404, contentType: 'text/html', body: '<!doctype html><h1>404</h1>' });
@@ -152,6 +152,13 @@ test('a CDN without CORS falls back to the passthrough player and keeps playing'
 test('a playback response without a level is shown as unconfirmed, not as the requested tier', async ({ page }) => {
   await prefs(page, { quality: 'hires' });
   await backend(page, { level: null });
+  await play(page);
+  await expect(page.locator('footer.player .q-chip')).toHaveAttribute('aria-label', /源档未确认/, { timeout: 10000 });
+});
+
+test('a populated but inferred source level is shown as unconfirmed', async ({ page }) => {
+  await prefs(page, { quality: 'hires' });
+  await backend(page, { level: 'hires', levelInferred: true });
   await play(page);
   await expect(page.locator('footer.player .q-chip')).toHaveAttribute('aria-label', /源档未确认/, { timeout: 10000 });
 });

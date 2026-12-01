@@ -456,12 +456,13 @@ async function resolveAndPlay(
       audio.currentTime = at / 1000;
       set({ position: at });
     }
-    set({ preview: src.preview, level: src.level ?? null, resolvedVia: src.resolvedVia ?? null, access: src.access ?? null });
-    const qualityNotice = `${track.id}:${requestedQuality}:${src.level ?? 'unknown'}`;
+    const sourceLevel = src.levelInferred ? null : src.level ?? null;
+    set({ preview: src.preview, level: sourceLevel, resolvedVia: src.resolvedVia ?? null, access: src.access ?? null });
+    const qualityNotice = `${track.id}:${requestedQuality}:${sourceLevel ?? 'unknown'}`;
     if (fresh && src.preview) toast(src.restrictionReason && /[一-鿿]/.test(src.restrictionReason)
       ? src.restrictionReason : '这首只能试听片段。');
-    else if (src.level && src.level !== requestedQuality && qualityNotice !== lastQualityNotice) {
-      toast(`本曲实际以「${getPlayQualityLabel(src.level)}」音质播放。`);
+    else if (sourceLevel && sourceLevel !== requestedQuality && qualityNotice !== lastQualityNotice) {
+      toast(`本曲实际以「${getPlayQualityLabel(sourceLevel)}」音质播放。`);
     }
     lastQualityNotice = qualityNotice;
     if (remoteTarget) alignRemote();

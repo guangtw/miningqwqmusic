@@ -569,7 +569,7 @@ describe("NeteaseLikeAdapter mapping", () => {
       jsonResponse({ data: "https://cdn.test/unblocked" })
     ]);
     await expect(adapter.getPlaySource("108485", { level })).resolves.toMatchObject({
-      url: "https://cdn.test/unblocked", resolvedVia: "unblock", preview: false, level
+      url: "https://cdn.test/unblocked", resolvedVia: "unblock", preview: false, level, levelInferred: true
     });
     const calls = fetchMock.mock.calls.map(([url]) => new URL(String(url)));
     const spatial = ["jyeffect", "sky", "dolby"].includes(level);
@@ -584,7 +584,9 @@ describe("NeteaseLikeAdapter mapping", () => {
       jsonResponse({ data: [{ url: "https://cdn.test/preview.mp3", time: 30000 }] }),
       jsonResponse({ data: "https://cdn.test/unblocked", level: "lossless" })
     ]);
-    await expect(adapter.getPlaySource("108485", { level: "jymaster" })).resolves.toMatchObject({ level: "lossless", resolvedVia: "unblock" });
+    const result = await adapter.getPlaySource("108485", { level: "jymaster" });
+    expect(result).toMatchObject({ level: "lossless", resolvedVia: "unblock" });
+    expect(result.levelInferred).toBeUndefined();
   });
 
   it.each([false, true])("requests sky when Dolby is missing, independently of whether the menu was opened: %s", async warm => {

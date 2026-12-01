@@ -605,14 +605,15 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     const bitrateLevel = bitrate && ["mp3", "aac", "m4a"].includes(format ?? "")
       ? bitrate <= 128000 ? "standard" : bitrate <= 192000 ? "higher" : "exhigh"
       : undefined;
+    const evidencedLevel = parseApiQualityLevel(data.level) ?? bitrateLevel;
+    const inferredLevel = !evidencedLevel && resolvedVia === "unblock" ? parseApiQualityLevel(requestedLevel) : undefined;
     return {
       trackId,
       url: data.url ?? "",
       preview,
-      // Match endpoints may expose only a URL. Follow the upstream v1 contract
-      // for that case: report the requested tier, while preserving explicit reports.
-      level: parseApiQualityLevel(data.level) ?? bitrateLevel ??
-        (resolvedVia === "unblock" ? parseApiQualityLevel(requestedLevel) : undefined),
+      // Preserve the legacy fallback while distinguishing it from actual source evidence.
+      level: evidencedLevel ?? inferredLevel,
+      ...(inferredLevel ? { levelInferred: true as const } : {}),
       access: data.access,
       bitrate,
       restrictionReason: this.getRestrictionReason(raw, data),

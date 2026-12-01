@@ -34,13 +34,23 @@ export const INSTALL_CONTROLS = `(() => {
   Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: session });
   window.echoMusicCommand = (action, seekTime) => handlers.get(action)?.({ action, seekTime });
   // Detached Audio elements may play in ArkWeb without a native player callback.
+  let activeAudio = null;
   window.Audio = new Proxy(window.Audio, {
     construct(target, args) {
       const audio = Reflect.construct(target, args);
       const milliseconds = value => Number.isFinite(value) ? Math.max(0, Math.round(value * 1000)) : 0;
-      const sync = () => {
+      const playing = () => !audio.paused && !audio.ended;
+      audio.addEventListener('play', () => { if (playing()) activeAudio = audio; });
+      const sync = event => {
+        if (event.type === 'playing' && playing()) activeAudio = audio;
+        if (audio !== activeAudio) {
+          // A handover while paused can load or seek the replacement before its first play.
+          if ((event.type !== 'durationchange' && event.type !== 'seeked') ||
+              activeAudio?.getAttribute('src') || !audio.getAttribute('src')) return;
+          activeAudio = audio;
+        }
         publish();
-        window.recordStoreMedia?.webPlayback(!audio.paused && !audio.ended,
+        window.recordStoreMedia?.webPlayback(playing(),
           milliseconds(audio.currentTime), milliseconds(audio.duration));
       };
       for (const event of ['playing', 'pause', 'seeked', 'ended', 'durationchange']) audio.addEventListener(event, sync);

@@ -10,8 +10,8 @@ const playlist = { id: 'p1', name: '声场', coverUrl: cover, description: '', t
 const CDN = 'https://cdn.audio.test';
 
 /** 20 秒立体声：左右不对称，有低频有人声频段 */
-function wav() {
-  const rate = 22050, n = rate * 20;
+function wav(seconds = 20) {
+  const rate = 22050, n = rate * seconds;
   const out = Buffer.alloc(44 + n * 4);
   out.write('RIFF'); out.writeUInt32LE(36 + n * 4, 4); out.write('WAVEfmt ', 8);
   out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(2, 22);
@@ -34,12 +34,16 @@ function wav() {
 let bare: Server;
 let bareOrigin = '';
 test.beforeAll(async () => {
-  const body = wav();
+  const normal = wav();
+  const long = wav(75);
   bare = createServer((req, res) => {
+    const race = req.url?.startsWith('/race/');
+    const body = race ? long : normal;
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = range ? Number(range[1]) : 0;
     const end = range?.[2] ? Number(range[2]) : body.length - 1;
     res.writeHead(range ? 206 : 200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1,
+      ...(race ? { 'Access-Control-Allow-Origin': '*' } : {}),
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${body.length}` } : {}) });
     res.end(body.subarray(start, end + 1));
   });
@@ -48,9 +52,9 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => new Promise<void>((ok) => bare.close(() => ok())));
 
-async function backend(page: Page, { cors = true, level = 'hires' as string | null, levelInferred = false } = {}) {
+async function backend(page: Page, { cors = true, level = 'hires' as string | null, levelInferred = false, realMedia = false } = {}) {
   const body = wav();
-  const origin = cors ? CDN : bareOrigin;
+  const origin = realMedia ? bareOrigin + '/race' : cors ? CDN : bareOrigin;
   await page.route(`${CDN}/**`, (route) => {
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = range ? Number(range[1]) : 0;
@@ -99,7 +103,9 @@ async function openPanel(page: Page) {
   return panel;
 }
 
-test.skip(({ isMobile }) => isMobile, '播放台音质标签只在桌面布局；手机布局由正在播放页铭牌承担，截图脚本单独看');
+test.beforeEach(({ isMobile }, info) => {
+  test.skip(isMobile && !info.tags.includes('@background-playback'), '此用例使用桌面播放台的音质标签');
+});
 
 test('Hi-Res and Mining are the two top entries, the old surround and master tiers are gone, and a retired preference comes back as Hi-Res', async ({ page }) => {
   await prefs(page, { quality: 'jymaster' });
@@ -225,4 +231,109 @@ test('a populated but inferred source level is shown as unconfirmed', async ({ p
   await backend(page, { level: 'hires', levelInferred: true });
   await play(page);
   await expect(page.locator('footer.player .q-chip')).toHaveAttribute('aria-label', /源档未确认/, { timeout: 10000 });
+});
+
+
+async function observeProcessing(page: Page) {
+  await page.addInitScript(() => {
+    const bind = AudioContext.prototype.createMediaElementSource;
+    AudioContext.prototype.createMediaElementSource = function (media) {
+      Reflect.set(window, 'raceWet', media);
+      Reflect.set(window, 'raceContext', this);
+      return bind.call(this, media);
+    };
+    const playMedia = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      Reflect.set(window, 'raceLastPlayed', this);
+      return playMedia.call(this);
+    };
+  });
+}
+
+const transport = (page: Page) => page.locator('footer.player .play-btn');
+const seekBar = (page: Page) => page.locator('footer.player').getByRole('slider', { name: '播放进度' });
+const wetMedia = (page: Page) => page.evaluate(() => {
+  const media = Reflect.get(window, 'raceWet') as HTMLMediaElement | undefined;
+  return media?.readyState ? { paused: media.paused, position: media.currentTime } : null;
+});
+
+test('background playback handover retains the user pause and zero seek', { tag: '@background-playback' }, async ({ page, isMobile }) => {
+  await prefs(page, { quality: 'hires', sound: 'original' });
+  const requested = await backend(page, { realMedia: true });
+  await observeProcessing(page);
+  let releaseGraph!: () => void;
+  const graph = new Promise<void>((resolve) => { releaseGraph = resolve; });
+  await page.route('**/audio/mining-kernels.json', async route => {
+    await graph;
+    await route.continue();
+  });
+
+  await play(page);
+  await expect(transport(page)).toHaveAccessibleName('暂停');
+  if (isMobile) await page.getByRole('button', { name: '打开正在播放' }).click();
+  const slider = seekBar(page);
+  await expect(slider).toHaveAttribute('aria-valuemax', '75000');
+  const bounds = (await slider.boundingBox())!;
+  await slider.click({ position: { x: Math.round(bounds.width * 40 / 75), y: bounds.height / 2 } });
+  await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow'))).toBeGreaterThan(35000);
+
+  const graphRequest = page.waitForRequest('**/audio/mining-kernels.json');
+  const quality = isMobile ? page.locator('.np-quality .q-chip') : page.locator('footer.player .q-chip');
+  await quality.first().click();
+  const panel = page.getByRole('dialog', { name: '音质' });
+  await panel.getByRole('radio', { name: /Mining 声场/ }).click();
+  await graphRequest;
+  await quality.first().click();
+  await expect(panel).toBeHidden();
+  await transport(page).click();
+  await expect(transport(page)).toHaveAccessibleName('播放');
+  await expect.poll(() => page.evaluate(() => {
+    const media = Reflect.get(window, 'raceLastPlayed') as HTMLMediaElement;
+    return media.paused;
+  })).toBe(true);
+  await slider.click({ position: { x: 0, y: bounds.height / 2 } });
+  await expect(slider).toHaveAttribute('aria-valuenow', '0');
+  releaseGraph();
+
+  await expect.poll(() => page.evaluate(() => {
+    const media = Reflect.get(window, 'raceWet') as HTMLMediaElement | undefined;
+    return media?.getAttribute('src') ? { paused: media.paused, position: media.currentTime } : null;
+  })).toEqual({ paused: true, position: 0 });
+  await expect(transport(page)).toHaveAccessibleName('播放');
+  await transport(page).click();
+  await expect.poll(async () => (await wetMedia(page))?.paused).toBe(false);
+  expect(requested).toEqual(['hires']);
+});
+
+test('background playback pause cancels a suspended AudioContext retry', { tag: '@background-playback' }, async ({ page }) => {
+  await prefs(page, { quality: 'hires', sound: 'mining' });
+  const requested = await backend(page, { realMedia: true });
+  await observeProcessing(page);
+  await play(page);
+  await expect.poll(async () => (await wetMedia(page))?.paused).toBe(false);
+  await transport(page).click();
+  await expect.poll(async () => (await wetMedia(page))?.paused).toBe(true);
+
+  await page.evaluate(async () => {
+    const context = Reflect.get(window, 'raceContext') as AudioContext;
+    await context.suspend();
+    const fail: Array<() => void> = [];
+    Reflect.set(window, 'raceResumeFailures', fail);
+    context.resume = () => new Promise<void>((_, reject) => {
+      fail.push(() => reject(new DOMException('Test suspension', 'NotAllowedError')));
+    });
+  });
+  // DOM clicks exercise the player button without gesture pre-warming the context.
+  await transport(page).dispatchEvent('click');
+  await transport(page).dispatchEvent('click');
+  const resumes = await page.evaluate(async () => {
+    const fail = Reflect.get(window, 'raceResumeFailures') as Array<() => void>;
+    for (const reject of fail) reject();
+    await new Promise(requestAnimationFrame);
+    return fail.length;
+  });
+  expect(resumes).toBe(1);
+  expect(await page.evaluate(() => Reflect.get(window, 'raceLastPlayed') === Reflect.get(window, 'raceWet'))).toBe(true);
+  await expect(transport(page)).toHaveAccessibleName('播放');
+  expect(requested).toEqual(['hires']);
 });

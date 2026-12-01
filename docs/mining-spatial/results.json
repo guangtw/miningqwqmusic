@@ -1,0 +1,40 @@
+{
+  "engine": "156.0.4314.42",
+  "results": [
+    {
+      "rate": 44100,
+      "left": 8.307256720284174,
+      "right": 8.357117970886739,
+      "sideDelta": 2.2351741790771484e-8,
+      "sidePeak": 0.02758108079433441,
+      "miningToggle": 0.025247499346733093,
+      "rawToggle": 0.03602278232574463,
+      "rawIdentity": 0,
+      "eqOnlySide": 0
+    },
+    {
+      "rate": 48000,
+      "left": 8.298572030692029,
+      "right": 8.35496938603711,
+      "sideDelta": 2.2351741790771484e-8,
+      "sidePeak": 0.027568891644477844,
+      "miningToggle": 0.02527981996536255,
+      "rawToggle": 0.03599187731742859,
+      "rawIdentity": 0,
+      "eqOnlySide": 0
+    },
+    {
+      "rate": 96000,
+      "left": 8.240204591330771,
+      "right": 8.331070838810431,
+      "sideDelta": 2.2351741790771484e-8,
+      "sidePeak": 0.027579862624406815,
+      "miningToggle": 0.025261804461479187,
+      "rawToggle": 0.036024466156959534,
+      "rawIdentity": 0,
+      "eqOnlySide": 0
+    }
+  ],
+  "switchError": 1.9213628221770307e-7,
+  "switches": 4
+}

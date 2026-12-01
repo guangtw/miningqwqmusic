@@ -331,3 +331,22 @@ it('restores the original queue if the seed ends during the last retry', async (
   expect(player.currentTrack()?.id).toBe('2');
   expect(heart.heartStore.get().phase).toBe('off');
 });
+
+it('honors repeat-one when handing playback back after a busy round', async () => {
+  const { ApiError } = await import('@/src/frontend/api');
+  const { player, heart } = await setup();
+  f.similar.mockRejectedValue(new ApiError('busy', 2003, 503, undefined, true, 1));
+  player.playList([song('1'), song('2')]);
+  player.setMode('one');
+  await flush();
+  const loads = f.source.mock.calls.length;
+  heart.startHeartbeat();
+  await vi.advanceTimersByTimeAsync(3000);
+  player.next(true);
+  await flush();
+  expect(heart.heartStore.get().phase).toBe('off');
+  expect(player.playerStore.get().mode).toBe('one');
+  expect(player.currentTrack()?.id).toBe('1');
+  expect(player.playerStore.get().playing).toBe(true);
+  expect(f.source).toHaveBeenCalledTimes(loads);
+});

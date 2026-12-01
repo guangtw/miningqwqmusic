@@ -353,7 +353,7 @@ const outgoing = () => !!loaded && loaded.id !== currentTrack()?.id;
 function syncPosition() {
   if (!outgoing() && !(androidClient && document.hidden)) set({ position: audio.currentTime * 1000 });
 }
-function advanceOnEnd() {
+export function advanceOnEnd() {
   if (outgoing()) return;
   if (!canAutoAdvance()) { set({ playing: false }); return; }
   if (get().mode === 'one') {

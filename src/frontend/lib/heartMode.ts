@@ -7,6 +7,7 @@ import { readJSON, writeJSON } from './storage';
 import { createStore } from './store';
 import { toast } from './toast';
 import {
+  advanceOnEnd,
   appendToQueue,
   currentTrack,
   isUpNext,
@@ -283,7 +284,7 @@ export async function refill(): Promise<void> {
 function resumeSavedQueue() {
   stopHeartbeat({ quiet: true });
   const { queue, index, mode } = playerStore.get();
-  if (index >= 0 && (index + 1 < queue.length || mode !== 'order')) next(true);
+  if (index >= 0 && (index + 1 < queue.length || mode !== 'order')) advanceOnEnd();
 }
 
 function finishRound() {

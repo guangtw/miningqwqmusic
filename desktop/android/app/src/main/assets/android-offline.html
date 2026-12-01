@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; media-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>当前离线 · 我的唱片架</title>
+<!-- Bundled for a first launch without network access. CSS comes from
+     src/frontend/styles/{tokens,app}.css at 2c8c845. Markup follows Library.tsx (shelf),
+     TrackList.tsx (rows), SettingsView.tsx (fields), PlaylistDialogs.tsx (dialog),
+     PlayerBar.tsx / SeekBar.tsx (transport), and app/offline/page.tsx (offline title). -->
+<style>
+/* src/frontend/styles/tokens.css */
+@property --accent-h {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 16;
+}
+@property --accent-s {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 88%;
+}
+:root { --bg: #f3f2ee; --surface: #ffffff; --surface-2: #e9e8e3; --ink: #111111; --ink-2: #57564f; --ink-3: #8f8e88; --line: rgba(17, 17, 17, 0.09); --line-strong: rgba(17, 17, 17, 0.8); --scrim: rgba(17, 17, 17, 0.28); --shadow-1: 0 1px 2px rgba(17, 17, 17, 0.06), 0 8px 24px -12px rgba(17, 17, 17, 0.22); --shadow-2: 0 2px 6px rgba(17, 17, 17, 0.06), 0 24px 60px -24px rgba(17, 17, 17, 0.38); --accent-l: 47%; --on-ink: #f3f2ee; --accent: hsl(var(--accent-h) var(--accent-s) var(--accent-l)); --accent-soft: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.11); --display: 'Space Grotesk Variable', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif; --sans: var(--display); --mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace; --gutter: 48px; --deck-h: 76px; --deck-gap: 16px; --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1); --ease-soft: cubic-bezier(0.4, 0, 0.2, 1); color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='paper']) { --bg: #0d0d0e; --surface: #18181a; --surface-2: #232326; --ink: #f1f0ec; --ink-2: #a9a8a2; --ink-3: #6f6e6a; --line: rgba(255, 255, 255, 0.08); --line-strong: rgba(255, 255, 255, 0.85); --scrim: rgba(0, 0, 0, 0.5); --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px -12px rgba(0, 0, 0, 0.7); --shadow-2: 0 2px 8px rgba(0, 0, 0, 0.4), 0 30px 70px -24px rgba(0, 0, 0, 0.85); --accent-l: 64%; --on-ink: #0d0d0e; color-scheme: dark; }
+}
+:root[data-theme='night'] { --bg: #0d0d0e; --surface: #18181a; --surface-2: #232326; --ink: #f1f0ec; --ink-2: #a9a8a2; --ink-3: #6f6e6a; --line: rgba(255, 255, 255, 0.08); --line-strong: rgba(255, 255, 255, 0.85); --scrim: rgba(0, 0, 0, 0.5); --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px -12px rgba(0, 0, 0, 0.7); --shadow-2: 0 2px 8px rgba(0, 0, 0, 0.4), 0 30px 70px -24px rgba(0, 0, 0, 0.85); --accent-l: 64%; --on-ink: #0d0d0e; color-scheme: dark; }
+@media (max-width: 860px) {
+  :root { --gutter: 18px; --deck-h: 64px; --deck-gap: 10px; }
+}
+/* src/frontend/styles/app.css */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; transition: background-color 0.4s var(--ease-soft), color 0.4s var(--ease-soft); }
+h1, h2, h3, p, ol, ul { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: default; opacity: 0.45; }
+::selection { background: var(--accent); color: #fff; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.mono { font-family: var(--mono); font-size: 12px; letter-spacing: 0.02em; font-feature-settings: 'tnum'; }
+.muted { color: var(--ink-2); }
+.faint { color: var(--ink-3); }
+.small { font-size: 13px; }
+.ell { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.page { max-width: 1480px; margin: 0 auto; padding: 36px var(--gutter) calc(var(--deck-h) + var(--deck-gap) * 2 + 56px); }
+.kicker { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 42px; padding: 0 20px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 14px; font-weight: 500; transition: background 0.2s, border-color 0.2s, color 0.2s, transform 0.25s var(--ease-spring), box-shadow 0.25s; }
+.btn:hover:not(:disabled) { border-color: var(--line-strong); }
+.btn:active:not(:disabled) { transform: scale(0.96); }
+.btn.solid { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.btn.solid:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 10px 30px -10px var(--accent); }
+.btn.ghost { background: transparent; border-color: transparent; }
+.btn.ghost:hover { border-color: var(--line); }
+.btn.sm { height: 32px; padding: 0 14px; font-size: 13px; }
+.btn svg { width: 16px; height: 16px; transition: transform 0.3s var(--ease-spring); }
+.btn:hover svg:last-child:not(:first-child) { transform: translateX(3px); }
+.text-btn { font-size: 13px; color: var(--accent); font-weight: 500; }
+.text-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.section { margin-top: 72px; }
+.section-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 26px; }
+.section-head h2 { font-size: 28px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.2; }
+.page-head { margin-bottom: 36px; }
+.page-title { font-size: clamp(40px, 6vw, 76px); font-weight: 700; letter-spacing: -0.045em; line-height: 1; margin-top: 10px; }
+.account-line { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.empty-note { padding: 40px 22px; color: var(--ink-2); font-size: 14px; }
+.shelf-head { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'intro crate' 'account crate'; grid-template-rows: 1fr auto; align-items: end; column-gap: 32px; }
+.shelf-intro { grid-area: intro; min-width: 0; }
+.shelf-head .page-title { overflow-wrap: anywhere; }
+.shelf-head .account-line { grid-area: account; flex-wrap: wrap; row-gap: 4px; min-width: 0; }
+.shelf-tabs { --n: 3; position: relative; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); width: min(100%, 480px); padding: 5px; border-radius: 18px; background: var(--surface-2); }
+.shelf-tabs::before { content: ''; position: absolute; top: 5px; bottom: 5px; left: 5px; width: calc((100% - 10px) / var(--n)); border-radius: 13px; background: var(--surface); box-shadow: var(--shadow-1); transform: translateX(calc(var(--at) * 100%)); transition: transform 0.5s var(--ease-spring); }
+.shelf-tabs button { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 16px 11px; color: var(--ink-3); text-align: left; transition: color 0.25s; }
+.shelf-tabs button:hover, .shelf-tabs button.on { color: var(--ink); }
+.shelf-n { font-size: 26px; font-weight: 600; line-height: 1.05; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.shelf-tabs button.on .shelf-n { color: var(--accent); }
+.shelf-l { font-size: 13px; font-weight: 500; white-space: nowrap; }
+.shelf-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-height: 42px; margin: 22px 0 10px; }
+.shelf-actions { display: flex; gap: 8px; }
+.shelf-bar .btn { height: 38px; padding: 0 16px; }
+.track { display: grid; grid-template-columns: 44px minmax(0, 2.2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 40px 64px; gap: 14px; align-items: center; }
+.tracks.no-album .track { grid-template-columns: 44px minmax(0, 2.4fr) minmax(0, 1.4fr) 40px 64px; }
+.track { padding: 8px 14px; border-radius: 12px; cursor: pointer; transition: background 0.2s; }
+.track:hover { background: var(--surface); }
+.track.current { background: var(--accent-soft); }
+.track .no { font-family: var(--mono); font-size: 12px; color: var(--ink-3); display: flex; align-items: center; height: 24px; }
+.track:hover .no .label { display: none; }
+.track .no svg { width: 16px; height: 16px; }
+.track .name { min-width: 0; }
+.track .name .t { display: block; font-size: 15px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: color 0.2s; }
+.track.current .name .t { color: var(--accent); }
+.track .row-actions { display: flex; justify-content: center; }
+.tracks.with-covers .track { grid-template-columns: 44px minmax(0, 2.6fr) minmax(0, 1.3fr) 40px 64px; }
+.tracks.with-covers.no-album .track { grid-template-columns: 36px minmax(0, 1fr) 40px 64px; }
+.tracks.with-covers .track { padding-top: 7px; padding-bottom: 7px; }
+.tracks.with-covers .name { display: flex; align-items: center; gap: 14px; }
+.name-text { display: flex; flex-direction: column; min-width: 0; }
+.track .name .sub { font-size: 13px; color: var(--ink-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.track .name .sub a:hover { color: var(--accent); }
+.track[draggable='true'] { cursor: grab; }
+.track.dragging { opacity: 0.4; }
+.np-text { min-width: 0; cursor: pointer; }
+.np-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-artist { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.play-btn { position: relative; width: 44px; height: 44px; border-radius: 50%; background: var(--ink); color: var(--on-ink); display: grid; place-items: center; transition: background 0.3s, color 0.3s, transform 0.3s var(--ease-spring), box-shadow 0.3s; }
+.play-btn:hover { background: var(--accent); color: #fff; transform: scale(1.06); box-shadow: 0 8px 24px -8px var(--accent); }
+.play-btn:active { transform: scale(0.92); }
+.play-btn .pp { position: absolute; inset: 0; display: grid; place-items: center; transition: transform 0.4s var(--ease-spring), opacity 0.25s; }
+.play-btn svg { width: 18px; height: 18px; }
+.play-btn .pp-play { transform: translateX(1px); }
+.play-btn .pp-pause { opacity: 0; transform: scale(0.4) rotate(-90deg); }
+.play-btn.is-playing .pp-play { opacity: 0; transform: scale(0.4) rotate(90deg); }
+.play-btn.is-playing .pp-pause { opacity: 1; transform: none; }
+.progress-row { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 560px; }
+.progress-row .mono { color: var(--ink-3); font-size: 11px; width: 38px; }
+.progress-row .mono:first-child { text-align: right; }
+.bar { flex: 1; height: 18px; display: flex; align-items: center; cursor: pointer; position: relative; touch-action: none; }
+.bar-track { height: 4px; width: 100%; border-radius: 4px; background: var(--line); position: relative; overflow: hidden; transition: height 0.25s var(--ease-out); }
+.bar:hover .bar-track, .bar.dragging .bar-track { height: 6px; }
+.bar-fill { position: absolute; inset: 0; background: var(--ink); transform-origin: left; transform: scaleX(0); border-radius: 4px; }
+.bar:hover .bar-fill, .bar.dragging .bar-fill { background: var(--accent); }
+.bar-rail { position: absolute; inset: 0; pointer-events: none; will-change: transform; }
+.bar-thumb { position: absolute; left: 0; top: 50%; width: 14px; height: 14px; border-radius: 50%; background: var(--surface); border: 3px solid var(--accent); box-shadow: var(--shadow-1); transform: translate(-50%, -50%) scale(0); transition: transform 0.3s var(--ease-spring); }
+.bar:hover .bar-thumb, .bar.dragging .bar-thumb, .bar:focus-visible .bar-thumb { transform: translate(-50%, -50%) scale(1); }
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 44; }
+.dialog { position: fixed; z-index: 60; top: 50%; left: 50%; width: min(400px, calc(100% - 32px)); translate: -50% -50%; border-radius: 28px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-2); padding: 28px 28px 26px; }
+.dialog h2 { font-size: 28px; font-weight: 700; letter-spacing: -0.035em; margin: 20px 0 6px; }
+.float { position: relative; display: block; }
+.float input { width: 100%; height: 56px; padding: 22px 16px 6px; border-radius: 14px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; transition: border-color 0.2s, box-shadow 0.2s; }
+.float input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.float input[aria-invalid='true'] { border-color: #d64545; }
+.float span { position: absolute; left: 17px; top: 17px; font-size: 15px; color: var(--ink-3); pointer-events: none; transform-origin: left top; transition: transform 0.3s var(--ease-out), color 0.2s; }
+.float input:focus + span, .float input:not(:placeholder-shown) + span { transform: translateY(-10px) scale(0.76); color: var(--ink-2); }
+.form { max-width: 720px; }
+.field { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 24px; padding: 24px 0; border-bottom: 1px solid var(--line); align-items: start; }
+.field > .label { font-weight: 600; padding-top: 8px; }
+.field-inline { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 40px; }
+.help { font-size: 13px; color: var(--ink-2); margin-top: 10px; }
+@media (max-width: 1080px) {
+  .track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 40px 60px; }
+}
+@media (max-width: 860px) {
+  .page { padding-top: 18px; }
+  .section { margin-top: 52px; }
+  .track, .tracks.no-album .track { grid-template-columns: 30px minmax(0, 1fr) 34px 44px; gap: 8px; padding: 8px 6px; }
+  .field { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+.float textarea { width: 100%; min-height: 56px; padding: 24px 16px 10px; border-radius: 14px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; line-height: 1.5; resize: vertical; transition: border-color 0.2s, box-shadow 0.2s; }
+.float textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.float textarea[aria-invalid='true'] { border-color: #d64545; }
+.float textarea:focus + span, .float textarea:not(:placeholder-shown) + span { transform: translateY(-10px) scale(0.76); color: var(--ink-2); }
+@media (max-width: 1080px) {
+  .tracks.with-covers .track, .tracks.with-covers.no-album .track { grid-template-columns: 40px minmax(0, 1fr) 40px 60px; }
+}
+@media (max-width: 860px) {
+  .tracks.with-covers .track, .tracks.with-covers.no-album .track { grid-template-columns: 26px minmax(0, 1fr) 34px 44px; gap: 10px; }
+  .tracks.with-covers .name { gap: 12px; }
+}
+html { -webkit-tap-highlight-color: transparent; }
+.bar-fill { will-change: transform; }
+@media (max-width: 860px) {
+  .shelf-head { grid-template-areas: 'intro crate' 'account account'; align-items: center; column-gap: 14px; }
+  .shelf-head .page-title { font-size: clamp(32px, 10.4vw, 44px); }
+  .shelf-tabs { width: 100%; }
+  .shelf-tabs button { padding: 9px 12px 10px; }
+  .shelf-n { font-size: 22px; }
+  .shelf-bar { margin-top: 16px; }
+}
+.madmin-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 4px; border-bottom: 1px solid var(--line); }
+.madmin-switch > span { display: grid; gap: 2px; }
+.madmin-switch b { font-weight: 600; }
+.madmin-switch small { font-size: 12.5px; color: var(--ink-3); }
+.switch { position: relative; flex: none; width: 46px; height: 28px; border-radius: 999px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-strong); transition: background 0.25s, box-shadow 0.25s; }
+.switch i { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.4s var(--ease-spring); }
+.switch.on { background: var(--accent); box-shadow: none; }
+.switch.on i { transform: translateX(18px); }
+.switch:disabled { opacity: 0.6; }
+.pref-switch { max-width: 560px; padding: 2px 0 0; border-bottom: 0; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main class="page" id="page">
+  <header class="page-head shelf-head">
+    <div class="shelf-intro">
+      <div class="kicker">唱片架 · Shelf</div>
+      <h1 class="page-title">当前离线</h1>
+    </div>
+    <div class="account-line">
+      <span class="muted small" id="notice" role="status">正在读取本地音乐…</span>
+      <a class="text-btn" href="/" id="home">返回在线站点</a>
+      <button class="text-btn" id="reconnect" hidden>重试</button>
+    </div>
+  </header>
+  <div id="library" hidden>
+    <section id="now-playing" class="section" aria-label="播放控制" hidden>
+      <div class="section-head"><h2>正在播放</h2></div>
+      <div class="account-line">
+        <button class="play-btn" aria-label="播放" id="toggle">
+          <span class="pp pp-play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/></svg></span>
+          <span class="pp pp-pause"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><rect x="6" y="4.5" width="4" height="15"/><rect x="14" y="4.5" width="4" height="15"/></g></svg></span>
+        </button>
+        <div class="np-text"><div class="np-title" id="now-name"></div><div class="np-artist" id="now-artist"></div></div>
+      </div>
+      <div class="progress-row">
+        <span class="mono" id="elapsed">0:00</span>
+        <div class="bar" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" id="seek">
+          <div class="bar-track"><div class="bar-fill" id="fill"></div></div>
+          <div class="bar-rail" id="rail" aria-hidden="true"><div class="bar-thumb"></div></div>
+        </div>
+        <span class="mono" id="duration">0:00</span>
+      </div>
+      <audio id="player" preload="metadata"></audio>
+    </section>
+    <div class="shelf-tabs" id="tabs" role="tablist" aria-label="本地音乐" style="--n:2; --at:0">
+      <button id="tab-downloads" role="tab" aria-controls="panel-downloads" aria-selected="true" class="on"><span class="shelf-n">00</span><span class="shelf-l">下载管理</span></button>
+      <button id="tab-cache" role="tab" aria-controls="panel-cache" aria-selected="false" tabindex="-1"><span class="shelf-n">00</span><span class="shelf-l">播放缓存</span></button>
+    </div>
+    <section id="panel-downloads" role="tabpanel" aria-labelledby="tab-downloads">
+      <div class="shelf-bar"><span class="mono faint" id="download-usage"></span></div>
+      <ul class="tracks no-album with-covers" id="downloads"></ul>
+      <p class="empty-note" id="no-downloads" hidden>还没有下载。联网后，从曲目菜单下载喜欢的歌。</p>
+    </section>
+    <section id="panel-cache" role="tabpanel" aria-labelledby="tab-cache" hidden>
+      <div class="form">
+        <div class="field">
+          <span class="label">播放缓存</span>
+          <div>
+            <div class="madmin-switch pref-switch">
+              <span><b>自动缓存</b><small>在不计量网络上保存已播放的完整音源。</small></span>
+              <button type="button" role="switch" aria-checked="false" aria-label="自动缓存" class="switch" id="cache-enabled"><i></i></button>
+            </div>
+            <p class="help">关闭后保留已完成的缓存。</p>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="cache-limit">缓存上限</label>
+          <div>
+            <div class="field-inline">
+              <label class="float"><input type="number" inputmode="numeric" min="64" max="1024" step="1" placeholder=" " id="cache-limit"><span>容量（MiB）</span></label>
+              <button class="btn" id="save-cache">保存</button>
+            </div>
+            <p class="help">64–1024 MiB。缩小上限会先清理最近最少使用的缓存。</p>
+          </div>
+        </div>
+      </div>
+      <div class="shelf-bar"><span class="mono faint" id="cache-usage"></span><button class="btn" id="clear-cache">清空缓存</button></div>
+      <ul class="tracks no-album with-covers" id="cache"></ul>
+      <p class="empty-note" id="no-cache" hidden>还没有播放缓存。</p>
+    </section>
+  </div>
+</main>
+<div id="confirmation" hidden>
+  <div class="scrim"></div>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2>
+    <p class="muted" id="confirm-detail"></p>
+    <div class="field-inline">
+      <button class="btn" id="cancel-action">取消</button>
+      <button class="btn solid" id="confirm-action">确认</button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const el = id => document.getElementById(id);
+  const audio = el('player');
+  const seek = el('seek');
+  const MiB = 1024 * 1024;
+  const quality = new Map(Object.entries({
+    standard: '标准', higher: '较高', exhigh: '极高', lossless: '无损', hires: 'Hi-Res',
+    jyeffect: '高清环绕声', sky: '沉浸环绕声', dolby: '杜比全景声', jymaster: '超清母带'
+  }));
+  const errors = new Map(Object.entries({
+    unsupported_client: '当前客户端不支持离线音频。', unsupported_source: '这首歌没有可保存的完整音源。',
+    space_low: '手机空间不足。', queue_full: '下载队列已满，稍后再试。', timeout: '本地音频服务暂未响应。',
+    integrity_failed: '歌曲文件校验失败，请重新下载。', transfer_failed: '下载中断，请重新下载。',
+    interrupted: '下载中断，请重新下载。', file_missing: '本地文件已不存在。',
+    storage_unavailable: '暂时无法读取本地存储。', offline: '请在联网后重试。'
+  }));
+  const active = entry => entry.status === 'queued' || entry.status === 'transferring';
+  const size = bytes => bytes < MiB ? Math.ceil(bytes / 1024) + ' KiB' : (bytes / MiB).toFixed(1) + ' MiB';
+  const time = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+  const tell = message => { el('notice').textContent = message; };
+  const report = error => tell(errors.get(error.message) || '操作未完成，请重试。');
+  const request = (command, data) => window.MiningOffline.request(command, data);
+
+  let entries = [], cacheEnabled = false, budget = 0;
+  let loaded = false, timer, reading = 0, busy = false, connecting = false;
+  let selection = null, playbackRequest = 0, drag = null, tab = 'downloads';
+  let confirmAction, previousFocus;
+
+  try {
+    const theme = JSON.parse(localStorage.getItem('cph.settings.v2'))?.theme;
+    if (theme === 'paper' || theme === 'night') document.documentElement.dataset.theme = theme;
+  } catch { /* Android storage can be unavailable during setup. */ }
+
+  function setTab(name) {
+    tab = name;
+    for (const kind of ['downloads', 'cache']) {
+      const current = name === kind;
+      const button = el('tab-' + kind);
+      button.classList.toggle('on', current);
+      button.setAttribute('aria-selected', String(current));
+      button.tabIndex = current ? 0 : -1;
+      el('panel-' + kind).hidden = !current;
+    }
+    el('tabs').style.setProperty('--at', name === 'downloads' ? '0' : '1');
+  }
+  for (const name of ['downloads', 'cache']) {
+    el('tab-' + name).onclick = () => setTab(name);
+  }
+  el('tabs').onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    setTab(event.key === 'Home' ? 'downloads' : event.key === 'End' ? 'cache' : tab === 'cache' ? 'downloads' : 'cache');
+    el('tab-' + tab).focus();
+  };
+
+  function node(tag, css, text) {
+    const result = document.createElement(tag);
+    result.className = css;
+    if (text != null) result.textContent = text;
+    return result;
+  }
+  function action(label, command) {
+    const button = node('button', 'text-btn', label);
+    button.dataset.action = command;
+    return button;
+  }
+  function trackRow(entry, index) {
+    const row = node('li', 'track');
+    row.dataset.entryId = entry.id;
+    row.classList.toggle('current', selection?.id === entry.id);
+    const name = node('span', 'name'), text = node('span', 'name-text');
+    name.append(text);
+    const actual = quality.get(entry.level) || '未知音质';
+    const requested = quality.get(entry.quality);
+    text.append(node('span', 't', entry.name || entry.trackId));
+    text.append(node('span', 'sub', [entry.artist, actual, requested && entry.level !== entry.quality ? '所选' + requested : '', time(entry.durationMs / 1000)].filter(Boolean).join(' · ')));
+    const status = { queued: '排队中', transferring: '传输中', ready: '已就绪', failed: '失败' }[entry.status];
+    const statusText = active(entry) ? status + ' ' + Math.floor(100 * entry.writtenBytes / entry.bytes) + '% · ' + size(entry.writtenBytes) + ' / ' + size(entry.bytes) :
+      entry.status === 'failed' ? errors.get(entry.error) || '下载失败，请重试。' : status + ' · ' + size(entry.bytes);
+    text.append(node('span', 'sub', statusText));
+    if (active(entry)) {
+      const progress = document.createElement('progress');
+      progress.max = entry.bytes;
+      progress.value = entry.writtenBytes;
+      progress.setAttribute('aria-label', '传输进度');
+      text.append(progress);
+    }
+    const primary = node('span', 'row-actions');
+    if (entry.status === 'ready') primary.append(action('播放', 'play'));
+    if (entry.kind === 'download' && entry.status === 'failed') primary.append(action('重试', 'retry'));
+    row.append(node('span', 'no', String(index + 1).padStart(2, '0')), name, primary, action(active(entry) ? '取消' : '删除', 'remove'));
+    return row;
+  }
+  function renderList(id, rows) {
+    const list = el(id);
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const focusId = focused?.closest('li')?.dataset.entryId;
+    const focusAction = focused?.dataset.action;
+    list.textContent = '';
+    const fragment = document.createDocumentFragment();
+    let nextFocus;
+    rows.forEach((entry, index) => {
+      const row = trackRow(entry, index);
+      fragment.append(row);
+      if (entry.id === focusId) nextFocus = Array.from(row.querySelectorAll('button')).find(button => button.dataset.action === focusAction);
+    });
+    list.append(fragment);
+    if (nextFocus) nextFocus.focus({ preventScroll: true });
+    el('tab-' + id).querySelector('.shelf-n').textContent = String(rows.length).padStart(2, '0');
+    el('no-' + id).hidden = rows.length !== 0;
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    const version = ++reading;
+    const list = await request('list');
+    if (version !== reading) return;
+    if (!Array.isArray(list?.entries) || list.version !== 1) throw new Error('unsupported_client');
+    entries = list.entries;
+    cacheEnabled = list.cacheEnabled;
+    if (budget !== list.maxCacheBytes) {
+      budget = list.maxCacheBytes;
+      el('cache-limit').value = budget / MiB;
+    }
+    el('cache-enabled').setAttribute('aria-checked', String(cacheEnabled));
+    el('cache-enabled').classList.toggle('on', cacheEnabled);
+    const downloads = entries.filter(e => e.kind === 'download');
+    const cache = entries.filter(e => e.kind === 'cache');
+    const usage = rows => size(rows.reduce((sum, entry) => sum + (entry.status === 'ready' ? entry.bytes : active(entry) ? entry.writtenBytes : 0), 0));
+    renderList('downloads', downloads);
+    renderList('cache', cache);
+    el('download-usage').textContent = downloads.length + ' 首 · ' + usage(downloads);
+    el('cache-usage').textContent = cache.length + ' 首 · ' + usage(cache) + ' / ' + budget / MiB + ' MiB';
+    el('clear-cache').disabled = !cache.length;
+    if (selection && !entries.some(e => e.id === selection.id && e.status === 'ready')) stopPlaying();
+    if (!document.hidden && entries.some(active)) timer = setTimeout(() => refresh().catch(readError), 1500);
+  }
+  function readError(error) {
+    report(error);
+    el('reconnect').hidden = false;
+  }
+
+  function installControls() {
+    if (!navigator.mediaSession) return;
+    const actions = {
+      play: () => { if (selection) audio.play().catch(report); },
+      pause: () => audio.pause(),
+      seekto: data => seekTo(data.seekTime)
+    };
+    for (const [name, fn] of Object.entries(actions)) {
+      try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* Older WebViews lack seekto. */ }
+    }
+  }
+  async function connect() {
+    if (connecting) return;
+    connecting = true;
+    el('reconnect').hidden = true;
+    try {
+      const deadline = Date.now() + 5000;
+      while (!window.MiningOffline && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
+      if (window.MiningOffline?.version !== 1 || (await request('capabilities'))?.version !== 1) throw new Error('unsupported_client');
+      installControls();
+      await refresh();
+      loaded = true;
+      el('library').hidden = false;
+      tell('网络已断开。恢复网络后可继续搜索和播放在线音乐。');
+    } catch (error) { readError(error); }
+    finally { connecting = false; }
+  }
+  el('reconnect').onclick = connect;
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(timer);
+    if (!document.hidden && loaded) refresh().catch(readError);
+  });
+  window.addEventListener('pagehide', () => { clearTimeout(timer); ++reading; });
+  window.addEventListener('pageshow', event => { if (event.persisted && loaded) refresh().catch(readError); });
+  // Android emits this event only after its default network gains validated internet.
+  window.addEventListener('mining-offline-online', () => {
+    if ((selection && !audio.ended && !audio.error) || busy || confirmAction) tell('网络已恢复，可以返回在线站点。');
+    else location.replace('/');
+  });
+
+  async function perform(task) {
+    if (busy) return;
+    busy = true;
+    try { await task(); }
+    catch (error) { report(error); }
+    finally { busy = false; }
+  }
+  function ask(title, detail, callback) {
+    if (confirmAction) return;
+    confirmAction = callback;
+    previousFocus = document.activeElement;
+    el('confirm-title').textContent = title;
+    el('confirm-detail').textContent = detail;
+    el('confirmation').hidden = false;
+    el('page').inert = true;
+    el('cancel-action').focus();
+  }
+  function closeConfirmation() {
+    el('confirmation').hidden = true;
+    el('page').inert = false;
+    confirmAction = null;
+    if (previousFocus?.isConnected) previousFocus.focus();
+  }
+  el('cancel-action').onclick = closeConfirmation;
+  el('confirmation').querySelector('.scrim').onclick = closeConfirmation;
+  el('confirm-action').onclick = () => {
+    const confirmed = confirmAction;
+    closeConfirmation();
+    if (confirmed) perform(confirmed);
+  };
+  window.__qwqBack = () => {
+    if (!confirmAction) return 'exit';
+    closeConfirmation();
+    return 'handled';
+  };
+  window.addEventListener('keydown', event => {
+    if (!confirmAction) return;
+    if (event.key === 'Escape') closeConfirmation();
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      el(document.activeElement === el('cancel-action') ? 'confirm-action' : 'cancel-action').focus();
+    }
+  });
+  const mutate = async (command, data) => {
+    await request(command, data);
+    await refresh();
+  };
+  el('cache-enabled').onclick = () => perform(() => mutate('set-cache', { enabled: !cacheEnabled, maxBytes: budget }));
+  el('save-cache').onclick = () => {
+    const input = el('cache-limit');
+    const maxBytes = input.valueAsNumber * MiB;
+    if (!Number.isInteger(input.valueAsNumber) || maxBytes < 64 * MiB || maxBytes > 1024 * MiB) {
+      tell('请输入 64 到 1024 之间的整数。');
+      input.focus();
+      return;
+    }
+    const save = async () => { await mutate('set-cache', { enabled: cacheEnabled, maxBytes }); tell('缓存上限已保存。'); };
+    if (maxBytes < budget) ask('缩小缓存上限？', '超出上限的缓存会按最近使用时间清理。', save);
+    else perform(save);
+  };
+  el('clear-cache').onclick = () => ask('清空播放缓存？', '手动下载的歌曲会保留。', async () => {
+    await mutate('clear-cache');
+    tell('播放缓存已清空。');
+  });
+
+  async function retry(entry) {
+    if (!/^\d{1,24}$/.test(entry.trackId) || !quality.has(entry.quality)) throw new Error('unsupported_source');
+    let response;
+    try {
+      response = await fetch('/api/music/track/' + entry.trackId + '/download-url?level=' + encodeURIComponent(entry.quality) + '&offline=android',
+        { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    } catch { throw new Error('offline'); }
+    if (!response.ok) throw new Error('unsupported_source');
+    const result = await response.json();
+    const data = result.data;
+    if (result.code !== 0 || !data?.offline || data.trackId !== entry.trackId ||
+        (data.sourceTrackId && data.sourceTrackId !== entry.trackId) || data.preview) throw new Error('unsupported_source');
+    // Only pass the verified offline descriptor from this same-origin lookup. Never reuse the old URL.
+    await mutate('start', {
+      kind: 'download', track: { id: entry.trackId, name: entry.name, artist: entry.artist },
+      quality: entry.quality, unmeteredOnly: entry.unmeteredOnly !== false, source: data.offline
+    });
+    tell('已重新加入下载队列。');
+  }
+  for (const id of ['downloads', 'cache']) {
+    el(id).onclick = event => {
+      const row = event.target.closest('li');
+      if (!row) return;
+      const entry = entries.find(item => item.id === row.dataset.entryId);
+      if (!entry) return;
+      const command = event.target.closest('button')?.dataset.action;
+      if (command === 'remove') {
+        ask(active(entry) ? '取消传输？' : '删除本地歌曲？', entry.name, () => mutate('remove', { id: entry.id }));
+      } else if (command === 'retry') perform(() => retry(entry));
+      else if (entry.status === 'ready') perform(() => play(entry));
+    };
+  }
+  async function play(entry) {
+    const token = ++playbackRequest;
+    const found = await request('find', { id: entry.id, trackId: entry.trackId, quality: entry.quality });
+    const expected = location.origin + '/__android/audio/' + entry.id;
+    if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(entry.id) || found?.status !== 'ready' ||
+        found.id !== entry.id || found.trackId !== entry.trackId || found.url !== expected) throw new Error('file_missing');
+    if (token !== playbackRequest) return;
+    const changed = selection?.id !== entry.id;
+    selection = entry;
+    if (changed || audio.error) {
+      audio.src = expected;
+      el('now-name').textContent = entry.name;
+      el('now-artist').textContent = [entry.artist, quality.get(found.level)].filter(Boolean).join(' · ');
+      if (navigator.mediaSession && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: entry.name, artist: entry.artist });
+    }
+    el('now-playing').hidden = false;
+    if (changed) el('now-playing').scrollIntoView({ block: 'nearest' });
+    for (const row of document.querySelectorAll('li[data-entry-id]')) row.classList.toggle('current', row.dataset.entryId === entry.id);
+    if (changed || audio.paused) await audio.play();
+    else audio.pause();
+  }
+  function stopPlaying() {
+    ++playbackRequest;
+    selection = null;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    el('now-playing').hidden = true;
+    if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+  }
+  el('toggle').onclick = () => { if (audio.paused) audio.play().catch(report); else audio.pause(); };
+  function updateControls() {
+    const playing = !audio.paused && !audio.ended;
+    el('toggle').classList.toggle('is-playing', playing);
+    el('toggle').setAttribute('aria-label', playing ? '暂停' : '播放');
+  }
+  for (const event of ['playing', 'pause', 'ended']) audio.addEventListener(event, updateControls);
+  audio.addEventListener('error', () => { if (selection) tell('无法播放此文件，请联网后重新下载。'); });
+  function paint() {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const position = drag ?? audio.currentTime;
+    const ratio = duration ? Math.min(1, position / duration) : 0;
+    el('elapsed').textContent = time(position);
+    el('duration').textContent = time(duration);
+    el('fill').style.transform = 'scaleX(' + ratio + ')';
+    el('rail').style.transform = 'translateX(' + ratio * 100 + '%)';
+    seek.setAttribute('aria-valuenow', String(Math.round(position)));
+    seek.setAttribute('aria-valuemax', String(Math.round(duration)));
+    seek.setAttribute('aria-valuetext', time(position));
+  }
+  function seekTo(value) {
+    if (Number.isFinite(value) && Number.isFinite(audio.duration)) audio.currentTime = Math.max(0, Math.min(value, audio.duration));
+  }
+  function valueAt(event) {
+    const rect = seek.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * audio.duration;
+  }
+  seek.onpointerdown = event => {
+    if (!Number.isFinite(audio.duration)) return;
+    seek.setPointerCapture(event.pointerId);
+    drag = valueAt(event);
+    seek.classList.add('dragging');
+    paint();
+  };
+  seek.onpointermove = event => { if (drag !== null) { drag = valueAt(event); paint(); } };
+  function finishDrag() { drag = null; seek.classList.remove('dragging'); paint(); }
+  seek.onpointerup = event => { if (drag !== null) seekTo(valueAt(event)); finishDrag(); };
+  seek.onpointercancel = finishDrag;
+  seek.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    seekTo(event.key === 'Home' ? 0 : event.key === 'End' ? audio.duration : audio.currentTime + (event.key === 'ArrowLeft' ? -5 : 5));
+  };
+  for (const event of ['timeupdate', 'durationchange', 'seeked']) audio.addEventListener(event, paint);
+  connect();
+})();
+</script>
+</body>
+</html>

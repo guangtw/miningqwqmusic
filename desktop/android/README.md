@@ -4,7 +4,7 @@
 
 ## 安装
 
-从本仓库 `android-v*` Release 下载 `MiningQwQMusic-android-v*.apk`。支持 Android 8.0/API 26 及以上，通用 APK，不限定 ARM/x86 架构。需要联网和可用的 Android System WebView；系统首次安装 APK 时可能要求允许当前来源安装应用。
+从本仓库 `android-v*` Release 下载 `MiningQwQMusic-android-v*.apk`。支持 Android 8.0/API 26 及以上，通用 APK，不限定 ARM/x86 架构。获取新内容需要联网和可用的 Android System WebView；系统首次安装 APK 时可能要求允许当前来源安装应用。
 
 应用 ID：`cn.miningqwq.music`。使用独立应用数据目录，Cookie 与站点自己的登录状态持久保存，不共享 Edge/Chrome 用户资料。卸载会删除应用登录与本地数据。
 
@@ -15,7 +15,7 @@
 - 原生层拦截 JavaScript alert/confirm/prompt/beforeunload、新窗口、地理定位、网页权限、HTTP 认证与客户端证书提示；没有默认浏览器弹窗。网站自己的 React 弹窗、Toast 和账号表单继续使用原有实现。
 - 隐藏滚动条、禁止长按浏览器菜单、关闭缩放控件与 WebView 调试。保留 Android 状态栏、手势导航和系统键盘，适配刘海、安全区与键盘高度。
 - 顶层导航与原生消息只接受精确的正式 HTTPS 来源；拒绝外站、非标准端口、带用户信息的 URL、`intent:`、`file:` 和浏览器内部协议，不调用默认浏览器。新窗口内的站内链接改为当前页面导航；外链不打开。
-- 保持安全浏览、HTTPS 校验与混合内容限制。网络/证书错误不显示 Chromium 默认错误页，不另建提醒体系；主页面首次加载失败时只保留应用背景，每 10 秒及网络恢复/返回应用时重试。已加载页面的接口提醒由网站原有逻辑处理。
+- 保持安全浏览、HTTPS 校验与混合内容限制。网络/证书错误不显示 Chromium 默认错误页，不另建提醒体系；无已验证网络或主页面网络连接失败时打开随 APK 打包的离线库；证书错误仍走原有隐藏错误页及重试逻辑。已加载页面的接口提醒由网站原有逻辑处理。
 - HTTP 音频、封面、头像、取色用图片、`srcset` 和系统媒体封面在设置地址前升级为 HTTPS，不放开明文流量或混合内容。生成封面的 SVG/data URL 与 Blob URL 保持原样。允许网页在异步取得歌曲地址后开始播放，避免 Android 将点击后的异步播放误判为无手势播放。
 - 登录、注册、续期和退出的成功响应，必须等原生 Cookie 存储完成落盘确认才交还网页。v1.0.3 回到 v1.0.1 的同步保存及确认路径。保留 HttpOnly Cookie 与现有服务端轮换机制，不把刷新令牌复制到 JavaScript、LocalStorage 或 SharedPreferences。页面暂停时仍额外保存 Cookie。
 - 用户主动选择头像或导入文件时，使用 Android 系统文件选择器。下载通过 Android 下载服务或受来源约束的消息桥保存，支持网页 Blob 下载，不打开浏览器下载页。Android 10+ 保存至 `Download/MiningQwQMusic/`；Android 8–9 保存至应用专属外部 Downloads 目录。Blob 单文件上限 256 MiB，按块确认传输以限制内存。
@@ -25,7 +25,7 @@
 
 不修改网站 CSS、动效参数、图片尺寸、模糊、阴影、透明度或页面结构。v1.0.3 按用户要求撤回 v1.0.2 的壳层性能改动：表单扫描、主题监听、原生透明背景与 Cookie 保存线程恢复 v1.0.1 实现。保留 v1.0.2 的 HTTPS 封面修复、游客封面检查和生产测试账号保护。
 
-APK 不包含网页 HTML/JS/CSS 或 WebView 内核；在线加载网站，使用系统 WebView 默认的 HTTP 资源缓存、站点 Service Worker 与站点已有的数据缓存。没有实现原生页面保活、独立离线页面包或持久页面缓存。返回加载问题尚未在实体用户设备上定位，回滚不等于已证明该问题修复。
+APK 含一个可在无网时独立打开的离线库。在线主站仍使用系统 WebView、默认 HTTP 资源缓存和站点 Service Worker。离线音频、下载队列、恢复策略和独立验收步骤见 [Android 离线音频](../../docs/android-offline-audio.md)。返回加载问题尚未在实体用户设备上定位，回滚不等于已证明该问题修复。
 
 v1.0.4 播放时启动 Android 媒体播放前台服务。通知栏、锁屏和耳机媒体键通过同一个 MediaSession 控制网页播放器，支持播放、暂停、上下首和进度定位。系统卡片显示歌曲、歌手及可读取的封面。暂停一分钟后服务退出前台，清空音源或关闭页面时回收媒体会话状态。声音仍由 WebView 解码，厂商设备上的后台流畅度需要实机验证。
 
@@ -58,7 +58,7 @@ cd desktop/android
 ```powershell
 # 首次生成发行密钥。已有密钥时必须恢复并复用，不能重新生成。
 .\scripts\init-signing.ps1
-.\scripts\package.ps1 -Version 1.0.5 -SourceCommit (git rev-parse HEAD)
+.\scripts\package.ps1 -Version 1.0.6 -SourceCommit (git rev-parse HEAD)
 ```
 
 `signing.properties`、发行密钥、SDK 路径、构建目录和 `artifacts/` 都在 Git 忽略列表。首次生成的密钥与签名配置恢复副本保存在 `%LOCALAPPDATA%\MiningQwQMusicAndroid\signing\`；请私下备份，后续版本复用同一密钥才能覆盖升级。密钥和密码不得上传 GitHub。

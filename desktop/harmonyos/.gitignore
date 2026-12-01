@@ -5,6 +5,7 @@ oh_modules/
 build/
 /dist/
 /entry/src/main/resources/rawfile/local.html
+/entry/src/main/resources/rawfile/saved.html
 local.properties
 *.p12
 *.p7b

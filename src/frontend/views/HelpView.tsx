@@ -93,7 +93,7 @@ const QA: { id: string; q: string; a: React.ReactNode }[] = [
  * topic：进来时滚到哪一问（例如 ?q=quality）；source 就是整页，从头看。
  */
 export function HelpView({ topic }: { topic: string }) {
-  const chosen = useSyncExternalStore(subscribeSettings, () => getSettings().quality);
+  const chosen = useSyncExternalStore(subscribeSettings, () => getSettings().sound === 'mining' ? 'mining' : getSettings().quality);
 
   useEffect(() => {
     if (!topic || topic === 'source') return;
@@ -131,7 +131,7 @@ export function HelpView({ topic }: { topic: string }) {
               <QualityMark option={opt('hires')} size="md" />
               <QualityMark option={opt('lossless')} size="md" />
             </span>
-            <span>放错的情况少；想要高音质又少踩坑，选这两档。Mining 声场用的也是 Hi-Res 音源</span>
+            <span>放错的情况少；想要高音质又少踩坑，选这两档。Mining 声场使用单独发布的云端音频</span>
             {(chosen === 'hires' || chosen === 'lossless') && <em className="mono">你现在选的</em>}
           </div>
           <div className="qa-level">

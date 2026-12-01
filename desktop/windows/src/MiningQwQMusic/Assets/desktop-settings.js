@@ -7,6 +7,7 @@
   let scheduled = false;
   let form = null;
   let mounted = [];
+  let mountedWithShelf = false;
   const buttons = new Map();
 
   const element = (tag, className, text) => {
@@ -18,8 +19,17 @@
   const option = (label, action, value) => {
     const button = element('button', '', label);
     button.type = 'button';
-    button.addEventListener('click', () => send(action, value));
+    button.addEventListener('click', typeof action === 'function' ? action : () => send(action, value));
     return button;
+  };
+  const openOfflineShelf = () => {
+    try {
+      sessionStorage.setItem('cph.library.tab', 'offline');
+      location.hash = '#/library';
+    } catch {
+      // The packaged shelf also works when the browser has disabled session storage.
+      location.assign('/__mining_offline__/index.html');
+    }
   };
   const field = (label, content, help) => {
     const row = element('div', 'field');
@@ -48,12 +58,16 @@
     const isSettings = route.split('?')[0] === '/settings' || /^\/account\?.*\btab=settings(?:&|$)/.test(route);
     const target = isSettings ? document.querySelector('.main .form') : null;
     if (!settings || !target) { mounted.forEach(node => node.remove()); mounted = []; form = null; buttons.clear(); return; }
-    if (form !== target || mounted.some(node => node.parentElement !== target)) {
+    const hasShelf = window.MiningOffline?.version === 1 && !!target.querySelector('#offline-cache-limit');
+    if (form !== target || hasShelf !== mountedWithShelf || mounted.some(node => node.parentElement !== target)) {
       mounted.forEach(node => node.remove());
       buttons.clear();
       form = target;
+      mountedWithShelf = hasShelf;
       const actions = element('div', 'field-inline');
-      actions.append(option('查看下载', 'downloads'), option('重新加载', 'reload'), option('退出唱片行', 'exit'));
+      actions.append(option('查看下载', hasShelf ? openOfflineShelf : 'downloads'));
+      if (hasShelf) actions.append(option('导出记录', 'downloads'));
+      actions.append(option('重新加载', 'reload'), option('退出唱片行', 'exit'));
       for (const button of actions.children) button.className = 'btn';
       const windowButtons = element('div', 'seg');
       const fullscreen = option(settings.fullScreen ? '退出全屏' : '进入全屏', 'fullScreen');
@@ -87,6 +101,7 @@
     bridge.postMessage({ type: 'desktop-ready' });
     new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
     addEventListener('hashchange', schedule);
+    addEventListener('mining-offline-ready', schedule);
     schedule();
   }, { once: true });
 })();

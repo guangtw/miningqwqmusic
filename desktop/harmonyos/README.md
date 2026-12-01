@@ -23,7 +23,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 
 当前包名为 `cn.miningqwq.echo`。安装到真机前，在 Project Structure 的 Signing Configs 中为该包名配置开发签名。
 
-离线页面生成在 `entry/src/main/resources/rawfile/local.html`。修改共享前端或 `offline/` 后，重新执行 `offline/build.cjs`。脚本默认使用当前仓库的共享前端。独立检出时，可以用 `ECHO_WEB_REPO` 指定已安装依赖的共享前端目录。
+构建脚本在 `entry/src/main/resources/rawfile/` 下生成本地导入曲库 `local.html` 和断网唱片架 `saved.html`。修改共享前端或 `offline/` 后，重新执行 `offline/build.cjs`。脚本默认使用当前仓库的共享前端。独立检出时，可以用 `ECHO_WEB_REPO` 指定已安装依赖的共享前端目录。
 
 ## 播放与真机验收
 
@@ -35,4 +35,30 @@ ArkWeb 将 HTTPS 音频交给 AVPlayer，并接收时长、进度、结束和错
 2. 锁屏后连续播放到下一首，核对锁屏曲名、歌手、进度与实际声音。
 3. 从系统播控暂停、恢复、切换上下曲，再解锁确认网页队列位置一致。
 4. 连续快速切歌，确认只有当前曲目出声。退出应用后确认声音停止。
-5. 断网启动，恢复网络后点击「重新加载」，确认能返回唱片行。
+5. 使用已配置的官方站点和已保存的完整音频，断网重启，打开「下载管理」或「缓存管理」播放、拖动。恢复网络后确认返回原站点。站点连接失败时也可用「返回唱片行」重试。
+
+## 离线下载与播放缓存
+
+本端使用独立 ArkTS Stage 工程。官方站点 `https://echo.miningqwq.cn` 与随包的断网唱片架通过主文档专用的 ArkWeb 消息端口握手，成功后才出现 `window.MiningOffline.version === 1`。自定义站点可以继续使用原有在线播放与本地导入功能。切换文档会撤销旧端口与媒体授权。
+
+在线使用需要配套站点实现 `MiningOffline` v1 和 `offline=harmonyos` 元数据。桥支持 `capabilities`、`list`、`start`、`find`、`remove`、`set-cache`、`clear-cache`、`invalidate`。手动下载重新请求固定的 `download-url`，播放缓存使用已选 `unblockMode` 重新请求 `play-url`。当前会话 Cookie 只给官方同源解析接口。只有服务端允许保存的完整文件才能从受限官方 CDN 流式传入，传输禁用 HTTP 重定向。已处理资产预留字段 `processedAssetDownload` 固定为 `false`。
+
+- 默认关闭自动缓存。开启后仅在不计量网络缓存已播放的完整音频，默认 512 MiB，可设 64–1024 MiB。按最近使用顺序淘汰，缓存完成七天后到期。手动下载使用独立目录。
+- 下载默认等待不计量网络，也支持单次允许计量网络。进度和请求/实际音质分别显示，可取消、重新解析失败任务和删除。进程中断后，下次启动会保留手动下载的任务 ID 和网络选择。恢复时从头重新获取文件，避免沿用过期地址或未验证字节。应用被系统终止期间，任务在下次启动时继续。
+- 每次写入临时文件，完整落盘后核对字节数、上游 MD5、传输与回读的 SHA-256 和媒体时长，再发布到持久索引。冷启动首次查找会复核摘要。`find` 返回只供当前文档使用的媒体地址。AVPlayer 使用私有 fd。ArkWeb 的普通音频元素也可通过本地 HTTP Range 响应拖动进度。
+- 断网唱片架使用唱片行现有图标、空状态、字体、设置样式和 `SeekBar`。页面由壳读取随包资源，状态、音质和进度均来自原生库。恢复网络后自动尝试原地址，也可手动返回。锁屏播控沿用 AVSession。
+
+## 云端回归
+
+从仓库根目录构建随包页面，安装项目使用的 Playwright Chromium，运行以下测试。
+
+```sh
+node desktop/harmonyos/offline/build.cjs
+node --test --test-concurrency=1 desktop/harmonyos/tests/*.test.cjs desktop/harmonyos/tests/*.test.mjs desktop/harmonyos/offline/saved-page.test.cjs
+```
+
+可用 `CHROMIUM_PATH` 指向已有 Chromium。测试在 Linux 实际写读临时文件、核对摘要，用 Chromium 解码合成 PCM、操作冷启动页面。主机适配器提供 ArkWeb、RCP、文件 API 和媒体探测接口。另有用例在传输中途退出 Node 进程，重启后检查排队、重新授权和完整读取。设备上的 AVPlayer、锁屏 AVSession、后台调度和签名安装还需在匹配版本的 SDK 与设备上验收。
+
+本次 Linux 候选回归使用合成音频。跨层用例通过真实网页按钮将一段 20 秒 WAV 拖到 13 秒，期间冷页原生网络请求为零。另一个用例在写入 24,022 / 48,044 字节时结束进程，恢复网络后重新授权，完成文件与样本逐字节相同。
+
+云端没有目标 HarmonyOS 6.0.1 SDK 和 Hvigor，`hvigorw assembleHap` 退出 127，未生成 HAP、AppTest 或签名包。使用 OpenHarmony 6.0 开源编译器检查了工程的 15 个 ETS 文件，并以公开声明检查了六个离线模块。华为专有 RCP 部分采用文档对应的本地类型声明。该检查没有执行鸿蒙运行时。

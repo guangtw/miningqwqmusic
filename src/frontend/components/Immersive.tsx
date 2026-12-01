@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { coverOf } from '../api/types';
 import type { StageInput, ImmersiveStage } from '../immersive/stage';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { sized } from '../lib/artwork';
 import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
-import { activeLineIndex, displayLines, isUnsynced, splitCredits, type DisplayLine } from '../lib/lrc';
+import { activeLineIndex, isUnsynced, type DisplayLine } from '../lib/lrc';
 import { DEFAULT_TINT, peekTint, tintOf } from '../lib/palette';
 import { motionEnabled, updateSettings } from '../lib/settings';
 import { useStore } from '../lib/store';
@@ -20,33 +20,25 @@ import { SeekBar } from './SeekBar';
 
 /** 没有动作多久后收起控件（毫秒） */
 const IDLE_MS = 3200;
-/** 没有时间轴的歌词按这个间隔一句句浮出来 */
-const UNSYNCED_STEP = 4800;
+const NO_LINES: DisplayLine[] = [];
 
 /**
  * 沉浸播放：一个可以转动的 3D 场景——点阵封面随歌律动，3D 歌词浮在它前面，
  * 远处是点阵地形和发光的地平线。控件在不动的时候淡出，一动就回来，功能一样不少。
  * 场景（three.js）按需加载，不进主包；设备没有 WebGL 时退回纯文字歌词。
  */
-export function Immersive({ open }: { open: boolean }) {
+export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: DisplayLine[]; hasLyric: boolean }) {
   const track = useStore(playerStore, currentTrack);
   const playing = useStore(playerStore, (s) => s.playing);
-  const lyric = useStore(playerStore, (s) => s.lyric);
   const liked = useStore(libraryStore, (s) => !!track && track.id in s.favorites);
-  const { lines: rawLines } = useMemo(() => splitCredits(displayLines(lyric)), [lyric]);
-  const unsynced = isUnsynced(rawLines);
-  // 场景只认有时间轴的歌词：没有时间轴的按固定间隔排开
-  const lines = useMemo<DisplayLine[]>(
-    () => (unsynced ? rawLines.map((l, i) => ({ ...l, timeMs: 1500 + i * UNSYNCED_STEP })) : rawLines),
-    [rawLines, unsynced],
-  );
-  const active = useStore(playerStore, (s) => (open ? activeLineIndex(lines, s.position + 220) : -1));
+  const unsynced = isUnsynced(lines);
+  const active = useStore(playerStore, (s) => (open && !unsynced ? activeLineIndex(lines, s.position) : -1));
 
   const hostRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<ImmersiveStage | null>(null);
   const [gl, setGl] = useState<'loading' | 'on' | 'off'>('loading');
-  const linesRef = useRef(lines);
-  linesRef.current = lines;
+  const timeline = useRef({ lines, unsynced });
+  timeline.current = { lines, unsynced };
 
   // ---------- 全屏：同一返回栈压一层 ----------
   const [fullscreen, setFullscreen] = useState(false);
@@ -153,8 +145,9 @@ export function Immersive({ open }: { open: boolean }) {
       }
       const read = (): StageInput => {
         const s = playerStore.get();
-        const timeMs = audioTime() || s.position;
-        const ls = linesRef.current;
+        const timeMs = s.playing ? audioTime() : s.position;
+        const plainLyrics = timeline.current.unsynced;
+        const ls = plainLyrics ? NO_LINES : timeline.current.lines;
         const upNext = s.mode === 'one' ? [] : s.queue.slice(s.index + 1, s.index + 4).map((t, i) => ({
           index: s.index + 1 + i,
           id: t.id,
@@ -162,7 +155,7 @@ export function Immersive({ open }: { open: boolean }) {
           artists: t.artists.map((a) => a.name).join(' / '),
           cover: sized(coverOf(t), 360),
         }));
-        return { playing: s.playing, timeMs, lines: ls, active: activeLineIndex(ls, timeMs + 220), upNext };
+        return { playing: s.playing, timeMs, lines: ls, active: activeLineIndex(ls, timeMs), plainLyrics, upNext };
       };
       try {
         stage = new mod.ImmersiveStage(host, {
@@ -223,9 +216,10 @@ export function Immersive({ open }: { open: boolean }) {
 
   if (!track) return null;
   const artists = track.artists.map((artist) => artist.name).join(' / ');
+  const excerpt = gl === 'off' && !unsynced;
   const shown = lines.slice(Math.max(active, 0), Math.max(active, 0) + 2);
   // 前奏和纯音乐时场景里浮着 3D 的歌名，左上角的落款先让开，免得重复
-  const titleInScene = gl === 'on' && (lines.length === 0 || active < 0);
+  const titleInScene = gl === 'on' && !unsynced && (lines.length === 0 || active < 0);
   return (
     <section
       ref={sectionRef}
@@ -247,12 +241,12 @@ export function Immersive({ open }: { open: boolean }) {
     >
       <div className="im-stage" ref={hostRef} />
 
-      <section className="im-lyrics" aria-label="歌词" aria-live="off">
+      <section className={`im-lyrics${unsynced ? ' im-plain' : ''}`} aria-label="歌词" aria-live="off" tabIndex={unsynced ? 0 : undefined}>
         {lines.length === 0 ? (
-          <p>{lyric ? '暂无歌词' : '正在找歌词…'}</p>
+          <p>{hasLyric ? '暂无歌词' : '正在找歌词…'}</p>
         ) : (
-          (gl === 'off' ? shown : lines).map((line, index) => {
-            const i = gl === 'off' ? Math.max(active, 0) + index : index;
+          (excerpt ? shown : lines).map((line, index) => {
+            const i = excerpt ? Math.max(active, 0) + index : index;
             return (
               <p key={i} aria-current={i === active ? 'true' : undefined}>
                 {line.text}

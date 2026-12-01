@@ -6,7 +6,7 @@ const playlist = { id: 'p1', name: '本期精选', coverUrl: cover, description:
 const lines = ['夜车穿过沉睡的城', '窗外的灯一盏一盏地后退', '我把耳机调到最大声', '好像这样就能听见你'].map((text, i) => ({ timeMs: 300 + i * 2500, text }));
 
 /** 30 秒测试音频，供浏览器真实解码和推进播放时间。 */
-function wav() {
+export function wav() {
   const rate = 8000;
   const n = rate * 30;
   const out = Buffer.alloc(44 + n * 2);

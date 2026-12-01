@@ -270,7 +270,8 @@ html[data-immersive] .dock {
 .im-lyrics small {
   display: block;
 }
-.immersive.gl-off .im-lyrics {
+.immersive.gl-off .im-lyrics,
+.immersive .im-lyrics.im-plain {
   inset: auto;
   left: 50%;
   top: 46%;
@@ -280,7 +281,13 @@ html[data-immersive] .dock {
   opacity: 1;
   transform: translate(-50%, -50%);
 }
-.immersive.gl-off .im-lyrics p {
+.immersive .im-lyrics.im-plain {
+  max-height: 48%;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+.immersive.gl-off .im-lyrics p,
+.immersive .im-lyrics.im-plain p {
   margin: 0 0 18px;
   font: 600 clamp(22px, 3.4vw, 40px)/1.3 var(--display);
   color: var(--ink-3);
@@ -289,7 +296,8 @@ html[data-immersive] .dock {
   color: #fff6ec;
   text-shadow: 0 0 28px hsl(var(--accent-h) var(--accent-s) 60% / 0.55);
 }
-.immersive.gl-off .im-lyrics small {
+.immersive.gl-off .im-lyrics small,
+.immersive .im-lyrics.im-plain small {
   margin-top: 6px;
   font-size: 0.48em;
   font-weight: 500;

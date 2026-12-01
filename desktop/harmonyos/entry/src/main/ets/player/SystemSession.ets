@@ -29,7 +29,10 @@ export class SystemSession {
   private closed: boolean = false;
   nativePlayback: boolean = false;
 
-  constructor(context: common.UIAbilityContext, controller: webview.WebviewController) {
+  private packaged: boolean;
+
+  constructor(context: common.UIAbilityContext, controller: webview.WebviewController, packaged: boolean = false) {
+    this.packaged = packaged;
     this.context = context;
     this.controller = controller;
   }
@@ -47,9 +50,9 @@ export class SystemSession {
     if (this.session) return this.session;
     this.launch = await wantAgent.getWantAgent({
       wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name }],
-      operationType: wantAgent.OperationType.START_ABILITY,
+      actionType: wantAgent.OperationType.START_ABILITY,
       requestCode: 1,
-      wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
     });
     const session = await avSession.createAVSession(this.context, 'Mining 唱片行', 'audio');
     try {
@@ -97,6 +100,7 @@ export class SystemSession {
     try { next = JSON.parse(json) as TrackInfo; } catch { return; }
     if (!next || typeof next.title !== 'string' || !next.title || typeof next.cover !== 'string' ||
       typeof next.artist !== 'string' || typeof next.album !== 'string' || typeof next.lyric !== 'string') return;
+    if (this.packaged) next.cover = '';
     const old = this.track;
     const changed = !old || next.title !== old.title || next.album !== old.album ||
       next.artist !== old.artist || next.cover !== old.cover;

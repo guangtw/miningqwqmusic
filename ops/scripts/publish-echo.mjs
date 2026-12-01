@@ -36,6 +36,8 @@ const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.
 const musicTestFixtures = [
   '.gitignore', 'docs/mining-spatial/sha256.json', 'docs/mining-spatial/frozen',
   'desktop/harmonyos/entry/src/main/ets/player/SiteControls.ets',
+  // The isolated Mining integration test publishes only its synthetic fixture.
+  'ops/scripts/publish-mining-asset.mjs',
 ];
 const releaseIdPattern = /^echo-[0-9]{14}-[a-f0-9]{8}$/;
 const commitPattern = /^[a-f0-9]{40}$/;

@@ -5,7 +5,9 @@ import { Avatar } from '../components/Avatar';
 import { Card } from '../components/Cards';
 import { Cover } from '../components/Cover';
 import { Icon } from '../components/Icon';
-import { Empty } from '../components/States';
+import { Empty, ErrorState } from '../components/States';
+import { OfflineShelf } from '../components/OfflineShelf';
+import { useOfflineLibrary } from '../lib/useOfflineLibrary';
 import { TrackList } from '../components/TrackList';
 import { Vinyl } from '../components/Vinyl';
 import { authStore, displayName, libraryStore, pullLibrary } from '../lib/account';
@@ -17,7 +19,7 @@ import { useStore } from '../lib/store';
 import { currentTrack, playerStore, playList } from '../player/player';
 import { uiStore } from '../player/ui';
 
-type Tab = 'device' | 'favorites' | 'playlists' | 'recent';
+type Tab = 'device' | 'favorites' | 'playlists' | 'recent' | 'offline';
 
 /** 歌单一栏：开头两张「空封套」是新建和导入，后面是自建歌单和收藏的网易云歌单 */
 function Playlists() {
@@ -107,22 +109,24 @@ export function Library() {
   const playlistCount = useStore(libraryStore, (s) => Object.keys(s.importedPlaylists).length);
   const heart = useStore(heartStore, (s) => s.phase !== 'off');
   // 记住上次看的是哪一栏：从歌单返回时还停在歌单
-  const [tab, setTab] = useState<Tab>(() => {
+  const [wantedTab, setTab] = useState<Tab>(() => {
     try {
       const saved = sessionStorage.getItem(TAB_KEY);
-      if (saved === 'recent' || saved === 'favorites') return saved;
+      if (saved === 'recent' || saved === 'favorites' || saved === 'offline') return saved;
       return localOnly ? 'device' : saved === 'playlists' ? 'playlists' : 'favorites';
     } catch {
       return localOnly ? 'device' : 'favorites';
     }
   });
+  const offline = useOfflineLibrary(wantedTab === 'offline');
+  const tab = wantedTab === 'offline' && !offline.supported ? (localOnly ? 'device' : 'favorites') : wantedTab;
   useEffect(() => {
     try {
-      sessionStorage.setItem(TAB_KEY, tab);
+      sessionStorage.setItem(TAB_KEY, wantedTab);
     } catch {
       /* 存不了就每次回到默认栏 */
     }
-  }, [tab]);
+  }, [wantedTab]);
 
   useEffect(() => {
     if (localOnly) deviceLibrary().refresh();
@@ -141,6 +145,7 @@ export function Library() {
     { key: 'favorites', label: '收藏', n: order.length },
     ...(!localOnly ? [{ key: 'playlists' as const, label: '歌单', n: playlistCount }] : []),
     { key: 'recent', label: '最近播放', n: recent.length },
+    ...(offline.supported ? [{ key: 'offline' as const, label: '离线', n: offline.library?.entries.length ?? 0 }] : []),
   ];
   const at = tabs.findIndex((t) => t.key === tab);
 
@@ -175,7 +180,7 @@ export function Library() {
         ) : null}
       </header>
 
-      <div className="shelf-tabs" role="tablist" style={{ '--at': at } as React.CSSProperties}>
+      <div className="shelf-tabs" role="tablist" style={{ '--at': at, '--n': tabs.length } as React.CSSProperties}>
         {tabs.map((t) => (
           <button key={t.key} role="tab" aria-label={`${t.label} ${t.n}`} aria-selected={tab === t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
             <span className="shelf-n">{String(t.n).padStart(2, '0')}</span>
@@ -184,7 +189,7 @@ export function Library() {
         ))}
       </div>
 
-      {(tab === 'playlists' || list.length > 0) && (
+      {tab !== 'offline' && (tab === 'playlists' || list.length > 0) && (
         <div className="shelf-bar">
           <span className="mono faint">
             {tab === 'playlists' ? `${playlistCount} 张歌单` : `${list.length} 首${localOnly ? '' : ` · ${minutes(list)} 分钟`}`}
@@ -213,7 +218,11 @@ export function Library() {
         </div>
       )}
 
-      {!localOnly && tab === 'playlists' ? (
+      {tab === 'offline' ? (
+        offline.error ? <ErrorState error={offline.error} onRetry={offline.refresh} /> : (
+          <OfflineShelf key={offline.generation} entries={offline.library?.entries ?? []} generation={offline.generation} />
+        )
+      ) : !localOnly && tab === 'playlists' ? (
         <Playlists />
       ) : list.length === 0 ? (
         <Empty title={tab === 'device' ? '唱片架还是空的' : tab === 'favorites' ? '还没有收藏' : '还没听过歌'}>

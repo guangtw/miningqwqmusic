@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { migrateSettings } from '@/src/frontend/lib/settings';
 import { describeSound } from '@/src/frontend/lib/soundStatus';
-import type { SoundState } from '@/src/frontend/player/sound/engine';
 import { KERNEL_SHA256 } from '@/src/frontend/player/sound/kernels';
 
 const root = resolve(__dirname, '../..');
@@ -46,31 +45,45 @@ describe('settings migration', () => {
 });
 
 describe('sound status', () => {
-  const base: SoundState = { dsp: 'off', failure: null, kernels: 'idle', mining: false, eq: false, contour: null };
-  const ctx = { loaded: true, supported: true };
-
-  it('calls original passthrough original', () => {
-    expect(describeSound({ mining: false, eq: false }, base, ctx).tone).toBe('plain');
+  it('reports ordinary playback even when an EQ preference is saved', () => {
+    expect(describeSound(false, true, 'idle').tone).toBe('plain');
   });
 
-  it('names exactly what is running', () => {
-    expect(describeSound({ mining: true, eq: true }, { ...base, dsp: 'on', mining: true, eq: true }, ctx).text).toMatch(/^Mining 声场 \+ 智能均衡/);
-    expect(describeSound({ mining: false, eq: true }, { ...base, dsp: 'on', eq: true }, ctx).text).toMatch(/^智能均衡/);
+  it('distinguishes a prepared Mining asset from a pending or unavailable one', () => {
+    expect(describeSound(true, false, 'ready')).toMatchObject({ tone: 'on', retry: false });
+    expect(describeSound(true, true, 'ready').text).toContain('均衡');
+    expect(describeSound(true, true, 'resolving').tone).toBe('plain');
+    expect(describeSound(true, true, 'unavailable')).toMatchObject({ tone: 'warn', retry: true });
   });
+});
 
-  it('admits when Mining has no kernel instead of pretending', () => {
-    const d = describeSound({ mining: true, eq: false }, { ...base, dsp: 'on', kernels: 'missing' }, ctx);
-    expect(d).toMatchObject({ tone: 'warn' });
-    expect(d.text).toContain('暂不可用');
+describe('Mining resolver metadata', () => {
+  const data = {
+    trackId: '101', eq: false, preview: false, renderVersion: 'mining-b-48k-v1',
+    frames: 480001, sampleRate: 48000, durationMs: 480001 * 1000 / 48000,
+    url: '/api/music/track/101/mining/0-' + 'a'.repeat(64) + '.wav',
+  };
+  const read = async (patch: Partial<typeof data>) => {
+    const { music } = await import('@/src/frontend/api/music');
+    const response = Response.json({ code: 0, data: { ...data, ...patch } });
+    const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
+    try {
+      return await music.miningSource(data.trackId, data.eq, new AbortController().signal);
+    } finally {
+      transport.mockRestore();
+    }
+  };
+
+  it('accepts frame-exact duration, including a fractional millisecond', async () => {
+    expect(await read({})).toMatchObject(data);
   });
 
   it.each([
-    ['cors', false],
-    ['suspended', true],
-    ['worklet', true],
-  ] as const)('falls back to original on %s and offers retry=%s', (failure, retry) => {
-    const d = describeSound({ mining: true, eq: true }, { ...base, failure }, ctx);
-    expect(d).toMatchObject({ tone: 'warn', retry });
-    expect(d.text).toContain('原声');
+    { trackId: '102' }, { eq: true }, { preview: true }, { sampleRate: 44100 }, { frames: 0 },
+    { durationMs: 2000 }, { renderVersion: 'obsolete' },
+    { url: 'https://cdn.example.test/101.wav' }, { url: data.url.replace('/101/', '/102/') },
+    { url: data.url.replace('/0-', '/1-') }, { url: data.url + '?token=temporary' },
+  ])('rejects mismatched or incomplete asset metadata %j', async patch => {
+    await expect(read(patch)).rejects.toThrow();
   });
 });

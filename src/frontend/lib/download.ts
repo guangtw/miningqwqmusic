@@ -1,5 +1,6 @@
 import { music, type Track } from '../api';
 import { getSettings } from './settings';
+import { enqueueOfflineDownload, offlineAudioError, supportsOfflineAudio, offlineAccountGeneration } from './offlineAudio';
 import { toast } from './toast';
 
 // 下载：按设置里的音质要一个下载地址，拉成文件存下来。
@@ -29,10 +30,21 @@ function save(blob: Blob, name: string) {
 
 const busy = new Set<string>();
 
-export async function downloadTrack(t: Track) {
+export async function downloadTrack(t: Track, unmeteredOnly = true) {
   if (busy.has(t.id)) return toast(`《${t.name}》正在准备，稍等。`);
   busy.add(t.id);
   try {
+    const generation = offlineAccountGeneration();
+    if (await supportsOfflineAudio()) {
+      if (generation !== offlineAccountGeneration()) return;
+      const { quality, sound } = getSettings();
+      if (sound === 'mining') return toast('Mining 声场暂不提供离线下载，请先选择原声。');
+      const row = await enqueueOfflineDownload(t, quality, unmeteredOnly);
+      if (row.status === 'failed') return toast(offlineAudioError(row.error ?? 'transfer_failed'));
+      toast(row.status === 'ready' ? `《${t.name}》已下载。` : `《${t.name}》已加入下载队列。`);
+      return;
+    }
+    if (!unmeteredOnly) return toast(offlineAudioError('unsupported_client'));
     const src = await music.downloadUrl(t.id, getSettings().quality);
     const name = fileName(t, src.format);
     // https 页面里取 http 地址会被拦，网易云的音源站两种都支持
@@ -46,7 +58,7 @@ export async function downloadTrack(t: Track) {
       window.open(url, '_blank', 'noopener');
     }
   } catch (e) {
-    toast((e as Error).message);
+    toast(offlineAudioError(e));
   } finally {
     busy.delete(t.id);
   }

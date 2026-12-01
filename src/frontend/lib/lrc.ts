@@ -1,18 +1,19 @@
-import type { LyricLine, TrackLyric } from '../api/types';
+import type { LyricLine, PlaySource, TrackLyric } from '../api/types';
 
 export interface DisplayLine extends LyricLine {
   translation?: string;
 }
 
 /** 把 BFF 返回的原文和译文按时间对齐成一行一组，空行去掉 */
-export function displayLines(lyric: TrackLyric | null): DisplayLine[] {
+export function displayLines(lyric: TrackLyric | null, allowWords = true): DisplayLine[] {
   if (!lyric) return [];
   const tr = new Map((lyric.translatedLines ?? []).map((l) => [l.timeMs, l.text]));
   return lyric.lines
     .filter((l) => l.text.trim())
     .map((l) => {
-      const t = tr.get(l.timeMs);
-      return t && t !== l.text ? { ...l, translation: t } : l;
+      const line = l.words && !allowWords ? { timeMs: l.timeMs, text: l.text } : l;
+      const translation = tr.get(line.timeMs);
+      return translation && translation !== line.text ? { ...line, translation } : line;
     });
 }
 
@@ -59,15 +60,19 @@ export function splitCredits(lines: DisplayLine[]): { credits: Credit[]; lines: 
   return { credits, lines: credits.length ? lines.slice(i) : lines };
 }
 
-/**
- * 当前这句唱到哪儿了（0~1），给逐字点亮用。只有整句的时间，按字数估一个演唱时长：
- * 一句唱完通常比到下一句的间隔短（句尾拖音、间奏），所以取两者较小的那个
- */
-export function lineProgress(lines: LyricLine[], i: number, timeMs: number): number {
-  const line = lines[i];
-  if (!line) return 0;
-  const next = lines[i + 1]?.timeMs ?? line.timeMs + 6000;
-  const sung = [...line.text].length * 290 + 500;
-  const span = Math.max(400, Math.min(next - line.timeMs, sung));
-  return Math.min(1, Math.max(0, (timeMs - line.timeMs) / span));
+/** 替代录音、试听片段和明显的时长差异都不能保证与目录歌词共用逐词时间轴。 */
+export function canUseWordTiming(
+  source: { resolvedVia: PlaySource['resolvedVia'] | null; preview: boolean; duration: number },
+  catalogMs: number,
+): boolean {
+  if (source.resolvedVia !== 'primary' || source.preview || !(catalogMs > 0 && source.duration > 0)) return false;
+  const tolerance = Math.max(2000, Math.min(5000, catalogMs * 0.02));
+  return Math.abs(source.duration - catalogMs) <= tolerance;
+}
+
+/** 源文件里的一个词段已唱过多少。零时长标点在标记时刻亮起。 */
+export function wordProgress(word: NonNullable<LyricLine['words']>[number], timeMs: number): number {
+  if (timeMs < word.startMs) return 0;
+  if (timeMs >= word.endMs) return 1;
+  return (timeMs - word.startMs) / (word.endMs - word.startMs);
 }

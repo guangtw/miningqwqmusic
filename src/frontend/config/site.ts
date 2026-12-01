@@ -50,6 +50,7 @@ export const api = {
     searchPlaylists: '/api/music/search/playlists',
     track: '/api/music/track/:id',
     playUrl: '/api/music/track/:id/play-url',
+    mining: '/api/music/track/:id/mining',
     lyric: '/api/music/track/:id/lyric',
     similar: '/api/music/track/:id/similar',
     qualityOptions: '/api/music/track/:id/quality-options',
@@ -286,15 +287,12 @@ export const allQualities: QualityOption[] = PLAY_QUALITY_LEVELS.map((key) => ({
 export const qualities = allQualities.filter((q) => q.tier !== 'retired');
 export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
 
-/**
- * Mining 声场：和 Hi-Res 并列的顶级入口。请求的音源同是 hires，声场在本机播放时处理，
- * 所以它不是一档音源，不进 PlayQualityLevel，也不发给 play-url。
- */
+/** 云端声场使用独立的、按曲目和均衡版本发布的音频。 */
 export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',
   tier: 'local' as const,
-  spec: 'Hi-Res 音源 · 本机声场',
+  spec: '云端渲染 · 48 kHz',
   mark: { text: 'Mining', kind: 'mining' as const },
 };
 /** 音质面板里的一个选项：一档音源，或 Mining */
@@ -303,7 +301,7 @@ export type SoundChoice = PlayQualityLevel | 'mining';
 export const qualityTiers: { key: QualityTier; label: string; note: string }[] = [
   { key: 'standard', label: '常规', note: '省流量' },
   { key: 'lossless', label: '无损', note: '原汁原味' },
-  { key: 'local', label: '本机声场', note: '播放时在这台设备上处理' },
+  { key: 'local', label: '云端声场', note: '播放已渲染的音频' },
 ];
 
 export const defaultQuality: PlayQualityLevel = ((env.VITE_DEFAULT_QUALITY as PlayQualityLevel) || 'exhigh');

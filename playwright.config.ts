@@ -8,13 +8,16 @@ if (!Number.isInteger(workers) || workers < 1 || workers > 4) throw new Error('I
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: ["record-store.spec.ts", "mining-sound.spec.ts", "immersive.spec.ts", "site-shell.spec.ts", "session-recovery.spec.ts", "familiar.spec.ts", "email-password.spec.ts", "android-nav.spec.ts", "system-back.spec.ts", "heartbeat.spec.ts"],
+  testMatch: ["record-store.spec.ts", "offline-audio.spec.ts", "mining-sound.spec.ts", "immersive.spec.ts", "lyric-timing.spec.ts", "site-shell.spec.ts", "session-recovery.spec.ts", "familiar.spec.ts", "email-password.spec.ts", "android-nav.spec.ts", "system-back.spec.ts", "heartbeat.spec.ts"],
   workers,
   fullyParallel: true,
   retries: 0,
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${testPort}`,
-    trace: "on-first-retry"
+    trace: "on-first-retry",
+    launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }
+      : undefined
   },
   webServer: {
     command: `npm run ${production ? 'start' : 'dev'} -- --hostname 127.0.0.1 --port ${testPort}`,

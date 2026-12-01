@@ -3,6 +3,12 @@ import { url } from '@kit.ArkTS';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { webview } from '@kit.ArkWeb';
+import { OfflineChannel, SAVED_ORIGIN, SAVED_PAGE } from '../offline/OfflineChannel';
+import { savedResponse } from '../offline/OfflineDocument';
+import { OfflineMedia } from '../offline/OfflineMedia';
+import { OfflineService } from '../offline/OfflineService';
+import { OfflineStore } from '../offline/OfflineStore';
+import { OFFLINE_ORIGIN, networkAllowed } from '../offline/OfflineTransfer';
 import { NativeAudio } from '../player/NativeAudio';
 import { LocalLibrary } from '../player/LocalLibrary';
 import { SystemSession } from '../player/SystemSession';
@@ -38,6 +44,10 @@ class SystemBars {
 @Component
 struct Index {
   private store?: preferences.Preferences;
+  private offline?: OfflineService;
+  private files?: OfflineStore;
+  private netTimer: number = -1;
+  @State private saved: boolean = false;
   private goBack: () => boolean = () => false;
   @State private site: string = '';
   @State private editing: boolean = false;
@@ -49,8 +59,53 @@ struct Index {
     try {
       this.store = preferences.getPreferencesSync(getContext(this), { name: 'connection' });
       const stored = this.store.getSync('site', '') as string;
-      if (stored) this.site = siteOrigin(stored);
+      if (stored) this.selectSite(siteOrigin(stored));
     } catch { this.message = '无法读取已保存的地址'; }
+  }
+
+  private stopNetworkWatch(): void {
+    if (this.netTimer >= 0) clearInterval(this.netTimer);
+    this.netTimer = -1;
+  }
+
+  private showSaved(): void {
+    if (!this.offline || this.site !== OFFLINE_ORIGIN) return;
+    this.stopNetworkWatch();
+    this.saved = true;
+    let wasOffline = !networkAllowed(false);
+    this.netTimer = setInterval(() => {
+      if (!networkAllowed(false)) wasOffline = true;
+      else if (wasOffline) this.returnToSite();
+    }, 2000);
+  }
+
+  private returnToSite(): void {
+    this.stopNetworkWatch();
+    this.saved = false;
+  }
+
+  private selectSite(origin: string): void {
+    this.stopNetworkWatch();
+    this.saved = false;
+    if (origin !== OFFLINE_ORIGIN) {
+      this.offline?.close();
+      this.offline = undefined;
+      this.files = undefined;
+    } else if (!this.offline && canIUse('SystemCapability.Collaboration.RemoteCommunication')) {
+      try {
+        this.files = new OfflineStore((getContext(this) as common.UIAbilityContext).filesDir);
+        this.offline = new OfflineService(this.files, origin);
+      } catch { console.warn('设备离线曲库暂不可用'); }
+    }
+    this.site = origin;
+    if (this.offline && !networkAllowed(false)) this.showSaved();
+  }
+
+  aboutToDisappear(): void {
+    this.stopNetworkWatch();
+    this.offline?.close();
+    this.offline = undefined;
+    this.files = undefined;
   }
 
   private async save(value: string): Promise<void> {
@@ -65,7 +120,7 @@ struct Index {
       if (!this.store) throw new Error('missing preferences');
       await this.store.put('site', origin);
       await this.store.flush();
-      this.site = origin;
+      this.selectSite(origin);
       this.editing = false;
       this.message = '';
     } catch { this.message = '地址保存失败，请重试'; }
@@ -86,10 +141,11 @@ struct Index {
   build() {
     Stack() {
       Column() {
-        ForEach([this.site], (site: string) => {
-          MusicSurface({ site: site, configure: (address: string) => { this.save(address); },
+        ForEach([this.site + (this.saved ? '#saved' : '#site')], (key: string) => {
+          MusicSurface({ site: this.site, cold: this.saved, service: this.offline, files: this.files,
+            showSaved: () => this.showSaved(), reconnect: () => this.returnToSite(), configure: (address: string) => { this.save(address); },
             openSettings: () => this.openSettings(), registerBack: (callback: () => boolean) => { this.goBack = callback; } })
-        }, (site: string) => site)
+        }, (key: string) => key)
       }.width('100%').height('100%')
       if (!this.site && !this.editing && this.message) {
         Button(this.message + ' · 关闭').onClick(() => { this.message = ''; })
@@ -98,7 +154,7 @@ struct Index {
         Column({ space: 16 }) {
           Text('连接设置').fontSize(25).fontWeight(FontWeight.Bold)
           Text('留空使用本地曲库。填写唱片行网站地址后启用在线功能。').fontSize(15)
-          TextInput({ text: this.draft, placeholder: '输入域名或粘贴网址' }).type(InputType.URL).onChange(value => { this.draft = value; })
+          TextInput({ text: this.draft, placeholder: '输入域名或粘贴网址' }).type(InputType.URL).onChange((value: string) => { this.draft = value; })
           if (this.message) { Text(this.message).fontColor('#9A4029') }
           Button('保存').enabled(!this.saving).onClick(() => { this.save(this.draft); })
           if (this.site) { Button('清除地址并使用本地曲库').enabled(!this.saving).onClick(() => { this.save(''); }) }
@@ -112,6 +168,13 @@ struct Index {
 @Component
 struct MusicSurface {
   site: string = '';
+  cold: boolean = false;
+  service?: OfflineService;
+  files?: OfflineStore;
+  showSaved: () => void = () => {};
+  reconnect: () => void = () => {};
+  private media?: OfflineMedia;
+  private channel?: OfflineChannel;
   configure: (address: string) => void = () => {};
   openSettings: () => void = () => {};
   private bars: SystemBars = new SystemBars(getContext(this) as common.UIAbilityContext);
@@ -127,7 +190,11 @@ struct MusicSurface {
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
-    this.session = new SystemSession(context, this.controller);
+    this.session = new SystemSession(context, this.controller, this.cold);
+    if (this.site === OFFLINE_ORIGIN && this.files && this.service) {
+      this.media = new OfflineMedia(this.site, this.files);
+      this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect);
+    }
     if (!this.site) this.library = new LocalLibrary(context, this.controller, this.session, this.configure);
     this.registerBack(() => {
       if (!this.attached) return false;
@@ -147,27 +214,35 @@ struct MusicSurface {
 
   aboutToDisappear(): void {
     this.attached = false;
+    this.channel?.reset();
     this.current?.release();
     this.library?.close();
     this.session?.close();
   }
 
   private registerPlayer(): void {
-    this.controller.onCreateNativeMediaPlayer((handler: webview.NativeMediaPlayerHandler, info: webview.MediaInfo) => {
-      const source = info.mediaSrcList.find(item => item.type === webview.SourceType.URL && item.source.startsWith('https://'));
-      if (info.mediaType !== webview.MediaType.AUDIO || !source) return null;
-      this.current?.release();
-      if (this.session) this.session.nativePlayback = true;
-      const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration) => {
-        this.session?.update(playing, position, duration);
-      }, () => {
-        this.current = undefined;
-        if (this.session) this.session.nativePlayback = false;
-        this.session?.update(false, 0, 0);
-      }, info.headers);
-      this.current = player;
-      return player;
-    });
+    // ArkWeb uses null to keep its own decoder. The SDK callback type omits that sentinel.
+    this.controller.onCreateNativeMediaPlayer((handler: webview.NativeMediaPlayerHandler, info: webview.MediaInfo) =>
+      this.createPlayer(handler, info)!);
+  }
+
+  private createPlayer(handler: webview.NativeMediaPlayerHandler, info: webview.MediaInfo): NativeAudio | null {
+    const source = info.mediaSrcList.find(item => item.type === webview.SourceType.URL && item.source.startsWith('https://'));
+    if (info.mediaType !== webview.MediaType.AUDIO || !source) return null;
+    const reserved = this.media?.isReserved(source.source) ?? false;
+    const local = reserved ? this.media?.open(source.source) : undefined;
+    if ((reserved || this.cold) && !local) return null;
+    this.current?.release();
+    if (this.session) this.session.nativePlayback = true;
+    const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration) => {
+      this.session?.update(playing, position, duration);
+    }, () => {
+      this.current = undefined;
+      if (this.session) this.session.nativePlayback = false;
+      this.session?.update(false, 0, 0);
+    }, local ? {} : info.headers, local?.file);
+    this.current = player;
+    return player;
   }
 
   build() {
@@ -183,14 +258,14 @@ struct MusicSurface {
             this.attached = true;
             this.controller.registerJavaScriptProxy(this.bars, 'recordStoreBars', ['setDarkTheme', 'getInsets']);
           })
-          .onLoadIntercept(event => {
+          .onLoadIntercept((event: OnLoadInterceptEvent) => {
             if (!event || !event.data.isMainFrame()) return false;
             return !event.data.getRequestUrl().split('#')[0].endsWith('/local.html');
           })
           .onPageEnd(() => { this.installLayout(); })
           .onPageVisible(() => { this.installLayout(); })
       } else {
-        Web({ src: this.site + '/', controller: this.controller })
+        Web({ src: this.cold ? SAVED_PAGE : this.site + '/', controller: this.controller })
           .darkMode(WebDarkMode.Auto)
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
           .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mediaPlayGestureAccess(false)
@@ -198,26 +273,44 @@ struct MusicSurface {
           .enableNativeMediaPlayer({ enable: true, shouldOverlay: false })
           .javaScriptOnDocumentStart([{ script: INSTALL_CONTROLS, scriptRules: [this.site] },
             { script: INSTALL_LAYOUT, scriptRules: [this.site] }])
-          .onLoadIntercept(event => {
-            if (!event || !event.data.isMainFrame()) return false;
+          .onLoadIntercept((event: OnLoadInterceptEvent) => {
+            if (!event) return this.cold;
             const target = event.data.getRequestUrl();
-            if (target === this.site + SETTINGS_PATH) { this.openSettings(); return true; }
+            if (!event.data.isMainFrame()) return false;
+            const origin = this.cold ? SAVED_ORIGIN : this.site;
+            if (target === origin + SETTINGS_PATH) { this.openSettings(); return true; }
+            if (this.cold) return target.split('#')[0] !== SAVED_PAGE;
             return target !== this.site && !target.startsWith(this.site + '/');
+          })
+          .onInterceptRequest((event: OnInterceptRequestEvent) => {
+            const request = event.request;
+            const result = this.media?.intercept(request) ?? (this.cold ? savedResponse(request, $rawfile('saved.html')) : null);
+            // Documented ArkWeb passthrough is null even though its callback declaration omits null.
+            return result!;
           })
           .onControllerAttached(() => {
             this.attached = true;
             if (this.session) this.controller.registerJavaScriptProxy(this.session, 'recordStoreMedia', ['metadataChanged', 'webPlayback']);
             this.registerPlayer();
           })
-          .onPageBegin(() => { this.unavailable = false; })
-          .onPageEnd(() => { this.installLayout(); })
+          .onPageBegin(() => { this.unavailable = false; this.channel?.reset(); })
+          .onPageEnd(() => {
+            this.installLayout();
+            if (!this.cold && this.service && !networkAllowed(false)) { this.showSaved(); return; }
+            this.channel?.connect().catch(() => console.warn('离线曲库握手未完成'));
+          })
           .onPageVisible(() => { this.installLayout(); })
-          .onErrorReceive(event => { if (event?.request.isMainFrame()) this.unavailable = true; })
+          .onErrorReceive((event: OnErrorReceiveEvent) => {
+            if (!event?.request.isMainFrame()) return;
+            if (!this.cold && this.service && event.request.getRequestUrl().startsWith(OFFLINE_ORIGIN + '/')) {
+              this.showSaved();
+            } else this.unavailable = true;
+          })
       }
       if (this.unavailable) {
         Column({ space: 16 }) {
           Text('暂时无法连接唱片行')
-          Button('重新加载').onClick(() => { this.unavailable = false; this.controller.loadUrl(this.site + '/'); })
+          Button('重新加载').onClick(() => { this.unavailable = false; if (this.cold) this.reconnect(); else this.controller.loadUrl(this.site + '/'); })
           Button('更改网站地址').onClick(() => this.openSettings())
         }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.launch_background'))
       }

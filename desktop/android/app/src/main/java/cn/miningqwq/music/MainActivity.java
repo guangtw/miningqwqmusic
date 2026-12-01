@@ -9,6 +9,7 @@ import android.os.IBinder;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +18,7 @@ import android.os.Looper;
 import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
+import android.webkit.ServiceWorkerController;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -46,11 +48,19 @@ public final class MainActivity extends Activity {
     private boolean destroyed;
     private ValueCallback<Uri[]> fileCallback;
     private ConnectivityManager connectivity;
+    private boolean validatedNetwork;
+    private boolean offlinePage;
+    private boolean offlinePageReady;
+    private boolean reconnected;
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(Network network) { handler.post(() -> { if (failed) retry(); }); }
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+            handler.post(MainActivity.this::networkChanged);
+        }
+        @Override public void onLost(Network network) { handler.post(MainActivity.this::networkChanged); }
     };
     private final Runnable retryTask = this::retry;
     private NativeDownloads downloads;
+    private NativeOfflineAudio offlineAudio;
     private PlaybackService playback;
     private JSONObject lastPlayback, lastArtwork;
     private boolean bound;
@@ -118,7 +128,7 @@ public final class MainActivity extends Activity {
         // The site resolves a signed URL asynchronously after a user taps Play.
         // WebView otherwise rejects that later play() call after the gesture expires.
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " MiningQwQMusicAndroid/1.0.5");
+        settings.setUserAgentString(settings.getUserAgentString() + " MiningQwQMusicAndroid/1.0.6");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         webView.setBackgroundColor(Color.TRANSPARENT);
@@ -129,14 +139,14 @@ public final class MainActivity extends Activity {
         webView.setWebViewClient(new ShellWebViewClient(this));
         webView.setWebChromeClient(new ShellChromeClient(this));
         downloads = new NativeDownloads(this);
+        offlineAudio = new NativeOfflineAudio(this);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(new ShellWebViewClient.OfflineWorker(getApplicationContext().getAssets(), offlineAudio));
+        }
         webView.setDownloadListener((url, agent, disposition, mime, length) -> downloads.downloadUrl(url, agent, disposition, mime));
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
-        try (InputStream stream = getAssets().open("android-shell.js")) {
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] chunk = new byte[8192];
-            int count;
-            while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
-            shellScript = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        try {
+            shellScript = readAsset("android-shell.js");
         } catch (IOException e) { throw new IllegalStateException("Missing Android shell asset", e); }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, "MiningAndroid", Collections.singleton(NavigationPolicy.ORIGIN),
@@ -149,6 +159,17 @@ public final class MainActivity extends Activity {
                                 // its replacement before the page treats the request as complete.
                                 CookieManager.getInstance().flush();
                                 reply.postMessage("{\"ack\":" + JSONObject.quote(payload.optString("ack")) + ",\"ok\":true}");
+                            } else if (payload.optString("type").startsWith("offline-")) {
+                                String ack = payload.optString("ack");
+                                offlineAudio.dispatch(payload, (data, error) -> handler.post(() -> {
+                                    if (destroyed) return;
+                                    try {
+                                        JSONObject result = new JSONObject().put("ack", ack).put("ok", error == null);
+                                        if (error == null) result.put("data", data);
+                                        else result.put("error", error);
+                                        reply.postMessage(result.toString());
+                                    } catch (JSONException | IllegalStateException ignored) {}
+                                }));
                             } else if (payload.optString("type").startsWith("blob-")) {
                                 downloads.transfer(payload, ok -> {
                                     if (!destroyed) reply.postMessage("{\"ack\":" + JSONObject.quote(payload.optString("ack")) + ",\"ok\":" + ok + "}");
@@ -165,9 +186,11 @@ public final class MainActivity extends Activity {
             WebViewCompat.addDocumentStartJavaScript(webView, shellScript, Collections.singleton(NavigationPolicy.ORIGIN));
         }
         connectivity = getSystemService(ConnectivityManager.class);
+        validatedNetwork = hasValidatedNetwork();
         connectivity.registerDefaultNetworkCallback(networkCallback);
         bound = bindService(new Intent(this, PlaybackService.class), playbackConnection, BIND_AUTO_CREATE);
-        webView.loadUrl(NavigationPolicy.HOME);
+        if (validatedNetwork) webView.loadUrl(NavigationPolicy.HOME);
+        else openOfflineShell();
     }
 
     private void handleMessage(JSONObject message) throws JSONException {
@@ -225,10 +248,72 @@ public final class MainActivity extends Activity {
         handler.postDelayed(retryTask, 10_000);
     }
 
+    private boolean hasValidatedNetwork() {
+        NetworkCapabilities network = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
+        return network != null && network.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    private void networkChanged() {
+        if (destroyed) return;
+        boolean connected = hasValidatedNetwork();
+        if (validatedNetwork == connected) return;
+        validatedNetwork = connected;
+        reconnected = connected && offlinePage;
+        if (reconnected) deliverReconnect();
+        else if (connected && failed) retry();
+    }
+
+    private void deliverReconnect() {
+        if (!offlinePageReady || !reconnected || !offlinePage || destroyed) return;
+        reconnected = false;
+        webView.evaluateJavascript("if(location.pathname === '/__android/offline') "
+                + "window.dispatchEvent(new Event('mining-offline-online'));", null);
+    }
+
+    void navigationStarted(String url) {
+        resetPlayback();
+        offlinePage = (NavigationPolicy.ORIGIN + NativeOfflineAudio.SHELL_PATH).equals(url);
+        offlinePageReady = false;
+        if (!offlinePage) reconnected = false;
+    }
+
+    void navigationFinished(String url) {
+        if (destroyed || !NavigationPolicy.isTrusted(url)) return;
+        installShellScript();
+        if ((NavigationPolicy.ORIGIN + NativeOfflineAudio.SHELL_PATH).equals(url)) {
+            offlinePageReady = true;
+            deliverReconnect();
+        }
+    }
+
+    void openOfflineShell() {
+        if (destroyed) return;
+        failed = false;
+        offlinePage = true;
+        offlinePageReady = false;
+        handler.removeCallbacks(retryTask);
+        // A real HTTPS document keeps the WebView fetch origin and media origin identical.
+        // Both the WebView and its service worker serve this exact path from the APK.
+        webView.loadUrl(NavigationPolicy.ORIGIN + NativeOfflineAudio.SHELL_PATH);
+    }
+
+    private String readAsset(String name) throws IOException {
+        try (InputStream stream = getAssets().open(name)) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int count;
+            while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
+            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    NativeOfflineAudio offlineAudio() { return offlineAudio; }
+
     private void retry() {
         if (destroyed || !failed) return;
         failed = false;
-        webView.loadUrl(NavigationPolicy.HOME);
+        if (hasValidatedNetwork()) webView.loadUrl(NavigationPolicy.HOME);
+        else openOfflineShell();
     }
 
     boolean chooseFile(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
@@ -258,7 +343,21 @@ public final class MainActivity extends Activity {
         fileCallback = null;
     }
 
-    @Override protected void onResume() { super.onResume(); if (failed) retry(); }
+    @Override protected void onStart() {
+        super.onStart();
+        offlineAudio.startObserving();
+    }
+
+    @Override protected void onStop() {
+        offlineAudio.stopObserving();
+        super.onStop();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        networkChanged();
+        if (failed) retry();
+    }
 
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
 

@@ -5,7 +5,6 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { DisplayLine } from '../lib/lrc';
-import { lineProgress } from '../lib/lrc';
 import { Backdrop } from './backdrop';
 import { UpNextCards, type UpNext } from './cards';
 import { loadCoverArt, type CoverPalette } from './cover';
@@ -23,6 +22,8 @@ export interface StageInput {
   playing: boolean;
   timeMs: number;
   lines: DisplayLine[];
+  /** 无时间轴的歌词由可滚动的文字层显示。 */
+  plainLyrics?: boolean;
   active: number;
   upNext: UpNext[];
 }
@@ -443,7 +444,7 @@ export class ImmersiveStage {
 
   private runsFor(line: DisplayLine): RunSpec[] {
     const L = this.layout!;
-    const runs: RunSpec[] = [{ text: line.text, weight: '600', family: this.fonts.display, size: L.lyricSize }];
+    const runs: RunSpec[] = [{ text: line.text, words: line.words, weight: '600', family: this.fonts.display, size: L.lyricSize }];
     if (line.translation) runs.push({ text: line.translation, weight: '500', family: this.fonts.display, size: L.lyricSize * 0.46 });
     return runs;
   }
@@ -491,12 +492,14 @@ export class ImmersiveStage {
     const lines = input.lines;
     const gen = this.generation;
     const want: { key: string; index: number; slot: number; title: boolean }[] = [];
-    if (input.active < 0 || !lines.length) {
-      want.push({ key: `title:${this.track.id}`, index: -1, slot: 0, title: true });
-      if (lines.length) want.push({ key: `${gen}:0`, index: 0, slot: 1, title: false });
-    } else {
-      want.push({ key: `${gen}:${input.active}`, index: input.active, slot: 0, title: false });
-      if (input.active + 1 < lines.length) want.push({ key: `${gen}:${input.active + 1}`, index: input.active + 1, slot: 1, title: false });
+    if (!input.plainLyrics) {
+      if (input.active < 0 || !lines.length) {
+        want.push({ key: `title:${this.track.id}`, index: -1, slot: 0, title: true });
+        if (lines.length) want.push({ key: `${gen}:0`, index: 0, slot: 1, title: false });
+      } else {
+        want.push({ key: `${gen}:${input.active}`, index: input.active, slot: 0, title: false });
+        if (input.active + 1 < lines.length) want.push({ key: `${gen}:${input.active + 1}`, index: input.active + 1, slot: 1, title: false });
+      }
     }
     const live = new Set(want.map((w) => w.key));
     for (const it of this.items) if (!live.has(it.key)) this.retire(it);
@@ -543,20 +546,10 @@ export class ImmersiveStage {
       it.group.scale.setScalar(p.scale);
       u.uOpacity.value = p.opacity;
       u.uBlur.value = p.blur;
-      if (it.title) {
-        u.uProgress.value = it.line.count + 1;
-        u.uSinging.value = 0;
-        u.uBeat.value = kick * 0.6;
-      } else if (it.slot === 0 && it.exitAt < 0) {
-        const prog = lineProgress(lines, it.index, input.timeMs);
-        u.uProgress.value = prog * it.line.count;
-        const singing = prog > 0 && prog < 1 ? 1 : 0;
-        u.uSinging.value += (singing - u.uSinging.value) * (1 - Math.exp(-dt * 6));
-        u.uBeat.value = kick;
-      } else if (it.exitAt < 0) {
-        u.uProgress.value = 0;
-        u.uSinging.value = 0;
-        u.uBeat.value = 0;
+      if (it.exitAt < 0) {
+        const active = it.title || it.slot === 0;
+        it.line.setLyricTime(input.timeMs, active);
+        u.uBeat.value = it.title ? kick * 0.6 : active ? kick : 0;
       }
     }
     this.host.dataset.lyricLines = String(this.items.filter((i) => i.exitAt < 0).length);

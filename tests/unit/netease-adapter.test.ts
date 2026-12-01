@@ -425,6 +425,103 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(lyric.lines[1].text).toBe("world");
   });
 
+
+  it("uses absolute word timings from the same cached response and keeps each occurrence and companion", async () => {
+    const adapter = createAdapter();
+    const credit = (t: number, tx: string) => JSON.stringify({ t, c: [{ tx }] });
+    const yrc = [
+      credit(0, "作词：测试"), credit(1000, "作曲：测试"), "[offset:+20]",
+      "[440,2600](440,90,0)短(840,1800,0)长(2840,200,0)尾(3040,0,0)！",
+      "[8020,1200](8020,700,0)短(8820,20,0)长(9040,180,0)尾(9220,0,0)！",
+      credit(9300, "作词：测试")
+    ].join("\n");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:00.40][00:08.00]短长尾！" },
+      yrc: { lyric: yrc },
+      tlyric: { lyric: "[00:00.40]first\n[00:08.00]second" },
+      romalrc: { lyric: "[00:00.40]duan chang wei" }
+    }));
+
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toHaveLength(4);
+    expect(lyric.lines.slice(0, 2)).toEqual([{ timeMs: 0, text: "作词：测试" }, { timeMs: 0, text: "作曲：测试" }]);
+    expect(lyric.lines[2]).toEqual({ timeMs: 420, text: "短长尾！", words: [
+      { startMs: 420, endMs: 510, text: "短" }, { startMs: 820, endMs: 2620, text: "长" },
+      { startMs: 2820, endMs: 3020, text: "尾" }, { startMs: 3020, endMs: 3020, text: "！" }
+    ] });
+    expect(lyric.lines[3].words?.[0]).toEqual({ startMs: 8000, endMs: 8700, text: "短" });
+    expect(lyric.translatedLines).toEqual([{ timeMs: 420, text: "first" }, { timeMs: 8000, text: "second" }]);
+    expect(lyric.karaokeLines).toEqual([{ timeMs: 420, text: "duan chang wei" }]);
+    expect(await adapter.getTrackLyric("44")).toEqual(lyric);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["https://music.internal.test/lyric/new?id=44"]);
+  });
+
+  it("reads YRC-only lyrics and their companions while preserving spaces inside words", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      yrc: { lyric: "[1200,2000](1250,200,0)Sing (1900,1050,0)on" },
+      tlyric: { lyric: " " }, romalrc: { lyric: "" },
+      ytlrc: { lyric: "[00:01.20]继续" }, yromalrc: { lyric: "[00:01.20]jixu" }
+    }));
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toEqual([{ timeMs: 1200, text: "Sing on", words: [
+      { startMs: 1250, endMs: 1450, text: "Sing " }, { startMs: 1900, endMs: 2950, text: "on" }
+    ] }]);
+    expect(lyric.translatedLines).toEqual([{ timeMs: 1200, text: "继续" }]);
+    expect(lyric.karaokeLines).toEqual([{ timeMs: 1200, text: "jixu" }]);
+  });
+
+  it("retains plain LRC for different versions, ambiguous repetitions and overlapping words", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[offset:-100]\n[00:01.00]开头\n[00:03.00]长音\n[00:05.00]重复\n[00:05.20]重复\n[00:08.00]一二" },
+      yrc: { lyric: "[1100,300](1100,300,0)不同\n[8500,500](8500,500,0)长音\n[5200,100](5200,100,0)重复\n[8100,800](8100,600,0)一(8400,100,0)二" }
+    }));
+    expect((await adapter.getTrackLyric("44")).lines).toEqual([
+      { timeMs: 1100, text: "开头" }, { timeMs: 3100, text: "长音" },
+      { timeMs: 5100, text: "重复" }, { timeMs: 5300, text: "重复" }, { timeMs: 8100, text: "一二" }
+    ]);
+  });
+
+  it("falls back on both crossed rows and keeps their legacy translations", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "prefix[00:01.00]A\n[00:01.10]B" },
+      tlyric: { lyric: "[00:01.00]甲\n[00:01.10]乙" },
+      yrc: { lyric: "[1010,50](1010,50,0)B\n[1090,50](1090,50,0)A" }
+    }));
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toEqual([{ timeMs: 1000, text: "A" }, { timeMs: 1100, text: "B" }]);
+    expect(lyric.translatedLines).toEqual([{ timeMs: 1000, text: "甲" }, { timeMs: 1100, text: "乙" }]);
+  });
+
+  it("respects the configured legacy endpoint without requesting YRC from elsewhere", async () => {
+    const adapter = createAdapter({ lyricPreferNew: false });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ lrc: { lyric: "[00:01.00]仅逐行" } }));
+    expect((await adapter.getTrackLyric("44")).lines).toEqual([{ timeMs: 1000, text: "仅逐行" }]);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["https://music.internal.test/lyric?id=44"]);
+  });
+
+  it("isolates YRC and its companion fields when the supplied recording ID conflicts", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:01.00]原文" }, yrc: { songId: 45, lyric: "[1000,100](1000,100,0)原文" },
+      ytlrc: { lyric: "[00:01.00]foreign translation" }, yromalrc: { lyric: "[00:01.00]foreign romanization" }
+    }));
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toEqual([{ timeMs: 1000, text: "原文" }]);
+    expect(lyric.translatedLines).toBeUndefined();
+    expect(lyric.karaokeLines).toBeUndefined();
+  });
+
+  it("discards lyrics explicitly attributed to another recording", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      songId: 45, lrc: { lyric: "[00:01.00]错版" }, yrc: { lyric: "[1000,100](1000,100,0)错版" }
+    }));
+    expect((await adapter.getTrackLyric("44")).lines).toEqual([]);
+  });
+
   it("uses safer unblock source defaults when env does not specify any source", async () => {
     const previousBaseUrl = process.env.MUSIC_SOURCE_BASE_URL;
     const previousSources = process.env.MUSIC_SOURCE_UNBLOCK_SOURCES;

@@ -12,23 +12,16 @@ interface Props {
   fallback?: Partial<Record<PlayQualityLevel, PlayQualityLevel>> | null;
   /** 当前播放响应的档位，优先于曲库对所选档位的回退预估。 */
   actualLevel?: PlayQualityLevel | null;
-  /** Mining 在这台设备上用不了时的说明（没有核、浏览器不支持） */
+  /** 本曲的 Mining 云端音频状态 */
   miningNote?: string | null;
 }
 
 const labelOf = (k: PlayQualityLevel) => qualityOf(k).label;
-/** Mining 请求的音源就是 hires */
-const sourceOf = (c: SoundChoice): PlayQualityLevel => (c === 'mining' ? 'hires' : c);
-
-/**
- * 音质按三档排：常规是一排分段按钮，无损是两行卡片，本机声场是一张 Mining 卡。
- * Hi-Res 与 Mining 请求同一档音源，区别只在本机是否做声场处理。
- * 这首歌没有的音质仍可选（作为以后的偏好），但会注明这首实际按哪档放。
- */
 export function QualityPicker({ value, onPick, available = null, fallback = null, actualLevel = null, miningNote = null }: Props) {
-  const missing = (c: SoundChoice) => !!available && !available.includes(sourceOf(c));
+  const missing = (c: SoundChoice) => c !== 'mining' && !!available && !available.includes(c);
   const note = (c: SoundChoice) => {
-    const level = sourceOf(c);
+    if (c === 'mining') return miningNote;
+    const level = c;
     if (c === value && actualLevel) return actualLevel === level ? null : `本曲按「${labelOf(actualLevel)}」`;
     if (!missing(c)) return null;
     const f = fallback?.[level];
@@ -47,7 +40,7 @@ export function QualityPicker({ value, onPick, available = null, fallback = null
           </div>
           <div className="qp-items">
             {items(tier.key).map((q) => {
-              const spec = note(q.key) ?? (q.key === 'mining' ? miningNote : null) ?? q.spec;
+              const spec = note(q.key) ?? q.spec;
               return (
                 <button
                   key={q.key}

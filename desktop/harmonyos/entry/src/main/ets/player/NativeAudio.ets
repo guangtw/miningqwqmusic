@@ -19,12 +19,16 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private onRelease: () => void;
 
   constructor(handler: webview.NativeMediaPlayerHandler, source: string, muted: boolean,
-    update: PlaybackUpdate, onRelease: () => void, headers: Record<string, string> = {}) {
+    update: PlaybackUpdate, onRelease: () => void, headers: Record<string, string> = {}, localFile?: fs.File) {
+    this.localFile = localFile;
     this.handler = handler;
     this.muted = muted;
     this.update = update;
     this.onRelease = onRelease;
-    this.open(source, headers).catch(() => this.fail());
+    this.open(source, headers).catch(() => {
+      if (!this.player) this.closeFile();
+      this.fail();
+    });
   }
 
   private fail(): void {
@@ -80,8 +84,8 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
       }
     });
     this.handler.handleNetworkStateChanged(webview.NetworkState.LOADING);
-    if (source.startsWith('/')) {
-      this.localFile = fs.openSync(source, fs.OpenMode.READ_ONLY);
+    if (this.localFile || source.startsWith('/')) {
+      if (!this.localFile) this.localFile = fs.openSync(source, fs.OpenMode.READ_ONLY);
       player.fdSrc = { fd: this.localFile.fd };
     } else if (Object.keys(headers).length > 0) {
       const sourceWithHeaders = media.createMediaSourceWithUrl(source, headers);
@@ -111,11 +115,14 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   }
 
   seek(seconds: number): void {
+    if (!Number.isFinite(seconds) || seconds < 0) return;
     this.pendingSeek = seconds;
     if (!this.ready()) return;
     this.pendingSeek = -1;
     this.handler.handleSeeking();
-    this.player?.seek(Math.round(seconds * 1000));
+    const ms = Math.round(seconds * 1000);
+    const duration = this.player?.duration ?? 0;
+    this.player?.seek(duration > 0 ? Math.min(duration, ms) : ms);
   }
 
   private applyVolume(): void {
@@ -150,11 +157,18 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   release(): void {
     if (this.released) return;
     this.released = true;
-    const localFile = this.localFile;
-    this.player?.release().catch(() => console.warn('音频释放失败')).finally(() => {
-      if (localFile) fs.closeSync(localFile);
-    });
+    if (this.player) {
+      this.player.release().catch(() => console.warn('音频释放失败')).finally(() => this.closeFile());
+    } else {
+      this.closeFile();
+    }
     this.onRelease();
+  }
+
+  private closeFile(): void {
+    const file = this.localFile;
+    this.localFile = undefined;
+    if (file) fs.closeSync(file);
   }
 
   // The music player has no video surface.

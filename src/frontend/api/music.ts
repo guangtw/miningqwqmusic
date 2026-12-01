@@ -1,7 +1,7 @@
 import { api, covers } from '../config/site';
 import { toplistCover } from '../lib/covers';
 import { authed } from '../lib/account';
-import { path, request } from './http';
+import { ApiError, path, request } from './http';
 import type {
   AlbumDetail,
   ArtistDetail,
@@ -25,6 +25,44 @@ import type {
 } from './types';
 
 const p = api.paths;
+
+interface MiningSource {
+  trackId: string;
+  url: string;
+  preview: false;
+  eq: boolean;
+  frames: number;
+  sampleRate: number;
+  durationMs: number;
+  renderVersion: string;
+}
+
+async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promise<MiningSource> {
+  const endpoint = path(p.mining, { id });
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  signal.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, 20_000);
+  try {
+    const src = await request<MiningSource>(endpoint, { query: { eq: Number(eq) }, signal: controller.signal, sameOrigin: true });
+    const prefix = `${endpoint}/${Number(eq)}-`;
+    if (src?.trackId !== id || src.eq !== eq || src.preview !== false || src.sampleRate !== 48000
+      || !Number.isSafeInteger(src.frames) || src.frames <= 0 || !Number.isFinite(src.durationMs)
+      || src.durationMs !== src.frames * 1000 / src.sampleRate
+      || src.renderVersion !== 'mining-b-48k-v1' || typeof src.url !== 'string'
+      || !src.url.startsWith(prefix) || !/^[a-f0-9]{64}\.wav$/.test(src.url.slice(prefix.length))) {
+      throw new Error('本曲的 Mining 音频信息不完整。');
+    }
+    return src;
+  } catch (e) {
+    if (controller.signal.aborted && !signal.aborted) throw new ApiError('获取 Mining 音频超时，可以重试。', 0, 0);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
+}
 
 // ---- 榜单封面替换 ----
 // 官方榜单本质上也是歌单，从搜索或直接链接进入时也要认得出来，
@@ -78,14 +116,16 @@ export const music = {
   },
 
   track: (id: string) => request<Track>(path(p.track, { id })),
-  playUrl: (id: string, level: PlayQualityLevel, token?: string | null, signal?: AbortSignal, unblockMode: PlayUnblockMode = 'auto') =>
-    authed<PlaySource>(path(p.playUrl, { id }), { query: { level, unblockMode }, token, signal }),
+  miningSource,
+  playUrl: (id: string, level: PlayQualityLevel, token?: string | null, signal?: AbortSignal, unblockMode: PlayUnblockMode = 'auto', offline?: 'v1') =>
+    authed<PlaySource>(path(p.playUrl, { id }), { query: { level, unblockMode, offline }, token, signal }),
   lyric: (id: string, signal?: AbortSignal) => request<TrackLyric>(path(p.lyric, { id }), { signal }),
   similar: (id: string, signal?: AbortSignal) => request<SimilarTracks>(path(p.similar, { id }), { signal }),
   qualityOptions: (id: string, token?: string | null) =>
     authed<TrackQualityAvailability>(path(p.qualityOptions, { id }), { token }),
   insight: (id: string, signal?: AbortSignal) => request<SongInsight>(path(p.insight, { id }), { signal }),
-  downloadUrl: (id: string, level: PlayQualityLevel) => request<DownloadSource>(path(p.downloadUrl, { id }), { query: { level } }),
+  downloadUrl: (id: string, level: PlayQualityLevel, offline?: 'v1') =>
+    request<DownloadSource>(path(p.downloadUrl, { id }), { query: { level, offline } }),
   sati: (tag?: string) => request<SceneData>(p.sceneSati, { query: { tag } }),
   sport: (bpm: number) => request<SceneData>(p.sceneSport, { query: { bpm } }),
 

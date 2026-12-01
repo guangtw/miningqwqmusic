@@ -7,11 +7,11 @@ export type Theme = 'paper' | 'night' | 'auto';
 export type SoundMode = 'original' | 'mining';
 
 export interface Settings {
-  /** 向后端请求的音源档。Mining 也是请求 hires，它是本机处理，不是一档音源 */
+  /** 普通音源档。保留既有的 hires + mining 偏好表示 Mining 云端音质 */
   quality: PlayQualityLevel;
-  /** 本机声场：原声，或 Mining（只在 quality = hires 时生效） */
+  /** 原声，或云端 Mining 声场（只在 quality = hires 时生效） */
   sound: SoundMode;
-  /** 智能均衡：独立的音效偏好，切音源档、切 Mining 都不改它 */
+  /** Mining 云端音频的智能均衡版本；切普通档时仍保留偏好 */
   eq: boolean;
   /** 用户主动从完整官方极高切换到更高音质后，跨歌曲保留解灰偏好。 */
   preferUnblock: boolean;

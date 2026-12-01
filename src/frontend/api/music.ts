@@ -19,7 +19,6 @@ import type {
   SongInsight,
   ToplistItem,
   Track,
-  TrackBeats,
   TrackLyric,
   TrackQualityAvailability,
 } from './types';
@@ -81,7 +80,6 @@ export const music = {
   playUrl: (id: string, level: PlayQualityLevel, token?: string | null, signal?: AbortSignal, unblockMode: PlayUnblockMode = 'auto') =>
     authed<PlaySource>(path(p.playUrl, { id }), { query: { level, unblockMode }, token, signal }),
   lyric: (id: string, signal?: AbortSignal) => request<TrackLyric>(path(p.lyric, { id }), { signal }),
-  beats: (id: string, signal?: AbortSignal) => request<TrackBeats>(path(p.beats, { id }), { signal }),
   qualityOptions: (id: string, token?: string | null) =>
     authed<TrackQualityAvailability>(path(p.qualityOptions, { id }), { token }),
   insight: (id: string, signal?: AbortSignal) => request<SongInsight>(path(p.insight, { id }), { signal }),

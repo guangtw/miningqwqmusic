@@ -39,7 +39,7 @@ const commitPattern = /^[a-f0-9]{40}$/;
 const shaPattern = /^[a-f0-9]{64}$/;
 const styleSmokeTests = [
   'search, pagination, collection, playback, lyrics, queue and local favorites',
-  'the now-playing page opens as the immersive stage',
+  'the now-playing page opens with accessible immersive playback controls and lyrics',
   'the bottom dock is one capsule of pages',
   'mobile navigation stays above the page',
   'Back closes what is on top first',

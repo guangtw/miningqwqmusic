@@ -247,12 +247,12 @@ export function NowPlaying() {
 
   return (
     <section
-      className={`nowplaying ${open ? 'open' : ''} ${focus ? 'np-focus' : ''} ${returning ? 'np-return' : ''} ${immersive && track ? 'np-immersive' : ''}`}
+      className={`nowplaying ${open ? 'open' : ''} ${focus ? 'np-focus' : ''} ${returning ? 'np-return' : ''}`}
       aria-label="正在播放"
       aria-hidden={!open}
       ref={panelRef}
     >
-      {/* 沉浸舞台（默认）：整页换成 WebGL 舞台，普通唱机页的内容一概不挂 */}
+      {/* 沉浸播放与普通唱机共用此面板的入口及返回记录。 */}
       {immersive && track && <Immersive open={open} />}
       {/* 整页铺一层放大、虚化的封面，颜色比光斑更饱满；封面只取小图，反正要糊掉 */}
       {!immersive && track && artUrl && (
@@ -285,7 +285,7 @@ export function NowPlaying() {
           </span>
         )}
         <span className="np-head-tools">
-          {!localOnly && <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸舞台">
+          {!localOnly && <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸播放">
             <Icon name="pulse" /> 沉浸
           </button>}
           <button className="btn ghost" onClick={close}>

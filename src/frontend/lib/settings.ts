@@ -18,7 +18,7 @@ export interface Settings {
   theme: Theme;
   /** 尊重系统「减少动态效果」之外，用户也可以手动关掉大部分动画 */
   motion: 'full' | 'reduced';
-  /** 正在播放页：沉浸舞台（默认）或普通唱机页 */
+  /** 正在播放页：沉浸播放（默认）或普通唱机页 */
   npMode: 'immersive' | 'classic';
 }
 

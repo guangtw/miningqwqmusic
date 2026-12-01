@@ -43,7 +43,7 @@ void main() {
 
   float tE = clamp((uTime - uEnterAt - i * 0.032 - sub * 0.18) / 0.75, 0.0, 1.0);
   float e = outCubic(tE);
-  float tX = uExitAt > 0.0 ? clamp((uTime - uExitAt - i * 0.014) / 0.7, 0.0, 1.0) : 0.0;
+  float tX = uExitAt > 0.0 ? clamp((uTime - uExitAt - i * 0.008) / 0.7, 0.0, 1.0) : 0.0;
   float x = 1.0 - pow(1.0 - tX, 2.0);
 
   vec2 corner = position.xy * aLayout.zw;
@@ -55,7 +55,7 @@ void main() {
   corner *= scale;
 
   float cx = aLayout.x;
-  float cy = aLayout.y + crest * 0.014 - (1.0 - e) * 0.06 + x * 0.42;
+  float cy = aLayout.y + crest * 0.014 - (1.0 - e) * 0.06 + x * 0.55;
   float lift = crest * 0.05 - (1.0 - e) * 0.65 + x * 0.7;
 
   // 沿圆柱面弯：两端朝观众
@@ -70,7 +70,7 @@ void main() {
   vUV = mix(aUV.xy, aUV.zw, position.xy + 0.5);
   vSung = sung;
   vCrest = crest;
-  vAlpha = smoothstep(0.0, 0.55, tE) * (1.0 - smoothstep(0.0, 0.75, tX));
+  vAlpha = smoothstep(0.0, 0.55, tE) * (1.0 - smoothstep(0.0, 0.42, tX));
   vBlur = (1.0 - e) * 4.5 + x * 5.0 + uBlur;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
 }

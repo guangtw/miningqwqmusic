@@ -193,4 +193,22 @@ export function resetDetectors() {
 }
 
 export const isBound = (el: HTMLMediaElement) => bound === el && !!graph;
+
+/**
+ * 只读的频谱分接，给沉浸页的粒子律动用。挂在主增益后面、不接扬声器，不改变出声的路线；
+ * 只有处理链真在出声时才给（直通元素不进 Web Audio，拿不到频谱）。
+ */
+let tap: AnalyserNode | null = null;
+export function spectrumTap(): AnalyserNode | null {
+  if (!ctx || !master || soundStore.get().dsp !== 'on') return null;
+  if (!tap) {
+    tap = ctx.createAnalyser();
+    tap.fftSize = 2048;
+    tap.smoothingTimeConstant = 0.55;
+    tap.minDecibels = -90;
+    tap.maxDecibels = -18;
+    master.connect(tap);
+  }
+  return tap;
+}
 export const graphHasMining = () => !!graph?.mining;

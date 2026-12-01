@@ -1,3 +1,7 @@
+/* 沉浸播放 · 3D 场景上的一层控件
+   场景永远是夜里的唱片行：不跟随日间主题。控件是暗色毛玻璃 + 暖色细边，
+   沿用唱片行的字体（标题 Bodoni / 宋体，正文 Space Grotesk，标注 Plex Mono）。 */
+
 /* 沉浸模式已有独立播放控件。 */
 html[data-immersive] .player,
 html[data-immersive] .dock {
@@ -7,68 +11,313 @@ html[data-immersive] .dock {
 }
 
 .immersive {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  height: 100%;
-  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
-    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  --ink: #f6eee4;
+  --ink-2: rgba(246, 238, 228, 0.7);
+  --ink-3: rgba(246, 238, 228, 0.46);
+  --line: rgba(255, 236, 214, 0.16);
+  --surface: #1d1714;
+  --on-ink: #140f0d;
+  --accent: hsl(var(--accent-h) var(--accent-s) 66%);
+  --im-glass: rgba(20, 15, 13, 0.46);
+  --im-edge: rgba(255, 228, 200, 0.14);
+  --im-pad: max(16px, env(safe-area-inset-left));
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: #050404;
+  isolation: isolate;
 }
 
-.immersive-header,
-.immersive-actions {
+.im-stage {
+  position: absolute;
+  inset: 0;
+}
+.im-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  outline: none;
+}
+.im-canvas:active {
+  cursor: grabbing;
+}
+/* 场景还没上来时的底：和天空的颜色接上，不会先闪一下纯黑 */
+.immersive.gl-loading .im-stage {
+  background: radial-gradient(120% 80% at 30% 40%, #1a1210 0%, #070505 70%);
+}
+
+/* ---------- 控件层 ---------- */
+.im-chrome {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 0.6s var(--ease-out), transform 0.6s var(--ease-out);
+}
+.im-chrome > * {
+  pointer-events: auto;
+}
+.immersive.idle .im-chrome {
+  opacity: 0;
+}
+.immersive.idle .im-canvas {
+  cursor: none;
+}
+
+.im-head {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  left: var(--im-pad);
+  right: max(16px, env(safe-area-inset-right));
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-
-.immersive-content,
-.immersive-controls {
-  width: min(100%, 480px);
-  margin-inline: auto;
+.immersive.idle .im-head {
+  transform: translateY(-6px);
 }
-
-.immersive-content {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  text-align: center;
-  align-content: safe center;
+.im-tools {
+  display: flex;
+  gap: 8px;
 }
-
-.immersive-content h2 {
-  margin: 0;
-}
-
-.immersive-artists,
-.immersive-lyrics p {
-  margin: 8px 0;
-  color: var(--ink-2);
-}
-
-.immersive-lyrics {
-  margin-top: 24px;
-}
-
-.immersive-lyrics [aria-current] {
+.im-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--im-edge);
+  background: var(--im-glass);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
   color: var(--ink);
+  font: 500 13px/1 var(--display);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
 }
-
-.immersive-lyrics small {
-  display: block;
-  color: var(--ink-2);
-}
-
-.immersive-controls .immersive-actions {
+.im-btn.icon {
+  width: 36px;
+  padding: 0;
   justify-content: center;
 }
+.im-btn:hover {
+  background: rgba(40, 30, 26, 0.62);
+  border-color: rgba(255, 228, 200, 0.3);
+}
+.im-btn:focus-visible,
+.im-key:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
-@media (max-width: 860px) {
-  .immersive-controls .progress-row {
-    display: flex !important;
+/* 标题：杂志式的落款，左上 */
+.im-title {
+  position: absolute;
+  top: calc(max(14px, env(safe-area-inset-top)) + 58px);
+  left: var(--im-pad);
+  max-width: min(36vw, 420px);
+  pointer-events: none;
+  text-shadow: 0 1px 18px rgba(0, 0, 0, 0.55);
+  transition: opacity 0.8s var(--ease-out), transform 0.8s var(--ease-out);
+}
+.im-title.yield {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+.im-kicker {
+  display: block;
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.22em;
+  color: var(--ink-3);
+  margin-bottom: 10px;
+}
+.im-title h2 {
+  margin: 0;
+  font-family: var(--didone), var(--serif-sc);
+  font-style: italic;
+  font-weight: 600;
+  font-size: clamp(22px, 2.4vw, 34px);
+  line-height: 1.12;
+  letter-spacing: -0.005em;
+  color: #fff6ec;
+  overflow-wrap: anywhere;
+}
+.im-artists {
+  margin: 8px 0 0;
+  font: 400 14px/1.4 var(--display);
+  color: var(--ink-2);
+}
+
+/* 底部：进度 + 走带键，一块暗色毛玻璃 */
+.im-dock {
+  position: absolute;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: min(560px, calc(100% - 32px));
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  padding: 10px 18px 12px;
+  border-radius: 22px;
+  border: 1px solid var(--im-edge);
+  background: var(--im-glass);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: 0 18px 50px -20px rgba(0, 0, 0, 0.7);
+}
+.immersive.idle .im-dock {
+  transform: translate(-50%, 10px);
+}
+.im-dock .progress-row {
+  display: flex !important;
+  max-width: none;
+}
+.im-dock .bar-fill {
+  background: linear-gradient(90deg, rgba(255, 240, 222, 0.75), #fff4e6);
+}
+.im-dock .bar-thumb {
+  background: #fff4e6;
+  border-color: var(--accent);
+}
+.im-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.im-transport .heart {
+  margin-right: auto;
+}
+.im-key {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 0.2s, transform 0.2s var(--ease-out);
+}
+.im-key:hover {
+  background: rgba(255, 236, 214, 0.08);
+}
+.im-key:active {
+  transform: scale(0.94);
+}
+.im-key.play {
+  width: 50px;
+  height: 50px;
+  margin: 0 6px;
+  color: #1a1210;
+  background: radial-gradient(circle at 35% 30%, #fffaf2, #f1dcc4 70%);
+  box-shadow: 0 0 0 1px rgba(255, 236, 214, 0.4), 0 6px 26px -6px hsl(var(--accent-h) var(--accent-s) 60% / 0.7);
+}
+.im-key.play:hover {
+  background: radial-gradient(circle at 35% 30%, #fff, #f6e4cf 70%);
+}
+.im-transport .im-key:last-child {
+  margin-left: auto;
+}
+
+.im-hint {
+  position: absolute;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(26px, env(safe-area-inset-bottom));
+  margin: 0;
+  font: 400 10.5px/1 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  pointer-events: none;
+  animation: im-hint 7s 1.2s both;
+}
+@keyframes im-hint {
+  0% { opacity: 0; }
+  12%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* 全屏：只剩场景和一个会自己淡出的退出键 */
+.immersive.bare .im-head {
+  justify-content: flex-start;
+}
+.immersive.bare .im-hint {
+  display: none;
+}
+
+/* ---------- 歌词的文字层 ----------
+   场景里画的是 3D 字，这里是同一份歌词给读屏和搜索用；没有 WebGL 时它就是歌词本身。 */
+.im-lyrics {
+  position: absolute;
+  inset: 22% 12% auto;
+  max-height: 56%;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  text-align: center;
+}
+.im-lyrics small {
+  display: block;
+}
+.immersive.gl-off .im-lyrics {
+  inset: auto;
+  left: 50%;
+  top: 46%;
+  width: min(88vw, 720px);
+  max-height: none;
+  overflow: visible;
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+.immersive.gl-off .im-lyrics p {
+  margin: 0 0 18px;
+  font: 600 clamp(22px, 3.4vw, 40px)/1.3 var(--display);
+  color: var(--ink-3);
+}
+.immersive.gl-off .im-lyrics [aria-current] {
+  color: #fff6ec;
+  text-shadow: 0 0 28px hsl(var(--accent-h) var(--accent-s) 60% / 0.55);
+}
+.immersive.gl-off .im-lyrics small {
+  margin-top: 6px;
+  font-size: 0.48em;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.immersive.gl-off .im-stage {
+  background:
+    radial-gradient(90% 60% at 50% 105%, hsl(var(--accent-h) var(--accent-s) 30% / 0.55), transparent 70%),
+    linear-gradient(#0a0807, #120d0b);
+}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 860px), (max-aspect-ratio: 11/10) {
+  .im-title {
+    top: auto;
+    bottom: calc(max(18px, env(safe-area-inset-bottom)) + 126px);
+    max-width: calc(100% - 32px);
+  }
+  .im-title h2 {
+    font-size: 22px;
+  }
+  .im-kicker {
+    display: none;
+  }
+  .im-artists {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+  .im-hint {
+    display: none;
+  }
+  .im-dock {
+    padding: 8px 12px 10px;
   }
 }

@@ -53,3 +53,32 @@ node docs/mining-spatial/bench.mjs "<local>/Live-Room-Bass-AB.html"
 - 测试适配图覆盖两档 × EQ 两态。Hi‑Res/EQ 关与输入逐样本一致。打开 EQ 在两档都有实际波形变化。冻结比较器使用四次切换（含快速反切），相对于 35 ms 线性淡变的最大误差为 1.93e−7；这不是产品播放器已实现开关的验收。
 - 先前原页面的 48 kHz 浏览器实时采集落在 −16.33/−16.32 LUFS，两个片段的真峰值为 −3.46/−3.22 dBTP。冻结 QA 中，12 首独立曲目的 450–6500 Hz Side 相对 Mid 变化中位数为 +0.63 dB；低频控制用例里短促低频约 +1.51 dB，持续强低频约 +0.07 dB。
 - Claude 接入后验证真实来源及实际标签，旧偏好迁移、同曲切档、播放器 EQ 参数缓变、进度与暂停保持，以及 iOS/Android 真机的自动播放、CORS、功耗和原声回退。当前分支交付基准与契约，没有产品集成测试结果。
+
+## 前端接入（Claude，2026-12-01）
+
+### 已接入
+
+| 位置 | 做了什么 |
+| --- | --- |
+| `src/frontend/player/sound/graph.ts` | 冻结 B 的 Web Audio 图，逐项移植 `buildGraph` / `buildTonalStage` / `buildRoomContour`。另加一条原声支路（原始 M/S → 同一套智能 EQ 与中央低频/咬字，空间项全关），入口延时对齐卷积固有延时，两路走冻结的 `aligned-comparison` 做 35 ms 淡变。EQ 开关 = 检测器控制信号后面一只 GainNode 缓变到 0/1（时间常数 60 ms），为 1 时与冻结版逐样本相同。 |
+| `src/frontend/player/sound/engine.ts` | 一只 AudioContext + 一张图 + 主增益。处理模式主增益沿用冻结的 0.70，两项都关时回 1。iOS/WebView 在每次点按时预先唤醒 context。 |
+| `src/frontend/player/sound/kernels.ts` | 运行时取核 `NEXT_PUBLIC_MINING_KERNEL_URL`（默认 `/audio/mining-kernels.json`，已 .gitignore），按 `sha256.json` 的 `kernel-bank` 校验，对不上就不用。 |
+| `public/audio/mining-dsp.worklet.js` | 三份冻结 Worklet 原文按冻结页顺序拼接，单测逐字节核对。 |
+| `src/frontend/player/player.ts` | 两只 `<audio>`：直通元素永不进 Web Audio；处理元素 `crossOrigin=anonymous`，第一次需要时才建。挑元素看设置、浏览器能力和该源站本会话有没有被判过无 CORS。回退：处理元素拿到元数据前出错 → 判无 CORS，同地址同位置回直通（直通也出错就撤销判断、走原有续签）；context 起不来（自动播放限制）→ 回直通；Worklet/建图失败 → 回直通并可重试。处理中切 EQ、切 Hi-Res/Mining 只做缓变，不重取音源；直通中打开处理 → 同地址交给处理元素从当前位置接着放。load token、续签、稳定源恢复、一起听、媒体会话沿用原逻辑。 |
+| `src/frontend/lib/settings.ts` | 新增 `sound: 'original' \| 'mining'` 与 `eq: boolean`。Mining 只在 `quality = hires` 时成立，选任何具体档位即回到原声；EQ 是独立偏好，切档、切入口都不改它。旧的 `jyeffect/sky/dolby/jymaster` 偏好恢复为 Hi-Res 原声，EQ 照旧。默认 EQ 关。 |
+| 音质面板 / 设置页 | 三档：常规、无损（SQ、Hi-Res）、本机声场（Mining 声场）。下面一行「智能均衡」开关和一句状态（原声 / 正在处理什么 / 为什么退回原声，可重试的给「重试」）。播放台标签在源档标识后跟「Mining」或「均衡」。播放响应没报 `level` 时标签显示「源档未确认」，不拿请求值顶替。四个环绕/母带档从前端下架，后端类型和接口未动。 |
+
+### 验证
+
+- `node docs/mining-spatial/port-check.mjs`（合成核，Chromium 156 headless）：44.1/48/96 kHz 下，Mining+EQ、Mining 仅声场与冻结版最大差 ≤ 6e-8；原声+EQ 与冻结滤波器接原始 M/S 一致（差 0）；原声 EQ 关等于延时后的输入（≤ 6e-8）。播放中 1.0 s 关 EQ、1.6 s 开回、2.0 s 切原声、2.016 s 快速切回 Mining：切换前后各 50/80 ms 内的最大相邻样本跳变与同一位置常开时持平（差 < 0.2%），2.5 s 后回到常开状态（差 ≤ 5e-5）。没核时只建原声支路。
+- 单测：`tests/unit/frontend-sound.test.ts`（Worklet 逐字节、核哈希、偏好迁移、状态文案）、`frontend-player-sound.test.ts`（挑元素、三种回退、只缓变不重取、直通中交接、EQ 偏好独立）、`frontend-quality-picker.test.tsx`。
+- e2e：`tests/e2e/mining-sound.spec.ts` 在真 Chromium 里跑通 EQ 处理链出声、真实无 CORS 源站（另起无 ACAO 服务器）回退直通继续播放、缺核如实提示、旧母带偏好恢复为 Hi-Res、无 level 显示「源档未确认」。`record-store.spec.ts` 里四个旧档位用例按新语义改写。
+
+### 交回 Codex 的事
+
+1. **核的上线**：把冻结页的 `bank` 原样放到部署的 `public/audio/mining-kernels.json`（或配 `NEXT_PUBLIC_MINING_KERNEL_URL`）。哈希必须是 `2c837afa…`，否则前端不用。核能否用于产品、署名和分发方式按你在上面写的，需要你和用户定；在那之前 Mining 卡显示「这台设备暂不可用」，其他三种状态照常可用。
+2. **真核基准**：拿本地冻结页跑 `bench.mjs` 和 `port-check.mjs`（后者把合成核换成真核也能跑，比对的是同一份核下移植与冻结版的差）。
+3. **真实 CDN 的 CORS**：处理元素用 `crossOrigin=anonymous` 直接加载播放地址。网易 CDN 及跳转后的地址若不给 `Access-Control-Allow-Origin`，前端会自动退回直通并提示，但 Mining/EQ 就用不上了。需要后端确认实际响应头，必要时考虑同源代理。
+4. **`level` 的真实性**：`netease-like.ts::toPlaySource` 会给裸 URL 回填请求档。前端现在只认响应里的 `level`，没有就显示「源档未确认」；回填的请求值会被当成已核实档位显示。建议后端在没有文件证据时不返回 `level`（或另给一个 `levelVerified`）。
+5. **响度**：处理模式沿用冻结的 0.70 主增益，直通是 1.0，所以从 Hi-Res 原声切到 Mining/EQ 会低约 3.1 dB。这是冻结试听的设置，不是产品响度配平；需要按曲库实测决定是否配平。
+6. **真机**：iOS Safari / Android APK WebView 的自动播放、AudioWorklet 支持、后台播放与锁屏、蓝牙切换、耗电。这台 Linux 上只验了桌面 Chromium。

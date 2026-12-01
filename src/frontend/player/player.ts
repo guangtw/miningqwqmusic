@@ -3,12 +3,13 @@ import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
 import { api } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
-import { getSettings, updateSettings } from '../lib/settings';
+import { getSettings, updateSettings, type SoundMode } from '../lib/settings';
 import { readJSON, writeJSON } from '../lib/storage';
 import { createStore } from '../lib/store';
 import { detectVisitor } from '../lib/clientDownloads';
 import { toast } from '../lib/toast';
 import { getPlayQualityLabel, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
+import * as sound from './sound/engine';
 
 export type PlayMode = 'order' | 'loop' | 'one' | 'shuffle';
 
@@ -58,7 +59,16 @@ export const playerStore = createStore<PlayerState>({
   canSwitchToStableSource: false,
 });
 
-const audio = createAudio();
+/**
+ * 两只 <audio>：
+ * - direct：直通，永远不进 Web Audio。原声、以及处理链用不上时都用它；
+ * - wet：本机处理（Mining / 智能均衡）用，crossOrigin=anonymous，接进 sound/engine 的处理链。
+ *   第一次需要处理时才创建。CDN 不给 CORS 时它根本加载不了，这时退回 direct 照常放。
+ * audio 指向当前出声的那只。
+ */
+const direct = createAudio();
+let wet: HTMLAudioElement | null = null;
+let audio: HTMLAudioElement = direct;
 audio.preload = 'auto';
 // iOS Safari 的 volume 是只读的（永远读回 1），那里没法渐变，播放暂停照旧立刻生效
 audio.volume = 0.5;
@@ -118,8 +128,23 @@ function softPause() {
   });
 }
 
-/** 播放并淡入：暂停中的从静音起，淡出到一半的从当前音量接着淡回来 */
+/**
+ * 播放并淡入。处理元素要先确认 AudioContext 在跑：自动播放限制下 context 起不来，
+ * 处理元素放了也听不见，这时回到直通元素同位置接着放（直通也被拦就停在原处等用户点）。
+ */
 function softPlay(): Promise<void> {
+  if (audio !== wet) return plainSoftPlay();
+  const el = audio;
+  const token = loadToken;
+  return sound.resume().then((running) => {
+    if (audio !== el || token !== loadToken) return;
+    if (!running) return fallBackToDirect('suspended', token, el.currentTime * 1000, true);
+    return plainSoftPlay().then(() => { if (audio === el) sound.markRunning(audible); });
+  });
+}
+
+/** 播放并淡入：暂停中的从静音起，淡出到一半的从当前音量接着淡回来 */
+function plainSoftPlay(): Promise<void> {
   if (!canFade) {
     gain = 1;
     applyVolume();
@@ -206,28 +231,81 @@ playerStore.subscribe(() => {
   writeJSON(SAVE_KEY, { queue, index, volume, mode });
 });
 
+// ---- 本机处理：选哪只 <audio> ----
+/** 这些源站这次会话里没给 CORS，处理元素放不了，直接走直通 */
+const corsDenied = new Set<string>();
+const hostOf = (url: string) => { try { return new URL(url, location.href).host; } catch { return url; } };
+/** 处理元素当前这个地址已经拿到元数据（CORS 已过） */
+let wetVerified = false;
+
+/** 设置里要不要本机处理 */
+export function soundTargets() {
+  const s = getSettings();
+  return { mining: s.sound === 'mining' && s.quality === 'hires', eq: s.eq };
+}
+const dspWanted = () => { const t = soundTargets(); return t.mining || t.eq; };
+
+function ensureWet(): HTMLAudioElement {
+  if (wet) return wet;
+  wet = createAudio();
+  wet.crossOrigin = 'anonymous';
+  wet.preload = 'auto';
+  wire(wet);
+  return wet;
+}
+
+/** 换出声的元素：旧的停下并卸掉地址，音量和静音带过去 */
+function switchTo(el: HTMLAudioElement) {
+  if (el === audio) return;
+  const old = audio;
+  old.pause();
+  old.removeAttribute('src');
+  old.load();
+  el.muted = old.muted;
+  audio = el;
+  applyVolume();
+}
+
+/** 处理链能不能用于这个地址：需要用户开了处理、浏览器支持、源站没被判过无 CORS */
+const wetEligible = (url: string) => dspWanted() && sound.dspSupported() && !corsDenied.has(hostOf(url));
+
+/** 按设置和地址挑这次用哪只 <audio>；处理链接不上就用直通 */
+async function selectElement(url: string, token: number) {
+  if (!wetEligible(url)) {
+    switchTo(direct);
+    sound.markBypassed(dspWanted() ? undefined : null);
+    return;
+  }
+  sound.setTargets(soundTargets());
+  const el = ensureWet();
+  const ok = await sound.attach(el);
+  if (token !== loadToken) return;
+  if (ok) switchTo(el);
+  else {
+    switchTo(direct);
+    sound.markBypassed();
+  }
+}
+
+/** 回到直通元素，同一个地址、同一个位置；用于处理链任一步失败 */
+function fallBackToDirect(failure: sound.DspFailure, token: number, at: number, play: boolean) {
+  if (token !== loadToken) return;
+  const src = audio.currentSrc || audio.getAttribute('src');
+  switchTo(direct);
+  sound.markBypassed(failure);
+  if (!src) return;
+  wetVerified = false;
+  direct.src = src;
+  direct.currentTime = at / 1000;
+  if (play) void softPlay().catch(() => { if (token === loadToken) set({ playing: false }); });
+}
+
 // ---- <audio> 事件 ----
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
 const outgoing = () => !!loaded && loaded.id !== currentTrack()?.id;
 function syncPosition() {
   if (!outgoing() && !(androidClient && document.hidden)) set({ position: audio.currentTime * 1000 });
 }
-audio.addEventListener('timeupdate', syncPosition);
-if (androidClient) document.addEventListener('visibilitychange', syncPosition);
-audio.addEventListener('durationchange', () => {
-  if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
-});
-audio.addEventListener('play', () => { if (!androidClient) set({ playing: true }); });
-audio.addEventListener('pause', () => set({ playing: false }));
-audio.addEventListener('waiting', () => set({ loading: true }));
-audio.addEventListener('playing', () => {
-  set({ loading: false, playing: !audio.paused && !pausing });
-  const t = currentTrack();
-  if (t && !recentPushed) {
-    recentPushed = true;
-    pushRecent(t);
-  }
-});
 function advanceOnEnd() {
   if (outgoing()) return;
   if (!canAutoAdvance()) { set({ playing: false }); return; }
@@ -237,20 +315,56 @@ function advanceOnEnd() {
     emit('seek');
   } else next(true);
 }
-audio.addEventListener('ended', advanceOnEnd);
-audio.addEventListener('error', () => {
-  if (!audio.getAttribute('src')) return;
-  const at = audio.currentTime * 1000;
-  // 播放地址是短时效的：第一次出错先续签再接着放
-  if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && !renewedOnce) {
-    renewedOnce = true;
-    void resolveAndPlay(get().index, { resumeAt: at, autoplay: intendedPlaying });
-    return;
-  }
-  set({ loading: false, playing: false });
-  toast('这首歌加载失败，稍后再试。');
-  // Repeated media errors must not walk the entire queue requesting fresh URLs.
-});
+function wire(el: HTMLAudioElement) {
+  const on = (type: string, fn: () => void) => el.addEventListener(type, () => { if (el === audio) fn(); });
+  on('timeupdate', syncPosition);
+  on('durationchange', () => {
+    if (Number.isFinite(el.duration)) set({ duration: el.duration * 1000 });
+  });
+  on('play', () => { if (!androidClient) set({ playing: true }); });
+  on('pause', () => set({ playing: false }));
+  on('waiting', () => set({ loading: true }));
+  on('playing', () => {
+    set({ loading: false, playing: !el.paused && !pausing });
+    const t = currentTrack();
+    if (t && !recentPushed) {
+      recentPushed = true;
+      pushRecent(t);
+    }
+  });
+  on('ended', advanceOnEnd);
+  if (el === wet) on('loadedmetadata', () => { wetVerified = true; });
+  on('error', () => {
+    if (!el.getAttribute('src')) return;
+    const at = el.currentTime * 1000;
+    // 处理元素还没拿到元数据就出错：多半是源站没给 CORS。先记下这个源站，同一地址回直通接着放；
+    // 直通也出错就说明是地址本身的问题（比如过期），那就不怪源站，走下面的续签
+    if (el === wet && !wetVerified) {
+      const src = el.getAttribute('src')!;
+      corsDenied.add(hostOf(src));
+      corsSuspect = hostOf(src);
+      fallBackToDirect('cors', loadToken, at, intendedPlaying);
+      return;
+    }
+    if (el === direct && corsSuspect && hostOf(el.getAttribute('src')!) === corsSuspect) {
+      corsDenied.delete(corsSuspect);
+      corsSuspect = null;
+    }
+    // 播放地址是短时效的：第一次出错先续签再接着放
+    if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && !renewedOnce) {
+      renewedOnce = true;
+      void resolveAndPlay(get().index, { resumeAt: at, autoplay: intendedPlaying });
+      return;
+    }
+    set({ loading: false, playing: false });
+    toast('这首歌加载失败，稍后再试。');
+    // Repeated media errors must not walk the entire queue requesting fresh URLs.
+  });
+}
+/** 刚因为「处理元素出错」被判无 CORS 的源站；直通也出错时撤销这个判断 */
+let corsSuspect: string | null = null;
+wire(direct);
+if (androidClient) document.addEventListener('visibilitychange', syncPosition);
 
 function expiryOf(src: { expiresAt?: string; ttlSeconds?: number }) {
   if (src.expiresAt && Number.isFinite(Date.parse(src.expiresAt))) return Date.parse(src.expiresAt);
@@ -320,7 +434,11 @@ async function resolveAndPlay(
     await silenced;
     if (token !== loadToken) return;
     loaded = { id: track.id, expiresAt: expiryOf(src) };
+    await selectElement(src.url, token);
+    if (token !== loadToken) return;
+    if (audio === wet) wetVerified = false;
     audio.src = src.url;
+    if (fresh) sound.resetDetectors();
     const alignRemote = () => {
       if (!remoteTarget || token !== loadToken) return;
       const target = remoteTarget;
@@ -348,7 +466,7 @@ async function resolveAndPlay(
     lastQualityNotice = qualityNotice;
     if (remoteTarget) alignRemote();
     if (intendedPlaying) await softPlay().catch(() => {
-      if (token === loadToken) set({ playing: false });
+      if (token === loadToken && audio.paused) set({ playing: false });
     });
     if (token !== loadToken) return;
     if (remoteTarget) alignRemote();
@@ -589,6 +707,7 @@ function unload() {
   loaded = null;
   lastQualityNotice = '';
   stableSourceTrackId = null;
+  sound.markBypassed();
   set({ level: null, resolvedVia: null, access: null, canSwitchToStableSource: false, unblockMode: 'auto' });
 }
 
@@ -642,15 +761,87 @@ if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in 
   if (restored) loadLyric(restored.id, loadToken);
 }
 
-/** 换音质：记进设置，正在放的这首立刻按新音质重取地址，从当前位置接着放 */
-export function setQuality(level: PlayQualityLevel) {
+/**
+ * 本机处理的设置变了：
+ * - 处理元素已在出声：只做缓变（Mining/原声支路对齐淡变、均衡控制量、主增益），不重取音源；
+ *   两项都关时处理链就是原声，到下一首再改走直通；
+ * - 正在直通、现在要处理：同一个地址交给处理元素，从当前位置接着放；接不上就留在直通。
+ */
+function applySound() {
+  sound.setTargets(soundTargets());
+  if (!dspWanted() || audio === wet) return;
+  const s = get();
+  const track = currentTrack(s);
+  if (!loaded || !track || loaded.id !== track.id || s.loading) return;
+  const url = direct.currentSrc || direct.getAttribute('src');
+  if (!url || !wetEligible(url)) { sound.markBypassed(); return; }
+  if (expiringSoon()) {
+    void resolveAndPlay(s.index, { resumeAt: direct.currentTime * 1000, autoplay: audible() });
+    return;
+  }
+  void handOver(url);
+}
+
+async function handOver(url: string) {
+  const token = ++loadToken;
+  const at = direct.currentTime * 1000;
+  const play = audible();
+  intendedPlaying = play;
+  const el = ensureWet();
+  const ok = await sound.attach(el);
+  if (token !== loadToken) return;
+  if (!ok) { sound.markBypassed(); return; }
+  if (play) await fadeTo(0, FADE_OUT_MS);
+  if (token !== loadToken) return;
+  const resumeAt = direct.currentTime * 1000 || at;
+  switchTo(el);
+  wetVerified = false;
+  el.src = url;
+  el.currentTime = resumeAt / 1000;
+  set({ position: resumeAt });
+  if (play) await softPlay().catch(() => { if (token === loadToken && audio.paused) set({ playing: false }); });
+}
+
+/** 顶级入口：Hi-Res 原声 / Mining 声场。两者请求同一档 hires；EQ 偏好不动 */
+export function setSound(mode: SoundMode) {
+  const st = getSettings();
+  if (mode === 'mining') sound.prefetchKernels();
+  if (st.sound === mode && st.quality === 'hires') return;
+  const reload = st.quality !== 'hires';
+  if (reload) return setQuality('hires', mode);
+  updateSettings({ sound: mode });
+  applySound();
+}
+
+/** 智能均衡开关：独立偏好，不重取音源、不碰源档偏好 */
+export function setEq(on: boolean) {
+  if (getSettings().eq === on) return;
+  updateSettings({ eq: on });
+  applySound();
+}
+
+/** 本机音效启动失败后用户点「重试」：这一下点按本身就是手势，正在直通的这首直接交给处理元素 */
+export function retrySound() {
+  if (audio === wet) return;
+  applySound();
+}
+
+sound.primeOnGesture(dspWanted);
+if (soundTargets().mining) sound.prefetchKernels();
+
+/** 换音质：记进设置，正在放的这首立刻按新音质重取地址，从当前位置接着放。选具体档位即回到原声 */
+export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original') {
   const s = get();
   const upgradeOfficial = !!loaded && !s.loading && !s.preview && s.resolvedVia === 'primary' && s.level === 'exhigh'
     && PLAY_QUALITY_LEVELS.indexOf(level) > PLAY_QUALITY_LEVELS.indexOf('exhigh');
   // Clicking the already-selected preference must still upgrade an official
   // fallback. This preference survives subsequent tracks and page reloads.
-  if (getSettings().quality === level && !upgradeOfficial) return;
-  updateSettings({ quality: level, ...(upgradeOfficial ? { preferUnblock: true } : {}) });
+  const soundChanged = getSettings().sound !== mode;
+  if (getSettings().quality === level && !upgradeOfficial) {
+    if (soundChanged) { updateSettings({ sound: mode }); applySound(); }
+    return;
+  }
+  updateSettings({ quality: level, sound: mode, ...(upgradeOfficial ? { preferUnblock: true } : {}) });
   if (upgradeOfficial) stableSourceTrackId = null;
   if (!loaded || !currentTrack(s)) return;
   void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: s.playing });

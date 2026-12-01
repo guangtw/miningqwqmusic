@@ -29,3 +29,6 @@ test-results
 
 # 本机私有：定稿题库含答案，不进 Git
 /.local/
+
+# Mining 声场卷积核：第三方测量数据派生，只在本机/部署环境放置，不进 Git（见 docs/mining-spatial/README.md）
+public/audio/mining-kernels.json

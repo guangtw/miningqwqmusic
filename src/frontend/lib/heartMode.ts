@@ -226,6 +226,7 @@ export async function refill(): Promise<void> {
       const seeds = selectHeartbeatSeeds(s.anchor, favs, new Set(s.tried));
       const results = await Promise.allSettled(seeds.map((seed) => music.similar(seed.id, signal)));
       if (epoch !== generation || session !== s) return;
+      if (roomFollower()) return stopHeartbeat({ restore: false });
       const groups: SimilarTracks[] = [];
       let busy: ApiError | null = null;
       results.forEach((r, i) => {
@@ -328,16 +329,17 @@ authStore.subscribe(() => {
   stopHeartbeat({ quiet: true });
 });
 
-let inRoom = !!listenStore.get().room;
+let lastRoom = listenStore.get().room;
 listenStore.subscribe(() => {
-  const room = !!listenStore.get().room;
-  if (room === inRoom) return;
-  inRoom = room;
+  const room = listenStore.get().room;
+  const entered = !!room && (!lastRoom || room.id !== lastRoom.id);
+  lastRoom = room;
   if (!session || !room) return;
-  // 进了一起听：在途请求作废；不是带放的人就交给房间推进
+  // 房间没换也可能易主。立刻丢弃在途补歌，但不改新控制者的队列。
+  if (roomFollower()) return stopHeartbeat({ restore: false });
+  if (!entered) return;
   cancelInFlight();
-  if (roomFollower()) stopHeartbeat({ restore: false });
-  else void refill();
+  void refill();
 });
 
 // 刷新页面后接着这一轮：同一账号、队列里还有这一轮的歌才算数

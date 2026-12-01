@@ -1,3 +1,4 @@
+import type { ListenRoomSummary } from '@/src/types/account';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Track } from '@/src/types/music';
 
@@ -349,4 +350,33 @@ it('honors repeat-one when handing playback back after a busy round', async () =
   expect(player.currentTrack()?.id).toBe('1');
   expect(player.playerStore.get().playing).toBe(true);
   expect(f.source).toHaveBeenCalledTimes(loads);
+});
+
+it('drops a late refill after another user takes over in the same room', async () => {
+  const { player, heart, listen } = await setup();
+  let complete!: (value: unknown) => void;
+  f.similar.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+  const room = { id: 'same-room', hostUserId: 'me', playbackLeaderUserId: 'me' } as ListenRoomSummary;
+  listen.listenStore.set({ room });
+  player.playList([song('1'), song('2')]);
+  await flush();
+  heart.startHeartbeat();
+  await flush();
+  expect(f.similar).toHaveBeenCalledTimes(1);
+  const signal = f.similar.mock.calls[0][1] as AbortSignal;
+  const queueWrites = vi.fn();
+  const unsubscribe = player.onPlayerAction(queueWrites);
+
+  listen.listenStore.set({ room: { ...room, playbackLeaderUserId: 'peer' } });
+  // Incoming leader paused at the same queue/index. applyRemote intentionally doesn't
+  // emit 'replace' for an identical queue, so the session cannot rely on that event.
+  player.applyRemote({ queue: [song('1')], index: 0, positionMs: 6000, playing: false });
+  complete(group('1', [song('21')]));
+  await flush();
+
+  expect(ids(player.playerStore.get().queue)).toEqual(['1']);
+  expect(queueWrites).not.toHaveBeenCalledWith('queue');
+  expect(signal.aborted).toBe(true);
+  expect(heart.heartStore.get().phase).toBe('off');
+  unsubscribe();
 });

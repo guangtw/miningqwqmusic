@@ -252,32 +252,59 @@ export const homeLayout = {
 };
 
 /** 音质分三档：常规（有损码率）、无损、臻品（环绕声 / 母带） */
-export type QualityTier = 'standard' | 'lossless' | 'premium';
+export type QualityTier = 'standard' | 'lossless' | 'local';
+export type QualityMarkKind = 'sq' | 'hr' | 'spatial' | 'master' | 'mining';
 
 /**
  * 音质的展示信息。档位、名字、顺序都以后端 src/lib/play-quality.ts 为准，
  * 这里只补前端排版要用的：归哪一档、一行规格说明、标识样式。
- * mark：标识的样式类名，同一类共用一种视觉（sq 金描边、hr 金色实心、spatial 彩虹声场、master 金箔）。
+ * mark：标识的样式类名，同一类共用一种视觉（sq 金描边、hr 金色实心、mining 墨色唱片标）。
+ * 环绕声、母带四档（jyeffect / sky / dolby / jymaster）前端不再提供，只留展示信息给旧数据用。
  */
-const QUALITY_PRESENTATION: Record<PlayQualityLevel, { tier: QualityTier; spec: string; mark?: { text: string; kind: 'sq' | 'hr' | 'spatial' | 'master' } }> = {
+const QUALITY_PRESENTATION: Record<PlayQualityLevel, { tier: QualityTier | 'retired'; spec: string; mark?: { text: string; kind: QualityMarkKind } }> = {
   standard: { tier: 'standard', spec: '128 kbps' },
   higher: { tier: 'standard', spec: '192 kbps' },
   exhigh: { tier: 'standard', spec: '320 kbps' },
   lossless: { tier: 'lossless', spec: 'FLAC · 16 bit', mark: { text: 'SQ', kind: 'sq' } },
   hires: { tier: 'lossless', spec: '24 bit · 最高 192 kHz', mark: { text: 'Hi-Res', kind: 'hr' } },
-  jyeffect: { tier: 'premium', spec: '环绕声效', mark: { text: '5.1', kind: 'spatial' } },
-  sky: { tier: 'premium', spec: '空间音频', mark: { text: '360°', kind: 'spatial' } },
-  dolby: { tier: 'premium', spec: 'Dolby Atmos', mark: { text: '3D', kind: 'spatial' } },
-  jymaster: { tier: 'premium', spec: '母带级 · 24 bit', mark: { text: 'MASTER', kind: 'master' } },
+  jyeffect: { tier: 'retired', spec: '环绕声效', mark: { text: '5.1', kind: 'spatial' } },
+  sky: { tier: 'retired', spec: '空间音频', mark: { text: '360°', kind: 'spatial' } },
+  dolby: { tier: 'retired', spec: 'Dolby Atmos', mark: { text: '3D', kind: 'spatial' } },
+  jymaster: { tier: 'retired', spec: '母带级 · 24 bit', mark: { text: 'MASTER', kind: 'master' } },
 };
 
-export const qualities = PLAY_QUALITY_LEVELS.map((key) => ({ key, label: PLAY_QUALITY_LABELS[key], ...QUALITY_PRESENTATION[key] }));
-export type QualityOption = (typeof qualities)[number];
+export interface QualityOption {
+  key: PlayQualityLevel;
+  label: string;
+  tier: QualityTier | 'retired';
+  spec: string;
+  mark?: { text: string; kind: QualityMarkKind };
+}
+
+/** 后端可能报回的所有档位（含已下架的），给「实际档位」显示用 */
+export const allQualities: QualityOption[] = PLAY_QUALITY_LEVELS.map((key) => ({ key, label: PLAY_QUALITY_LABELS[key], ...QUALITY_PRESENTATION[key] }));
+/** 前端可选的音源档 */
+export const qualities = allQualities.filter((q) => q.tier !== 'retired');
+export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
+
+/**
+ * Mining 声场：和 Hi-Res 并列的顶级入口。请求的音源同是 hires，声场在本机播放时处理，
+ * 所以它不是一档音源，不进 PlayQualityLevel，也不发给 play-url。
+ */
+export const miningOption = {
+  key: 'mining' as const,
+  label: 'Mining 声场',
+  tier: 'local' as const,
+  spec: 'Hi-Res 音源 · 本机声场',
+  mark: { text: 'Mining', kind: 'mining' as const },
+};
+/** 音质面板里的一个选项：一档音源，或 Mining */
+export type SoundChoice = PlayQualityLevel | 'mining';
 
 export const qualityTiers: { key: QualityTier; label: string; note: string }[] = [
   { key: 'standard', label: '常规', note: '省流量' },
   { key: 'lossless', label: '无损', note: '原汁原味' },
-  { key: 'premium', label: '臻品', note: '环绕与母带' },
+  { key: 'local', label: '本机声场', note: '播放时在这台设备上处理' },
 ];
 
 export const defaultQuality: PlayQualityLevel = ((env.VITE_DEFAULT_QUALITY as PlayQualityLevel) || 'exhigh');

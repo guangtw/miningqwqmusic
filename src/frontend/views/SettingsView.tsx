@@ -5,7 +5,10 @@ import { api } from '../config/site';
 import { Icon } from '../components/Icon';
 import { PlatformGlyph } from '../components/PlatformGlyph';
 import { QualityPicker } from '../components/QualityPicker';
-import { setQuality } from '../player/player';
+import { choiceOf, pickChoice } from '../components/QualityMenu';
+import { EqSwitch, SoundStatus } from '../components/SoundControls';
+import { miningUnavailable } from '../lib/soundStatus';
+import { dspSupported, soundStore } from '../player/sound/engine';
 import { authStore } from '../lib/account';
 import { isNativeClient } from '../lib/clientDownloads';
 import { transition } from '../lib/motion';
@@ -54,6 +57,7 @@ export function SettingsView() {
 export function SettingsPanel() {
   const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const s = useSyncExternalStore(subscribeSettings, getSettings);
+  const dsp = useStore(soundStore, (x) => x);
 
   return (
     <>
@@ -64,9 +68,11 @@ export function SettingsPanel() {
               <span className="label">音质</span>
               <div>
                 <div className="qp-standalone">
-                  <QualityPicker value={s.quality} onPick={setQuality} />
+                  <QualityPicker value={choiceOf(s)} onPick={pickChoice} miningNote={miningUnavailable(dsp, dspSupported())} />
+                  <EqSwitch />
+                  <SoundStatus />
                 </div>
-                <p className="help">立即生效：正在放的歌会从当前位置按新音质接着放。账号权限或音源不够时，后端会自动降到可用的最高一档。</p>
+                <p className="help">立即生效：换音源档时正在放的歌从当前位置按新音质接着放；在 Hi-Res 与 Mining 之间切换、开关智能均衡都不重取音源。账号权限或音源不够时，后端会自动降到可用的最高一档。</p>
               </div>
             </div>
             <SourceField />

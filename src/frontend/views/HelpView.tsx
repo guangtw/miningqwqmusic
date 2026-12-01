@@ -1,11 +1,11 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { qualities, type QualityOption } from '../config/site';
+import { qualityOf } from '../config/site';
 import { QualityMark } from '../components/QualityMark';
 import { getSettings, subscribeSettings } from '../lib/settings';
 import { href } from '../lib/router';
 import type { PlayQualityLevel } from '../api';
 
-const opt = (k: PlayQualityLevel) => qualities.find((q) => q.key === k) as QualityOption;
+const opt = (k: PlayQualityLevel) => qualityOf(k);
 
 /** 放错是怎么一步步发生的：真是一条先后顺序，所以编号 */
 const PATH = [
@@ -114,19 +114,14 @@ export function HelpView({ topic }: { topic: string }) {
       </section>
 
       <section className="qa-sec reveal" style={{ '--i': 2 } as React.CSSProperties} aria-labelledby="qa-levels">
-        <h2 id="qa-levels" className="qa-h">哪个音质最常见</h2>
+        <h2 id="qa-levels" className="qa-h">选哪档更稳</h2>
         <div className="qa-levels">
-          <div className="qa-level hot">
-            <QualityMark option={opt('jymaster')} size="md" withLabel />
-            <span>放错大多集中在这里</span>
-            {chosen === 'jymaster' && <em className="mono">你现在选的</em>}
-          </div>
           <div className="qa-level">
             <span className="qa-marks">
               <QualityMark option={opt('hires')} size="md" />
               <QualityMark option={opt('lossless')} size="md" />
             </span>
-            <span>偶尔会有，少得多；想要高音质又少踩坑，选这两档</span>
+            <span>放错的情况少；想要高音质又少踩坑，选这两档。Mining 声场用的也是 Hi-Res 音源</span>
             {(chosen === 'hires' || chosen === 'lossless') && <em className="mono">你现在选的</em>}
           </div>
           <div className="qa-level">

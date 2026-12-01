@@ -1,17 +1,33 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import { QualityPicker } from '@/src/frontend/components/QualityPicker';
 
 afterEach(cleanup);
 
-it.each(['sky', 'lossless'] as const)('uses the reported %s fallback on the selected Dolby card', actualLevel => {
-  render(<QualityPicker value="dolby" onPick={() => {}} available={['exhigh', 'sky']} fallback={{ dolby: 'sky' }} actualLevel={actualLevel} />);
-  const selected = screen.getByRole('radio', { name: /杜比全景声/ });
-  expect(selected).toHaveAttribute('aria-checked', 'true');
-  expect(selected).toHaveTextContent(actualLevel === 'sky' ? '本曲按「沉浸环绕声」' : '本曲按「无损」');
+it('offers Hi-Res and Mining as separate entries and drops the surround/master tiers', () => {
+  render(<QualityPicker value="hires" onPick={() => {}} />);
+  expect(screen.getByRole('radio', { name: /^Hi-Res/ })).toHaveAttribute('aria-checked', 'true');
+  expect(screen.getByRole('radio', { name: /Mining 声场/ })).toHaveAttribute('aria-checked', 'false');
+  for (const gone of [/杜比全景声/, /沉浸环绕声/, /高清环绕声/, /超清母带/]) expect(screen.queryByRole('radio', { name: gone })).toBeNull();
 });
 
-it('does not advertise a catalog fallback when the selected tier is explicitly reported by the source', () => {
-  render(<QualityPicker value="dolby" onPick={() => {}} available={['exhigh', 'sky']} fallback={{ dolby: 'sky' }} actualLevel="dolby" />);
-  expect(screen.getByRole('radio', { name: /杜比全景声/ })).not.toHaveTextContent('本曲按');
+it.each(['lossless', 'exhigh'] as const)('shows the reported %s source on the selected Mining card', actualLevel => {
+  render(<QualityPicker value="mining" onPick={() => {}} available={['exhigh', 'lossless']} fallback={{ hires: 'lossless' }} actualLevel={actualLevel} />);
+  const selected = screen.getByRole('radio', { name: /Mining 声场/ });
+  expect(selected).toHaveAttribute('aria-checked', 'true');
+  expect(selected).toHaveTextContent(actualLevel === 'lossless' ? '本曲按「无损」' : '本曲按「极高」');
+});
+
+it('does not advertise a catalog fallback when Mining plays the Hi-Res source it asked for', () => {
+  render(<QualityPicker value="mining" onPick={() => {}} available={['exhigh']} fallback={{ hires: 'exhigh' }} actualLevel="hires" />);
+  expect(screen.getByRole('radio', { name: /Mining 声场/ })).not.toHaveTextContent('本曲按');
+});
+
+it('explains when Mining cannot run on this device and still lets the user pick it', () => {
+  const onPick = vi.fn();
+  render(<QualityPicker value="hires" onPick={onPick} miningNote="这台设备暂不可用" />);
+  const card = screen.getByRole('radio', { name: /Mining 声场/ });
+  expect(card).toHaveTextContent('这台设备暂不可用');
+  fireEvent.click(card);
+  expect(onPick).toHaveBeenCalledWith('mining');
 });

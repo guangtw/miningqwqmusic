@@ -128,7 +128,7 @@ async function backend(page: Page, options: { disabled?: boolean; failedHome?: b
     if (p.includes('/playlist/') || p.includes('/toplist/')) return ok(playlist);
     if (p.includes('/album/')) return ok({ id: 'b1', name: '测试专辑', coverUrl: cover, artists: tracks[0].artists, tracks });
     if (p.includes('/artist/')) return ok({ id: 'a1', name: '测试艺人', coverUrl: cover, topTracks: tracks });
-    if (p.endsWith('/quality-options')) return ok({ trackId: p.split('/')[4], availableLevels: options.spatialFallback ? ['standard', 'higher', 'exhigh', 'sky'] : ['standard', 'higher', 'exhigh'], fallbackMap: options.spatialFallback ? { dolby: 'sky' } : { jymaster: 'exhigh' } });
+    if (p.endsWith('/quality-options')) return ok({ trackId: p.split('/')[4], availableLevels: options.spatialFallback ? ['standard', 'higher', 'exhigh', 'lossless'] : ['standard', 'higher', 'exhigh'], fallbackMap: options.spatialFallback ? { hires: 'lossless' } : { hires: 'exhigh' } });
     if (p.endsWith('/play-url')) {
       const unblocked = options.qualityUpgrade ? url.searchParams.get('unblockMode') === 'force_on' : options.unblocked;
       const level = options.qualityUpgrade ? unblocked ? url.searchParams.get('level') : 'exhigh' : options.actualQuality;
@@ -228,51 +228,51 @@ test('search, pagination, collection, playback, lyrics, queue and local favorite
 
 test('actual downgraded quality is visible before opening its menu', async ({ page }, info) => {
   const state = await backend(page, { actualQuality: 'exhigh' });
-  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'jymaster', npMode: 'classic' })));
+  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', npMode: 'classic' })));
   await page.goto('/#/playlist/p1');
   await expect(page.locator('.detail-title')).toHaveText('本期精选');
   await page.locator('.track .t').first().click();
   if (info.project.name.includes('mobile')) await openNowPlaying(page);
   const chip = page.getByRole('button', { name: '音质：极高', exact: true });
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveAttribute('title', '已选「超清母带」，实际「极高」');
+  await expect(chip).toHaveAttribute('title', '已选「Hi-Res」，实际「极高」');
   await expect(page.locator('.q-panel')).toHaveCount(0);
   await expect(page.getByText('本曲实际以「极高」音质播放。', { exact: true })).toBeVisible();
   expect(state.calls.some(c => c.path.includes('quality-options'))).toBe(false);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).quality)).toBe('jymaster');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).quality)).toBe('hires');
   expect(state.errors).toEqual([]);
 });
 
 test('an unblock quality report is displayed immediately without an unknown tier', async ({ page }, info) => {
-  const state = await backend(page, { actualQuality: 'jymaster', unblocked: true });
-  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'jymaster', npMode: 'classic' })));
+  const state = await backend(page, { actualQuality: 'hires', unblocked: true });
+  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', npMode: 'classic' })));
   await page.goto('/#/playlist/p1');
   await page.locator('.track .t').first().click();
   if (info.project.name.includes('mobile')) await openNowPlaying(page);
-  await expect(page.getByRole('button', { name: '音质：超清母带', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '音质：Hi-Res', exact: true })).toBeVisible();
   await expect(page.getByText('音质未知', { exact: true })).toHaveCount(0);
   await expect(page.locator('.q-panel')).toHaveCount(0);
   expect(state.calls.some(c => c.path.includes('quality-options'))).toBe(false);
   expect(state.errors).toEqual([]);
 });
 
-test('a Dolby preference falling back to sky displays the immersive tag consistently before and after opening the menu', async ({ page }, info) => {
-  const state = await backend(page, { actualQuality: 'sky', unblocked: true, spatialFallback: true });
-  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'dolby', preferUnblock: true, npMode: 'classic' })));
+test('a Mining preference whose Hi-Res source falls back to lossless shows the real tier before and after opening the menu', async ({ page }, info) => {
+  const state = await backend(page, { actualQuality: 'lossless', unblocked: true, spatialFallback: true });
+  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: 'mining', preferUnblock: true, npMode: 'classic' })));
   await page.goto('/#/playlist/p1');
   await page.locator('.track .t').first().click();
   if (info.project.name.includes('mobile')) await openNowPlaying(page);
-  const chip = page.getByRole('button', { name: '音质：沉浸环绕声', exact: true });
+  const chip = page.getByRole('button', { name: /^音质：无损/ });
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveAttribute('title', '已选「杜比全景声」，实际「沉浸环绕声」');
+  await expect(chip).toHaveAttribute('title', '已选「Hi-Res」，实际「无损」');
   await expect(page.locator('.q-panel')).toHaveCount(0);
   await chip.click();
-  await expect(page.locator('.q-panel .q-now')).toContainText('360°');
-  await expect(page.getByRole('radio', { name: /杜比全景声/ })).toHaveText(/本曲按「沉浸环绕声」/);
-  await expect(page.getByRole('button', { name: '音质：杜比全景声', exact: true })).toHaveCount(0);
+  await expect(page.locator('.q-panel .q-now')).toContainText('SQ');
+  await expect(page.getByRole('radio', { name: /Mining 声场/ })).toHaveText(/本曲按「无损」/);
+  await expect(page.getByRole('button', { name: /^音质：Hi-Res/ })).toHaveCount(0);
   await chip.click();
   await expect(chip).toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).quality)).toBe('dolby');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!))).toMatchObject({ quality: 'hires', sound: 'mining' });
   expect(state.errors).toEqual([]);
 });
 
@@ -282,20 +282,20 @@ test('a manual upgrade remembers forced matching and inline recovery preserves t
   await page.locator('.track .t').first().click();
   if (info.project.name.includes('mobile')) await openNowPlaying(page);
   await page.getByRole('button', { name: '音质：极高', exact: true }).click();
-  await page.getByRole('radio', { name: /超清母带/ }).click();
-  await expect(page.getByRole('button', { name: '音质：超清母带', exact: true })).toBeVisible();
-  expect(state.calls.some(c => c.path === '/api/music/track/101/play-url?level=jymaster&unblockMode=force_on')).toBe(true);
+  await page.getByRole('radio', { name: /^Hi-Res/ }).click();
+  await expect(page.getByRole('button', { name: '音质：Hi-Res', exact: true })).toBeVisible();
+  expect(state.calls.some(c => c.path === '/api/music/track/101/play-url?level=hires&unblockMode=force_on')).toBe(true);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).preferUnblock)).toBe(true);
   const recovery = page.locator('.q-panel').getByRole('button', { name: '放的歌不对？点我暂时切换回稳定音源', exact: true });
   await expect(recovery).toBeVisible();
   await recovery.click();
-  await expect.poll(() => state.calls.some(c => c.path === '/api/music/track/101/play-url?level=jymaster&unblockMode=force_off')).toBe(true);
+  await expect.poll(() => state.calls.some(c => c.path === '/api/music/track/101/play-url?level=hires&unblockMode=force_off')).toBe(true);
   await expect(page.getByRole('button', { name: '音质：极高', exact: true })).toBeVisible();
   await expect(page.locator('.q-panel').getByRole('button', { name: '本曲已切回稳定音源，下一首照常', exact: true })).toBeVisible();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).preferUnblock)).toBe(true);
   await page.reload();
   await page.locator('.track .t').nth(1).click();
-  await expect.poll(() => state.calls.some(c => c.path === '/api/music/track/102/play-url?level=jymaster&unblockMode=force_on')).toBe(true);
+  await expect.poll(() => state.calls.some(c => c.path === '/api/music/track/102/play-url?level=hires&unblockMode=force_on')).toBe(true);
   await expect(page.locator('.toast').filter({ hasText: '放的歌不对' })).toHaveCount(0);
   expect(state.errors).toEqual([]);
 });

@@ -3,8 +3,8 @@ import type { KernelBank } from './graph';
 /**
  * Mining 声场的卷积核。
  *
- * 核由第三方测量数据派生，不进仓库（.gitignore 了 public/audio/mining-kernels.json）。
- * 部署时把冻结页里的 `bank` 原样放到下面的地址；格式就是冻结页的
+ * 默认随站点发布已验收的冻结核，来源与署名见 public/audio/mining-kernels.NOTICE.txt。
+ * 格式沿用冻结页的
  * `{"<采样率>": ["<base64 Float32 中置>", "<中置交叉>", "<侧向>"]}`。
  * 只认冻结验收过的那一份：哈希和 docs/mining-spatial/sha256.json 的 kernel-bank 不一致就不用，
  * Mining 退回不可用，播放照旧按原声走。换核要重新验收。

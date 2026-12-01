@@ -1,7 +1,6 @@
 // 产品图与冻结源码的逐样本对照。
 //
-// 冻结核不在仓库里，所以这里用合成核：两边用同一份核，比的是「移植有没有改变处理」，
-// 不是「听感是不是那个 B」。真核到位后用 bench.mjs 和本地冻结页做基准验收。
+// 使用随站点发布的冻结核，核对移植图与冻结 B 的输出。
 //
 //   node docs/mining-spatial/port-check.mjs            # 用 Playwright 自带 Chromium
 //   SPATIAL_BROWSER=msedge node docs/mining-spatial/port-check.mjs
@@ -9,6 +8,7 @@
 //
 // 覆盖四种状态（Hi-Res/Mining × 均衡开/关），以及播放中切均衡、切 Mining 的缓变。
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -24,20 +24,10 @@ const esbuild = require('esbuild');
 const frozen = (name) => readFileSync(resolve(here, 'frozen', name), 'utf8').replaceAll('\r\n', '\n');
 const worklet = readFileSync(resolve(root, 'public/audio/mining-dsp.worklet.js'), 'utf8');
 
-// 合成核：中置是带一点尾巴的冲激，交叉项和侧向是衰减噪声。长度取奇数，固有延时是整样本。
-function synthBank() {
-  let seed = 7;
-  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
-  const kernel = (len, peak, tail) => {
-    const h = new Float32Array(len), c = (len - 1) / 2;
-    for (let i = 0; i < len; i++) h[i] = tail * rand() * Math.exp(-Math.abs(i - c) / (len / 10));
-    h[c] += peak;
-    return Buffer.from(h.buffer).toString('base64');
-  };
-  const set = (len) => [kernel(len, 0.92, 0.02), kernel(len, 0.04, 0.015), kernel(len, 0.3, 0.05)];
-  return { 44100: set(513), 48000: set(557) };
-}
-const bank = synthBank();
+const bankBytes = readFileSync(resolve(root, 'public/audio/mining-kernels.json'));
+const { hashes } = JSON.parse(readFileSync(resolve(here, 'sha256.json'), 'utf8'));
+assert.equal(createHash('sha256').update(bankBytes).digest('hex'), hashes['kernel-bank']);
+const bank = JSON.parse(bankBytes);
 
 const product = (await esbuild.build({
   entryPoints: [resolve(root, 'src/frontend/player/sound/graph.ts')],
@@ -142,7 +132,7 @@ try {
     };
 
     const rows = [];
-    for (const rate of [44100, 48000, 96000]) {
+    for (const rate of Object.keys(bank).map(Number)) {
       const frozenOn = await renderFrozen(rate, true), frozenOff = await renderFrozen(rate, false);
       const miningOn = await renderProduct(rate, 1, 1), miningOff = await renderProduct(rate, 1, 0);
       const rawOff = await renderProduct(rate, 0, 0), rawOn = await renderProduct(rate, 0, 1);

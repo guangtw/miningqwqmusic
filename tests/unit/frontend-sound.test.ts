@@ -24,8 +24,11 @@ describe('frozen Mining DSP', () => {
     expect(KERNEL_SHA256).toBe(hashes['kernel-bank']);
   });
 
-  it('never commits the kernel bank', () => {
-    expect(readFileSync(resolve(root, '.gitignore'), 'utf8')).toMatch(/^public\/audio\/mining-kernels\.json$/m);
+  it('ships the exact frozen kernel bank with all seven sample rates', () => {
+    const bank = readFileSync(resolve(root, 'public/audio/mining-kernels.json'), 'utf8');
+    expect(sha(bank)).toBe(KERNEL_SHA256);
+    expect(Object.entries(JSON.parse(bank)).map(([rate, kernels]) => [Number(rate), (kernels as string[]).length]))
+      .toEqual([32000, 44100, 48000, 88200, 96000, 176400, 192000].map(rate => [rate, 3]));
   });
 });
 

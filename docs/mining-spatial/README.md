@@ -14,7 +14,7 @@
 | B 低频和咬字 | [contour.worklet.js](frozen/contour.worklet.js) 的 `BassContour` 驱动 `buildRoomContour` 的两个中央滤波器（77 Hz、1.86 kHz）。低频已重时自动收回增益，强齿音令咬字增益退出。两声道共享中央输出。 |
 | 切换参考 | [comparison.js](frozen/comparison.js) 和 [comparison.worklet.js](frozen/comparison.worklet.js)。B 取 `contour.join`，A 取 `join`，两路沿用同一声场延时，35 ms 样本级淡变。 |
 
-卷积核由原试听的测量数据参与生成，相关素材及其派生核留在本地。本分支只提交自有源码与核的校验值。采用同一核才能复现这个 B；上线集成需要先确认核可用于产品及相应署名、分发方式，直至确认前可用本地冻结 HTML 做接入验证。更换核会改变试听基准，需要独立验收。
+发布的 [卷积核](../../public/audio/mining-kernels.json) 是已确认试听页 B 的 JSON 原文数据，七档均选自 ensemble bank 的 `[0, 2, 3]`。它由 MIT Compact KEMAR 30° / 65° 测量数据和项目处理生成，SHA-256 为 `2c837afa6cd75dc0574f92344847d09112825fe88a5712f3940a8cd799279357`。署名为 Bill Gardner / Keith Martin，Copyright 1994 MIT Media Laboratory。[MIT Media Lab 数据来源](https://sound.media.mit.edu/resources/KEMAR.html) 与 [随核分发的署名](../../public/audio/mining-kernels.NOTICE.txt)。
 
 ## 音源和处理开关
 
@@ -62,7 +62,7 @@ node docs/mining-spatial/bench.mjs "<local>/Live-Room-Bass-AB.html"
 | --- | --- |
 | `src/frontend/player/sound/graph.ts` | 冻结 B 的 Web Audio 图，逐项移植 `buildGraph` / `buildTonalStage` / `buildRoomContour`。另加一条原声支路（原始 M/S → 同一套智能 EQ 与中央低频/咬字，空间项全关），入口延时对齐卷积固有延时，两路走冻结的 `aligned-comparison` 做 35 ms 淡变。EQ 开关 = 检测器控制信号后面一只 GainNode 缓变到 0/1（时间常数 60 ms），为 1 时与冻结版逐样本相同。 |
 | `src/frontend/player/sound/engine.ts` | 一只 AudioContext + 一张图 + 主增益。处理模式主增益沿用冻结的 0.70，两项都关时回 1。iOS/WebView 在每次点按时预先唤醒 context。 |
-| `src/frontend/player/sound/kernels.ts` | 运行时取核 `NEXT_PUBLIC_MINING_KERNEL_URL`（默认 `/audio/mining-kernels.json`，已 .gitignore），按 `sha256.json` 的 `kernel-bank` 校验，对不上就不用。 |
+| `src/frontend/player/sound/kernels.ts` | 运行时取核 `NEXT_PUBLIC_MINING_KERNEL_URL`（默认 `/audio/mining-kernels.json`），按 `sha256.json` 的 `kernel-bank` 校验，对不上就不用。 |
 | `public/audio/mining-dsp.worklet.js` | 三份冻结 Worklet 原文按冻结页顺序拼接，单测逐字节核对。 |
 | `src/frontend/player/player.ts` | 两只 `<audio>`：直通元素永不进 Web Audio；处理元素 `crossOrigin=anonymous`，第一次需要时才建。挑元素看设置、浏览器能力和该源站本会话有没有被判过无 CORS。回退：处理元素拿到元数据前出错 → 判无 CORS，同地址同位置回直通（直通也出错就撤销判断、走原有续签）；context 起不来（自动播放限制）→ 回直通；Worklet/建图失败 → 回直通并可重试。处理中切 EQ、切 Hi-Res/Mining 只做缓变，不重取音源；直通中打开处理 → 同地址交给处理元素从当前位置接着放。load token、续签、稳定源恢复、一起听、媒体会话沿用原逻辑。 |
 | `src/frontend/lib/settings.ts` | 新增 `sound: 'original' \| 'mining'` 与 `eq: boolean`。Mining 只在 `quality = hires` 时成立，选任何具体档位即回到原声；EQ 是独立偏好，切档、切入口都不改它。旧的 `jyeffect/sky/dolby/jymaster` 偏好恢复为 Hi-Res 原声，EQ 照旧。默认 EQ 关。 |
@@ -76,8 +76,8 @@ node docs/mining-spatial/bench.mjs "<local>/Live-Room-Bass-AB.html"
 
 ### 交回 Codex 的事
 
-1. **核的上线**：把冻结页的 `bank` 原样放到部署的 `public/audio/mining-kernels.json`（或配 `NEXT_PUBLIC_MINING_KERNEL_URL`）。哈希必须是 `2c837afa…`，否则前端不用。核能否用于产品、署名和分发方式按你在上面写的，需要你和用户定；在那之前 Mining 卡显示「这台设备暂不可用」，其他三种状态照常可用。
-2. **真核基准**：拿本地冻结页跑 `bench.mjs` 和 `port-check.mjs`（后者把合成核换成真核也能跑，比对的是同一份核下移植与冻结版的差）。
+1. **核的发布**：`public/audio/mining-kernels.json` 随站点发布，署名见同目录的 `mining-kernels.NOTICE.txt`。
+2. **真核基准**：`node docs/mining-spatial/port-check.mjs` 校验发布核 SHA-256，并用七档采样率对照冻结图和产品图。也可另行用本地冻结页运行 `bench.mjs`。
 3. **真实 CDN 的 CORS**：处理元素用 `crossOrigin=anonymous` 直接加载播放地址。网易 CDN 及跳转后的地址若不给 `Access-Control-Allow-Origin`，前端会自动退回直通并提示，但 Mining/EQ 就用不上了。需要后端确认实际响应头，必要时考虑同源代理。
 4. **`level` 的真实性**：`netease-like.ts::toPlaySource` 会给裸 URL 回填请求档。前端现在只认响应里的 `level`，没有就显示「源档未确认」；回填的请求值会被当成已核实档位显示。建议后端在没有文件证据时不返回 `level`（或另给一个 `levelVerified`）。
 5. **响度**：处理模式沿用冻结的 0.70 主增益，直通是 1.0，所以从 Hi-Res 原声切到 Mining/EQ 会低约 3.1 dB。这是冻结试听的设置，不是产品响度配平；需要按曲库实测决定是否配平。

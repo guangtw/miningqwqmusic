@@ -72,6 +72,16 @@ const QA: { id: string; q: string; a: React.ReactNode }[] = [
     a: <p>绝大多数时候是。但它的意思是走网易云自己的链路，并不是逐首核对过录音，所以不能百分百保证。</p>,
   },
   {
+    id: 'mining',
+    q: 'Mining 声场的测量数据来自哪里？',
+    a: (
+      <p>
+        Mining 声场的卷积核基于 Bill Gardner / Keith Martin 的 MIT Compact KEMAR 测量数据，由项目处理生成。
+        Copyright 1994 MIT Media Laboratory。<a className="link" href="https://sound.media.mit.edu/resources/KEMAR.html">MIT Media Lab 数据来源</a>
+      </p>
+    ),
+  },
+  {
     id: 'device',
     q: '这些设置会跟着账号走吗？',
     a: <p>不会。「优先完整音源」只记在这台设备的这个浏览器里，换手机或换浏览器要重新选。「切回稳定音源」更短，只管当前这一首。</p>,

@@ -1,0 +1,9 @@
+Mining spatial audio kernel bank
+
+Derived from MIT Compact KEMAR 30° / 65° measurements with project processing.
+Bill Gardner / Keith Martin
+Copyright 1994 MIT Media Laboratory
+Source: https://sound.media.mit.edu/resources/KEMAR.html
+
+MIT makes the measurements available for research and commercial use with author attribution.
+SHA-256 (mining-kernels.json): 2c837afa6cd75dc0574f92344847d09112825fe88a5712f3940a8cd799279357

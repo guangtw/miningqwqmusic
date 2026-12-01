@@ -127,7 +127,58 @@ test('smart EQ runs through Web Audio when the CDN allows CORS, and toggling it 
   expect(requested).toEqual(['hires']);
 });
 
+test('the shipped kernel drives live Mining output across EQ changes and tracks', async ({ page }) => {
+  await prefs(page, { quality: 'hires', sound: 'mining', eq: true });
+  const requested = await backend(page);
+  await page.addInitScript(() => {
+    const connect = AudioNode.prototype.connect;
+    // Tap the existing final output. Keep the real destination connected throughout.
+    AudioNode.prototype.connect = function (...args: unknown[]) {
+      if (args[0] === this.context.destination) {
+        const analyser = this.context.createAnalyser();
+        Reflect.apply(connect, this, [analyser]);
+        Reflect.set(window, 'miningOutput', analyser);
+      }
+      return Reflect.apply(connect, this, args);
+    };
+  });
+  const kernelResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/audio/mining-kernels.json');
+  await play(page);
+  expect((await kernelResponse).ok()).toBe(true);
+  const panel = await openPanel(page);
+  const status = panel.locator('.q-sound');
+  const eq = panel.getByRole('switch', { name: '智能均衡' });
+  const checkOutput = async () => {
+    await expect.poll(() => page.evaluate(() => {
+      const analyser = Reflect.get(window, 'miningOutput') as AnalyserNode | undefined;
+      if (!analyser) return 0;
+      const samples = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(samples);
+      return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+    })).toBeGreaterThan(0.01);
+  };
+
+  await expect(status).toContainText('Mining 声场 + 智能均衡');
+  await checkOutput();
+  await eq.click();
+  await expect(status).toContainText('Mining 声场：正在这台设备上处理');
+  await checkOutput();
+  await eq.click();
+  await expect(status).toContainText('Mining 声场 + 智能均衡');
+  expect(requested).toEqual(['hires']);
+
+  const nextAudio = page.waitForResponse(res => new URL(res.url()).pathname === '/202.wav');
+  await panel.press('Escape');
+  await page.locator('footer.player').getByRole('button', { name: '下一首' }).click();
+  expect((await nextAudio).ok()).toBe(true);
+  await expect(page.locator('footer.player')).toContainText('第二首');
+  await expect((await openPanel(page)).locator('.q-sound')).toContainText('Mining 声场 + 智能均衡');
+  await checkOutput();
+  expect(requested).toEqual(['hires', 'hires']);
+});
+
 test('Mining without its kernel says so plainly and keeps playing the Hi-Res source', async ({ page }) => {
+  await page.route('**/audio/mining-kernels.json', route => route.fulfill({ status: 404 }));
   await prefs(page, { quality: 'hires', sound: 'mining', eq: false });
   const requested = await backend(page);
   await play(page);
@@ -139,14 +190,27 @@ test('Mining without its kernel says so plainly and keeps playing the Hi-Res sou
 });
 
 test('a CDN without CORS falls back to the passthrough player and keeps playing', async ({ page }) => {
-  await prefs(page, { quality: 'hires', eq: true });
-  await backend(page, { cors: false });
+  await prefs(page, { quality: 'hires', sound: 'mining', eq: true });
+  const requested = await backend(page, { cors: false });
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      Reflect.set(window, 'lastPlayedMedia', this);
+      return play.call(this);
+    };
+  });
   await play(page);
   const panel = await openPanel(page);
   await expect(panel.locator('.q-sound')).toContainText('这首的音源不允许本机处理，按原声播放', { timeout: 10000 });
   await expect(page.locator('.q-chip-dsp')).toHaveCount(0);
-  // 直通在放：播放键是「暂停」，进度在走
   await expect(page.locator('footer.player').getByRole('button', { name: '暂停' })).toBeVisible();
+  await expect.poll(() => page.evaluate((expectedSrc) => {
+    const media = Reflect.get(window, 'lastPlayedMedia') as HTMLMediaElement | undefined;
+    return media?.currentSrc === expectedSrc && media.crossOrigin === null && !media.paused
+      ? media.currentTime
+      : 0;
+  }, bareOrigin + '/201.wav')).toBeGreaterThan(0.25);
+  expect(requested).toEqual(['hires']);
 });
 
 test('a playback response without a level is shown as unconfirmed, not as the requested tier', async ({ page }) => {

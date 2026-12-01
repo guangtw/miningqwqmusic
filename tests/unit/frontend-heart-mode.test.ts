@@ -264,3 +264,70 @@ it('continues after a reload for the same account', async () => {
   expect(again.heart.heartStore.get().phase).not.toBe('off');
   expect(again.heart.heartStore.get().origins['21']).toMatchObject({ kind: 'discovery' });
 });
+
+it.each([429, 503])('bounds sustained %s without favorites and restores playback when the queue ends', async (status) => {
+  const { ApiError } = await import('@/src/frontend/api');
+  const { player, heart } = await setup();
+  f.similar.mockRejectedValue(new ApiError('busy', 2003, status, undefined, true, 2));
+  player.playList([song('1'), song('2')]);
+  await flush();
+  const loads = f.source.mock.calls.length;
+  heart.startHeartbeat();
+  await flush();
+  const during = await Promise.all([heart.refill(), heart.refill()]);
+  expect(during).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(12000);
+  await Promise.all([heart.refill(), heart.refill()]);
+  expect(f.similar).toHaveBeenCalledTimes(2);
+  expect(f.toast.mock.calls.filter(([m]) => m.includes('推荐服务'))).toHaveLength(1);
+  expect(heart.heartStore.get().phase).toBe('on');
+  expect(f.source).toHaveBeenCalledTimes(loads);
+  expect(player.currentTrack()?.id).toBe('1');
+  expect(player.playerStore.get().playing).toBe(true);
+  player.next(true);
+  await flush();
+  expect(heart.heartStore.get().phase).toBe('off');
+  expect(ids(player.playerStore.get().queue)).toEqual(['1', '2']);
+  expect(player.currentTrack()?.id).toBe('2');
+  f.similar.mockResolvedValue(group('2', [song('3'), song('4')]));
+  heart.startHeartbeat();
+  await flush();
+  expect(ids(player.playerStore.get().queue)).toEqual(['2', '3', '4']);
+});
+
+it.each(['stop', 'replace', 'account'] as const)('drops pending retry on %s', async (cancel) => {
+  const { ApiError } = await import('@/src/frontend/api');
+  const { player, heart, account } = await setup();
+  f.similar.mockRejectedValue(new ApiError('busy', 2003, 503, undefined, true, 1));
+  player.playList([song('1'), song('2')]);
+  await flush();
+  heart.startHeartbeat();
+  await flush();
+  if (cancel === 'stop') heart.stopHeartbeat();
+  if (cancel === 'replace') player.playList([song('6')]);
+  if (cancel === 'account') account.authStore.set({ user: { id: 'new' } as never });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(f.similar).toHaveBeenCalledTimes(1);
+  expect(heart.heartStore.get().phase).toBe('off');
+  expect(ids(player.playerStore.get().queue)).toEqual(cancel === 'replace' ? ['6'] : ['1', '2']);
+});
+
+it('restores the original queue if the seed ends during the last retry', async () => {
+  const { ApiError } = await import('@/src/frontend/api');
+  const { player, heart } = await setup();
+  const error = new ApiError('busy', 2003, 503, undefined, true, 1);
+  let reject!: (e: Error) => void;
+  f.similar.mockRejectedValueOnce(error).mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+  player.playList([song('1'), song('2')]);
+  await flush();
+  heart.startHeartbeat();
+  await vi.advanceTimersByTimeAsync(1200);
+  player.next(true);
+  await heart.refill();
+  expect(f.similar).toHaveBeenCalledTimes(2);
+  reject(error);
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(f.similar).toHaveBeenCalledTimes(2);
+  expect(player.currentTrack()?.id).toBe('2');
+  expect(heart.heartStore.get().phase).toBe('off');
+});

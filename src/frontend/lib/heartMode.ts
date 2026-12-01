@@ -50,6 +50,8 @@ interface Session {
   /** 本轮主动切掉的、音源失败的：都不再排进来 */
   skipped: Track[];
   failed: Track[];
+  /** 同一次限流最多自动补查一次；连续失败就只放现有队列。 */
+  backoff?: { until: number; blocked: boolean };
   phase: 'on' | 'drained';
   origins: Record<string, HeartOrigin>;
 }
@@ -67,7 +69,7 @@ let session: Session | null = null;
 /** 会话代号：关掉、重开、换账号、进一起听都会加一，迟到的响应据此丢弃 */
 let generation = 0;
 let controller: AbortController | null = null;
-let coolUntil = 0;
+let providerRetryAt = 0;
 let coolTimer: ReturnType<typeof setTimeout> | undefined;
 /** 顺序播放已经停在队尾，等补到歌就接着放 */
 let waitingAtEnd = false;
@@ -106,6 +108,7 @@ function cancelInFlight() {
   controller?.abort();
   controller = null;
   clearTimeout(coolTimer);
+  coolTimer = undefined;
   filling = false;
   waitingAtEnd = false;
 }
@@ -187,6 +190,15 @@ export const heartbeatOn = () => !!session;
 const isBusy = (e: unknown) =>
   e instanceof ApiError && (e.status === 429 || e.status === 503 || e.code === 2002 || e.code === 2003);
 
+/** 队列有余量时不急着补。同一轮等待只有一个定时器；退出后旧回调不再生效。 */
+function wakeAfter(s: Session, ms: number) {
+  if (coolTimer !== undefined) return;
+  coolTimer = setTimeout(() => {
+    coolTimer = undefined;
+    if (session === s) void refill();
+  }, Math.min(ms + 50, 2_147_483_647));
+}
+
 function excluded(s: Session): Track[] {
   return [...playerStore.get().queue, ...s.skipped, ...s.failed];
 }
@@ -197,7 +209,9 @@ export async function refill(): Promise<void> {
   if (!s || s.phase !== 'on' || filling || roomFollower()) return;
   const { queue, index } = playerStore.get();
   if (queue.length - 1 - index >= LOOKAHEAD) return;
-  if (Date.now() < coolUntil) return;
+  if (s.backoff?.blocked) return;
+  const waitLeft = Math.max(providerRetryAt, s.backoff?.until ?? 0) - Date.now();
+  if (waitLeft > 0) return wakeAfter(s, waitLeft);
 
   const epoch = ++generation;
   controller = new AbortController();
@@ -233,14 +247,17 @@ export async function refill(): Promise<void> {
         added = picks.length;
       }
       if (busy) {
-        // 冷却：按服务端给的时间暂停补歌，到点只再试一次
         const wait = Math.max(1, (busy as ApiError).retryAfterSeconds ?? COOLDOWN_FALLBACK_S) * 1000;
-        coolUntil = Date.now() + wait;
-        clearTimeout(coolTimer);
-        coolTimer = setTimeout(() => void refill(), wait + 50);
-        if (!added) toast(`推荐服务有点忙，${Math.ceil(wait / 1000)} 秒后再接着找歌。`);
+        providerRetryAt = Date.now() + wait;
+        const retrying = !!s.backoff;
+        s.backoff = { until: providerRetryAt, blocked: retrying };
+        if (!retrying) {
+          wakeAfter(s, wait);
+          if (!added) toast(`推荐服务有点忙，${Math.ceil(wait / 1000)} 秒后再试一次。`);
+        }
         break;
       }
+      delete s.backoff;
       if (!seeds.length && !picks.length) {
         s.phase = 'drained';
         break;
@@ -257,8 +274,16 @@ export async function refill(): Promise<void> {
   if (added && waitingAtEnd) {
     waitingAtEnd = false;
     next(true);
-  } else if (s.phase === 'drained' && waitingAtEnd) finishRound();
+  } else if (s.backoff?.blocked && waitingAtEnd) resumeSavedQueue();
+  else if (s.phase === 'drained' && waitingAtEnd) finishRound();
   else if (added) void refill();
+}
+
+// 上游仍然繁忙不等于候选听完了。自然播到队尾时，把控制权还给原队列。
+function resumeSavedQueue() {
+  stopHeartbeat({ quiet: true });
+  const { queue, index, mode } = playerStore.get();
+  if (index >= 0 && (index + 1 < queue.length || mode !== 'order')) next(true);
 }
 
 function finishRound() {
@@ -273,6 +298,7 @@ onQueueEvent((e) => {
   if (!s) return;
   if (e.type === 'replace') return stopHeartbeat({ restore: false });
   if (e.type === 'end') {
+    if (s.backoff?.blocked) return resumeSavedQueue();
     if (s.phase === 'drained' || roomFollower()) return finishRound();
     waitingAtEnd = true;
     return void refill();
@@ -321,5 +347,6 @@ listenStore.subscribe(() => {
   if (restored?.anchor && sameUser && queue.some((t) => t.id in (restored.origins ?? {}))) {
     session = restored;
     publish();
+    if (restored.backoff && !restored.backoff.blocked) queueMicrotask(() => void refill());
   } else if (restored) publish();
 }

@@ -6,7 +6,7 @@ export function originText(o: HeartOrigin | undefined): string | null {
   if (!o) return null;
   if (o.kind === 'start') return '心动起点';
   if (o.kind === 'favorite') return '已收藏';
-  return o.seedName ? `因为你听了《${o.seedName}》` : '心动推荐';
+  return o.seedName ? `和《${o.seedName}》相似` : '心动推荐';
 }
 
 /** 心动模式里这首歌的来历：起点、唱片架上的熟歌，或因为哪首歌发现的 */

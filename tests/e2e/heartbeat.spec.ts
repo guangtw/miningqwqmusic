@@ -30,7 +30,7 @@ function wav() {
   return out;
 }
 
-async function backend(page: Page, opts: { busy?: number } = {}) {
+async function backend(page: Page, opts: { busy?: number; noFavorites?: boolean } = {}) {
   const calls: string[] = [];
   /** 前几次相似曲请求回 503 */
   let busy = opts.busy ?? 0;
@@ -63,9 +63,9 @@ async function backend(page: Page, opts: { busy?: number } = {}) {
   await page.addInitScript((fav) => {
     if (sessionStorage.getItem('hb-seeded')) return;
     sessionStorage.setItem('hb-seeded', '1');
-    localStorage.setItem('cph.library', JSON.stringify({ favorites: { [fav.id]: fav }, favoriteOrder: [fav.id], recent: [], revision: 0 }));
+    localStorage.setItem('cph.library', JSON.stringify({ favorites: fav ? { [fav.id]: fav } : {}, favoriteOrder: fav ? [fav.id] : [], recent: [], revision: 0 }));
     localStorage.setItem('cph.settings.v2', JSON.stringify({ npMode: 'classic' }));
-  }, favorite);
+  }, opts.noFavorites ? null : favorite);
   return calls;
 }
 
@@ -95,12 +95,13 @@ test('turns on from the playing song, mixes discoveries and restores the queue o
   await page.getByRole('button', { name: /播放队列/ }).click();
   const drawer = page.getByRole('complementary', { name: '播放队列' });
   await expect(drawer.locator('.hb-bar')).toContainText('从《夜间列车》出发');
-  await expect(drawer.locator('.q-item').nth(1)).toContainText('因为你听了《夜间列车》');
+  await expect(drawer.locator('.q-item').nth(1)).toContainText('和《夜间列车》相似');
   await expect(drawer.locator('.q-item').nth(2)).toContainText('已收藏');
+  await expect(drawer.locator('.q-item').nth(3)).toContainText('和《旧日航线》相似');
   await drawer.getByRole('button', { name: '关闭' }).click();
 
   await page.getByRole('button', { name: '下一首' }).first().click();
-  await expect(page.locator('.np-heart-note')).toHaveText('因为你听了《夜间列车》');
+  await expect(page.locator('.np-heart-note')).toHaveText('和《夜间列车》相似');
   await page.locator('.np-heart').click();
   await expect(page.locator('.t-heart')).toHaveCount(0);
   // 正在放的发现曲插在原来那首后面，接着放原队列
@@ -124,4 +125,20 @@ test('waits for Retry-After when the recommender is busy, then asks once', async
   await expect.poll(() => queueIds(page), { timeout: 6000 }).toEqual(['101', '201', '301', '303']);
   await page.waitForTimeout(1000);
   expect(calls).toEqual(['101', '201', '101', '201']);
+});
+
+test('a listener with no favorites can exit after two busy responses without losing the playing song', async ({ page }) => {
+  const calls = await backend(page, { busy: Infinity, noFavorites: true });
+  await page.goto('/#/playlist/p1');
+  await page.getByRole('button', { name: '放上唱机' }).first().click();
+  await expect.poll(() => queueIds(page)).toEqual(['101', '102', '103']);
+  await page.getByRole('button', { name: '心动' }).first().click();
+  await expect.poll(() => calls.length, { timeout: 7000 }).toBe(2);
+  await page.waitForTimeout(3550);
+  expect(calls).toEqual(['101', '101']);
+  await expect.poll(() => queueIds(page)).toEqual(['101']);
+  await page.getByRole('button', { name: '打开正在播放' }).first().click();
+  await page.locator('.np-heart').click();
+  await expect.poll(() => queueIds(page)).toEqual(['101', '102', '103']);
+  await expect(page.locator('.t-heart')).toHaveCount(0);
 });

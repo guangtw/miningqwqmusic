@@ -18,13 +18,13 @@ export interface Settings {
   theme: Theme;
   /** 尊重系统「减少动态效果」之外，用户也可以手动关掉大部分动画 */
   motion: 'full' | 'reduced';
-  /** 正在播放页：沉浸舞台（默认）或普通唱机页 */
+  /** 正在播放页：普通唱机页（默认）或沉浸播放 */
   npMode: 'immersive' | 'classic';
 }
 
 const KEY = 'cph.settings.v2';
 
-const defaults: Settings = { quality: defaultQuality, sound: 'original', eq: false, preferUnblock: false, theme: 'auto', motion: 'full', npMode: 'immersive' };
+const defaults: Settings = { quality: defaultQuality, sound: 'original', eq: false, preferUnblock: false, theme: 'auto', motion: 'full', npMode: 'classic' };
 
 /** 环绕声、母带这几档前端不再提供：旧偏好恢复为 Hi-Res 原声，EQ 偏好照旧 */
 export const RETIRED_QUALITIES: readonly PlayQualityLevel[] = ['jyeffect', 'sky', 'dolby', 'jymaster'];

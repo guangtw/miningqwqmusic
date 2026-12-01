@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { coverOf, hasId } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
-import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
+import { closeTopSoft, dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
@@ -65,8 +65,8 @@ export function NowPlaying() {
     const t = setTimeout(() => setGlows((p) => p.filter((g) => g.phase !== 'out')), 1300);
     return () => clearTimeout(t);
   }, [glows]);
-  // 沉浸舞台是默认样子；用户切回普通唱机页后记住
-  const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode !== 'classic', () => !localOnly);
+  // 未设置模式时使用普通唱机；切换后沿用已保存的模式
+  const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode === 'immersive', () => false);
   useEffect(() => {
     const root = document.documentElement;
     if (open && immersive && track) root.dataset.immersive = '';
@@ -225,7 +225,7 @@ export function NowPlaying() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || uiStore.get().menu || more) return;
+      if (e.key !== 'Escape' || uiStore.get().menu || more || closeTopSoft()) return;
       if (focus) exitFocus();
       else toggleNowPlaying(false);
     };
@@ -250,12 +250,12 @@ export function NowPlaying() {
 
   return (
     <section
-      className={`nowplaying ${open ? 'open' : ''} ${focus ? 'np-focus' : ''} ${returning ? 'np-return' : ''} ${immersive && track ? 'np-immersive' : ''}`}
+      className={`nowplaying ${open ? 'open' : ''} ${focus ? 'np-focus' : ''} ${returning ? 'np-return' : ''}`}
       aria-label="正在播放"
       aria-hidden={!open}
       ref={panelRef}
     >
-      {/* 沉浸舞台（默认）：整页换成 WebGL 舞台，普通唱机页的内容一概不挂 */}
+      {/* 沉浸播放与普通唱机共用此面板的入口及返回记录。 */}
       {immersive && track && <Immersive open={open} />}
       {/* 整页铺一层放大、虚化的封面，颜色比光斑更饱满；封面只取小图，反正要糊掉 */}
       {!immersive && track && artUrl && (
@@ -288,7 +288,7 @@ export function NowPlaying() {
           </span>
         )}
         <span className="np-head-tools">
-          {!localOnly && <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸舞台">
+          {!localOnly && <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸播放">
             <Icon name="pulse" /> 沉浸
           </button>}
           <button className="btn ghost" onClick={close}>

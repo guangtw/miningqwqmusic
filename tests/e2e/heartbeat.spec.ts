@@ -102,6 +102,12 @@ test('turns on from the playing song, mixes discoveries and restores the queue o
 
   await page.getByRole('button', { name: '下一首' }).first().click();
   await expect(page.locator('.np-heart-note')).toHaveText('和《夜间列车》相似');
+  await page.getByRole('button', { name: '沉浸', exact: true }).click();
+  const immersion = page.getByRole('region', { name: '沉浸播放' });
+  await expect(immersion.locator('.heart-note')).toHaveText('和《夜间列车》相似');
+  await expect(immersion.getByRole('button', { name: '暂停' })).toBeAttached();
+  await immersion.getByRole('button', { name: '普通', exact: true }).click();
+  await expect(page.locator('.np-heart-note')).toHaveText('和《夜间列车》相似');
   await page.locator('.np-heart').click();
   await expect(page.locator('.t-heart')).toHaveCount(0);
   // 正在放的发现曲插在原来那首后面，接着放原队列

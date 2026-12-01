@@ -51,9 +51,6 @@ export const api = {
     track: '/api/music/track/:id',
     playUrl: '/api/music/track/:id/play-url',
     lyric: '/api/music/track/:id/lyric',
-    /** 节拍表（契约见 docs/beat-map-contract.md）；没部署时前端自己算 */
-    beats: '/api/music/track/:id/beats',
-    /** 心动模式：单个种子的相似曲（最多 5 首） */
     similar: '/api/music/track/:id/similar',
     qualityOptions: '/api/music/track/:id/quality-options',
     insight: '/api/music/track/:id/insight',

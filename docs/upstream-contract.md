@@ -30,9 +30,24 @@
 
 ## 4. 歌词
 
-- 推荐路径：`/lyric`
-- 请求参数：`id`
-- 典型响应字段：`lrc.lyric`（LRC 文本）
+前端从 `GET /api/music/track/{id}/lyric` 读取歌词。`src/lib/music/providers/netease-like.ts` 中的 `getTrackLyric` 默认先向配置的私有音乐源请求 `/lyric/new?id=…`。`MUSIC_SOURCE_LYRIC_PREFER_NEW=false` 会交换它与 `/lyric` 的顺序，两条路径均可配置。首选接口请求失败并由 `requestSafe` 返回空值时才尝试另一条路径。取消或上游限流按现有策略处理。首选接口成功但只有逐行歌词时，直接使用该响应。
+
+- `lrc.lyric` 给出行时间和原文，`tlyric.lyric` 与 `romalrc.lyric` 提供独立的译文与罗马音。`yrc.lyric` 是可选字段。行头 `[起点,时长]` 和词段 `(起点,时长,标志)文字` 均使用毫秒，词段起点相对音轨开头。客户端使用 `lines[].words[]` 中的 `text`、`startMs`、`endMs`，结束时刻为起点加时长。
+- `NeteaseLikeAdapter` 的 `request` 和 `src/lib/music/request-coordinator.ts` 在进程内共享上游响应，按私有源地址和凭据隔离，再按完整 URL 区分接口与歌曲 ID。成功的歌词响应新鲜期为 6 小时，其后 18 小时可先读旧值并在后台刷新。缓存中已有的原始 YRC 可直接解析，只有 LRC 的旧值仍按行显示。`src/frontend/api/http.ts` 用 `no-store` 读取本站 API，基线的 `public/sw.js` 跳过 `/api/`。
+- 词段时间描述音乐源标注的这版录音。解析器和播放器均不分析人声波形。不同剪辑、翻唱或现场版可以有相同歌词和近似时长。若上游把错误标注挂到同一曲目 ID，即使表面字段一致，也不能据此验证演唱对齐。
+
+### 从源时间到两种播放页
+
+1. `src/lib/music/netease-lyrics.ts` 读取起点、持续时间及 `[offset:]`，分开片头署名与唱词。有普通 LRC 时，对相同原文在前后 350 毫秒内做双向唯一匹配，并校验相邻行的最终顺序。匹配成功的行带上词段，原译文、罗马音随行时间关联。缺少普通 LRC 时，可直接显示同一曲目的 YRC。
+2. `src/frontend/components/NowPlaying.tsx` 校验当前曲目 ID。`src/frontend/lib/lrc.ts` 只为本站识别为 `primary` 的全曲使用词段。目录与媒体时长的容差为目录时长的 2%，下限 2 秒、上限 5 秒。替代音源、试听、来源不明或超出容差时，逐行显示。
+3. 普通唱机在现有歌词文字上按每个词段独立计算点亮比例。`src/frontend/components/Immersive.tsx` 将同一时间轴交给 `src/frontend/immersive/stage.ts` 和 `lyrics.ts`，后者将当前词段映射到原有字片。播放器媒体时钟决定词段内的进度。词与词之间保持上一个完成位置。多字词内部的点亮根据整段时长过渡，数据只精确到源端实际标注的粒度。无 WebGL 时保留可读的当前行与译文。
+
+### 格式依据
+
+- 歌词接口按歌曲 ID 获取源端已有的数据，该项目的接口文档给出可选字段 `yrc.lyric`、逐词标注和 JSON 歌手／制作署名的示例。[API 实现](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/blob/23d9e9d7ee5dfeccfc3b15916ccd9da1f76d3ea4/module/lyric_new.js#L4-L16) · [字段文档](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/blob/23d9e9d7ee5dfeccfc3b15916ccd9da1f76d3ea4/public/docs/home.md#L1508-L1556)
+- AMLL 的格式对照区分普通 LRC 和逐词 YRC。其 YRC 读取器也以词段本身的起点和时长求词末。[格式对照](https://github.com/amll-dev/applemusic-like-lyrics/blob/4d8e0270e95c49cb061599de9d08ecf93c0147eb/packages/lyric/README.md#L41-L50) · [YRC 时间处理](https://github.com/amll-dev/applemusic-like-lyrics/blob/4d8e0270e95c49cb061599de9d08ecf93c0147eb/packages/lyric/src/formats/yrc.ts#L47-L80)
+- Mineradio 的视觉参考将逐词数据与普通行区分处理，oirge 的版本记录另列 KRC 词时间相对行首的规则。本项目继续使用仓库内原有唱机和舞台组件。[原视觉参考](https://github.com/XxHuberrr/Mineradio-paused/blob/649c787d22fd283b5431899eca3ee6a509319247/public/js/modules/06-lyrics/00-lyrics-fetch-parse.js#L273-L283) · [oirge 的多格式说明](https://github.com/oirge/Mineradio/blob/70dd16a18e16e92d8062a9ab5ecfe51d72134365/CHANGELOG.md#L647-L657)
+- 独立对照的 Lyricify 样本同时包含 JSON 署名、零时长的标点和同一毫秒开始的下一词。本项目据此处理边界，测试使用自行编写的合成歌词。[Lyricify YRC 样本](https://github.com/WXRIW/Lyricify-Lyrics-Helper/blob/3fc579b029c24a1f54ebb2fd002ee3624c85c7e7/Lyricify.Lyrics.Demo/RawLyrics/YrcDemo.txt#L1-L5)
 
 ## 5. 歌单详情
 

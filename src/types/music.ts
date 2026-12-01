@@ -85,9 +85,17 @@ export type PlaySource = {
   ttlSeconds?: number;
 };
 
+export type LyricWord = {
+  text: string;
+  /** Absolute media timestamps, in milliseconds. */
+  startMs: number;
+  endMs: number;
+};
+
 export type LyricLine = {
   timeMs: number;
   text: string;
+  words?: LyricWord[];
 };
 
 export type TrackLyric = {

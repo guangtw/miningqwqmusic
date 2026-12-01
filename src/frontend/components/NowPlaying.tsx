@@ -6,7 +6,7 @@ import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
 import { useBakedArt } from '../lib/bakedArt';
-import { activeLineIndex, displayLines, isUnsynced, lineProgress, splitCredits } from '../lib/lrc';
+import { activeLineIndex, canUseWordTiming, displayLines, isUnsynced, splitCredits, wordProgress } from '../lib/lrc';
 import { tweenScroll, useFrame, useMedia } from '../lib/motion';
 import { heartStore, startHeartbeat, stopHeartbeat } from '../lib/heartMode';
 import { getSettings, motionEnabled, subscribeSettings, updateSettings } from '../lib/settings';
@@ -29,9 +29,6 @@ import { QualityMenu } from './QualityMenu';
 import { SourceRecovery } from './SourceRecovery';
 import { Turntable } from './Turntable';
 
-/** 歌词提前一点点亮，唱到时刚好在中间 */
-const LEAD_MS = 220;
-
 export function NowPlaying() {
   const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const open = useStore(uiStore, (s) => s.nowPlaying);
@@ -39,7 +36,8 @@ export function NowPlaying() {
   const index = useStore(playerStore, (s) => s.index);
   const total = useStore(playerStore, (s) => s.queue.length);
   const playing = useStore(playerStore, (s) => s.playing);
-  const lyric = useStore(playerStore, (s) => s.lyric);
+  const lyric = useStore(playerStore, (s) => s.lyric?.trackId === currentTrack(s)?.id ? s.lyric : null);
+  const allowWords = useStore(playerStore, (s) => canUseWordTiming(s, currentTrack(s)?.durationMs ?? 0));
   const heart = useStore(heartStore, (s) => s.phase !== 'off');
   const position = useStore(playerStore, (s) => s.position);
   const tint = useTint(track ? coverOf(track) : undefined);
@@ -128,7 +126,7 @@ export function NowPlaying() {
   const peek = narrow && !focus;
 
   // 开头的作词、作曲等署名拆出来，放在歌名下面；歌词里只留唱的部分
-  const { credits, lines } = useMemo(() => splitCredits(displayLines(lyric)), [lyric]);
+  const { credits, lines } = useMemo(() => splitCredits(displayLines(lyric, allowWords)), [lyric, allowWords]);
   const unsynced = isUnsynced(lines);
   const [active, setActive] = useState(-1);
   const listRef = useRef<HTMLDivElement>(null);
@@ -176,29 +174,24 @@ export function NowPlaying() {
     [],
   );
 
-  // 当前这句按演唱进度从左往右点亮：直接改这一行的 CSS 变量，不走 React 渲染
-  const paint = (i: number, t: number) => {
-    const el = listRef.current?.children[i] as HTMLElement | undefined;
-    el?.style.setProperty('--p', `${(lineProgress(lines, i, t) * 100).toFixed(1)}%`);
+  // CSS 的点亮边界落在每个词自己的字形宽度内，换行和字体宽窄都不需要估算。
+  const syncLyric = () => {
+    if (!open || immersive || view !== 'lyrics') return;
+    const t = playing ? audioTime() : position;
+    const i = unsynced ? -1 : activeLineIndex(lines, t);
+    setActive(i);
+    const words = lines[i]?.words;
+    const row = listRef.current?.children[i];
+    if (!words || !row) return;
+    for (let w = 0; w < words.length; w++) {
+      const el = row.children[w] as HTMLElement | undefined;
+      if (!el) break;
+      const fill = `${(wordProgress(words[w], t) * 100).toFixed(1)}%`;
+      if (el.style.getPropertyValue('--p') !== fill) el.style.setProperty('--p', fill);
+    }
   };
-
-  // 每帧算当前行，只有换行时才触发渲染
-  useFrame(() => {
-    if (unsynced || !lines.length) return;
-    const t = (playing ? audioTime() : position) + LEAD_MS;
-    const i = activeLineIndex(lines, t);
-    setActive((prev) => (prev === i ? prev : i));
-    paint(i, t);
-  }, open && playing && !immersive);
-
-  useEffect(() => {
-    if (open && !playing && !unsynced) {
-      const t = position + LEAD_MS;
-      const i = activeLineIndex(lines, t);
-      setActive(i);
-      paint(i, t);
-    } else if (!open || !playing) setActive(unsynced ? -1 : activeLineIndex(lines, position + LEAD_MS));
-  }, [open, playing, position, lines, unsynced]); // eslint-disable-line react-hooks/exhaustive-deps
+  useFrame(syncLyric, open && playing && !immersive && view === 'lyrics');
+  useEffect(syncLyric, [open, immersive, view, playing, position, lines, unsynced]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 当前行滚到歌词框 42% 处（遮罩渐隐区之下、视觉中心略偏上）；手机上只露两行时顶在第一行。
   // 用户刚手动滚过的话先不抢。刚打开面板、刚换歌、刚切换全屏时直接定位，不从顶部滚下来
@@ -256,7 +249,7 @@ export function NowPlaying() {
       ref={panelRef}
     >
       {/* 沉浸播放与普通唱机共用此面板的入口及返回记录。 */}
-      {immersive && track && <Immersive open={open} />}
+      {immersive && track && <Immersive open={open} lines={lines} hasLyric={!!lyric} />}
       {/* 整页铺一层放大、虚化的封面，颜色比光斑更饱满；封面只取小图，反正要糊掉 */}
       {!immersive && track && artUrl && (
         <div
@@ -490,7 +483,7 @@ const LyricLines = memo(function LyricLines({
           role="button"
           tabIndex={0}
           className={`lyric-line ${i === active ? 'active' : ''} ${i < active ? 'past' : ''} ${i === armed ? 'armed' : ''}`}
-          style={{ '--d': active < 0 ? 3 : Math.min(5, Math.abs(i - active)) } as React.CSSProperties}
+          style={{ '--d': active < 0 ? 3 : Math.min(5, Math.abs(i - active)), '--p': l.words?.length ? '0%' : '100%' } as React.CSSProperties}
           onClick={() => on.tap(i)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -498,7 +491,7 @@ const LyricLines = memo(function LyricLines({
             if (!unsynced) on.seekTo(l.timeMs, false);
           }}
         >
-          <span>{l.text}</span>
+          {l.words?.length ? l.words.map((word, j) => <span key={j}>{word.text}</span>) : <span>{l.text}</span>}
           {i === armed && (
             <button
               className="lyric-go"

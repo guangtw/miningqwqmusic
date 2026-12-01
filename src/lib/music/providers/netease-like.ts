@@ -4,7 +4,7 @@ import { fetchWithRetry } from "@/src/lib/http";
 import { getMusicRequestCoordinator, MusicRequestCoordinator } from "@/src/lib/music/request-coordinator";
 import { musicContext, requestContext, spendRequestBudget } from "@/src/lib/music/request-context";
 import { decodeCommentCursor, normalizeTrackComments } from "@/src/lib/music/comments";
-import { parseLyric } from "@/src/lib/lyrics";
+import { companionLyrics, neteaseLyricTimeline } from "@/src/lib/music/netease-lyrics";
 import type { ArtistSearchInput, MusicSourceAdapter, TrackSearchInput } from "@/src/lib/music/adapter";
 import type {
   AlbumDetail,
@@ -1117,21 +1117,28 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       raw = await this.requestSafe<AnyRecord>(fallbackPath, { id: trackId });
     }
 
-    const lrc = asObject(raw?.lrc);
-    const tlyric = asObject(raw?.tlyric);
-    const klyric = asObject(raw?.romalrc);
-    const base = asString(lrc.lyric) ?? "";
-    const translated = asString(tlyric.lyric) ?? "";
-    const karaoke = asString(klyric.lyric) ?? "";
+    const responseId = asIdString(raw?.songId ?? raw?.id);
+    if (responseId !== undefined && responseId !== trackId) return { trackId, lines: [] };
+
+    const base = asString(asObject(raw?.lrc).lyric) ?? "";
+    const yrc = asObject(raw?.yrc);
+    const yrcId = asIdString(yrc.songId);
+    const matchingYrc = yrcId === undefined || yrcId === trackId;
+    const timed = matchingYrc ? asString(yrc.lyric) ?? "" : "";
+    const { lines, retimed } = neteaseLyricTimeline(base, timed);
+    const translation = asString(asObject(raw?.tlyric).lyric);
+    const romanization = asString(asObject(raw?.romalrc).lyric);
+    const translated = translation ?? (matchingYrc ? asString(asObject(raw?.ytlrc).lyric) : undefined) ?? "";
+    const karaoke = romanization ?? (matchingYrc ? asString(asObject(raw?.yromalrc).lyric) : undefined) ?? "";
 
     return {
       trackId,
       raw: base,
-      lines: parseLyric(base),
+      lines,
       translatedRaw: translated || undefined,
-      translatedLines: translated ? parseLyric(translated) : undefined,
+      translatedLines: companionLyrics(translated, translation ? retimed : undefined),
       karaokeRaw: karaoke || undefined,
-      karaokeLines: karaoke ? parseLyric(karaoke) : undefined
+      karaokeLines: companionLyrics(karaoke, romanization ? retimed : undefined)
     };
   }
 

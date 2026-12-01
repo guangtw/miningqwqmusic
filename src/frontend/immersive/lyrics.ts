@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { LyricLine } from '../api/types';
+import { wordProgress } from '../lib/lrc';
 
 /**
  * 3D 歌词：每一行是一组「字片」，真实地摆在场景里——沿一段朝观众弯的弧排开，
@@ -13,7 +15,7 @@ uniform float uTime;
 uniform float uEnterAt;
 uniform float uExitAt;
 uniform float uProgress;
-uniform float uCount;
+uniform float uLineActive;
 uniform float uSinging;
 uniform float uCurve;
 uniform float uBeat;
@@ -21,7 +23,7 @@ uniform float uBlur;
 
 attribute vec4 aLayout;  // 字中心 x、y（行内，弯曲前），字片宽、高
 attribute vec4 aUV;      // u0 v0 u1 v1
-attribute vec3 aIdx;     // 字序、所属段（0 原文 / 1 副行）、该段字数
+attribute vec2 aIdx;     // 字序、所属段（0 原文 / 1 副行）
 
 varying vec2 vUV;
 varying float vSung;
@@ -35,11 +37,11 @@ float inCubic(float t) { return t * t * t; }
 void main() {
   float i = aIdx.x;
   float sub = aIdx.y;
-  // 副行按原文的进度等比点亮
-  float prog = sub > 0.5 ? uProgress / max(uCount, 1.0) * aIdx.z : uProgress;
-  float p = prog - i;
-  float sung = clamp(p, 0.0, 1.0);
-  float crest = exp(-pow(p - 0.5, 2.0) * 2.2) * uSinging * (1.0 - sub * 0.6);
+  // 副行没有独立的演唱时间，随整句点亮。
+  float p = uProgress - i;
+  float sung = sub > 0.5 ? uLineActive : clamp(p, 0.0, 1.0);
+  float dist = p - 0.5;
+  float crest = exp(-dist * dist * 2.2) * uSinging * (1.0 - sub);
 
   float tE = clamp((uTime - uEnterAt - i * 0.032 - sub * 0.18) / 0.75, 0.0, 1.0);
   float e = outCubic(tE);
@@ -103,6 +105,7 @@ void main() {
 
 export interface RunSpec {
   text: string;
+  words?: LyricLine['words'];
   /** CSS font shorthand 里除字号以外的部分，如 "600" 或 "italic 500" */
   weight: string;
   family: string;
@@ -114,7 +117,6 @@ interface Glyph {
   ch: string;
   run: number;
   idx: number;
-  runLen: number;
   /** 画布上的位置（含留白） */
   sx: number;
   sy: number;
@@ -157,7 +159,8 @@ function wrap(chars: string[], widths: number[], maxW: number): number[] {
 export class LyricLine3D {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   readonly uniforms: Record<string, THREE.IUniform>;
-  readonly count: number;
+  private readonly count: number;
+  private readonly cues: { word: NonNullable<LyricLine['words']>[number]; firstGlyph: number; glyphCount: number }[];
   readonly width: number;
   readonly height: number;
   private readonly texture: THREE.CanvasTexture;
@@ -184,7 +187,7 @@ export class LyricLine3D {
         let wx = 0;
         for (let i = start; i < end; i++) {
           const w = advPx[i] * toWorld;
-          row.push({ ch: chars[i], run: r, idx: i, runLen: chars.length, sx: 0, sy: 0, sw: advPx[i] + PAD * 2, sh: px * 1.3 + PAD * 2, x: wx + w / 2, y: 0, w: (advPx[i] + PAD * 2) * toWorld, h: (px * 1.3 + PAD * 2) * toWorld });
+          row.push({ ch: chars[i], run: r, idx: i, sx: 0, sy: 0, sw: advPx[i] + PAD * 2, sh: px * 1.3 + PAD * 2, x: wx + w / 2, y: 0, w: (advPx[i] + PAD * 2) * toWorld, h: (px * 1.3 + PAD * 2) * toWorld });
           wx += w;
         }
         rowLines.push({ glyphs: row, width: wx, size: run.size });
@@ -254,23 +257,30 @@ export class LyricLine3D {
     const n = glyphs.length;
     const layout = new Float32Array(n * 4);
     const uv = new Float32Array(n * 4);
-    const idx = new Float32Array(n * 3);
+    const idx = new Float32Array(n * 2);
     const W = canvas.width;
     const H = canvas.height;
     glyphs.forEach((g, i) => {
       layout.set([g.x, g.y, g.w, g.h], i * 4);
       // CanvasTexture 默认 flipY：画布顶部是 v=1
       uv.set([g.sx / W, 1 - (g.sy + g.sh) / H, (g.sx + g.sw) / W, 1 - g.sy / H], i * 4);
-      idx.set([g.idx, g.run, g.runLen], i * 3);
+      idx.set([g.idx, g.run], i * 2);
     });
     const geo = new THREE.InstancedBufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
     geo.setIndex([0, 1, 2, 0, 2, 3]);
     geo.setAttribute('aLayout', new THREE.InstancedBufferAttribute(layout, 4));
     geo.setAttribute('aUV', new THREE.InstancedBufferAttribute(uv, 4));
-    geo.setAttribute('aIdx', new THREE.InstancedBufferAttribute(idx, 3));
+    geo.setAttribute('aIdx', new THREE.InstancedBufferAttribute(idx, 2));
     geo.instanceCount = n;
     this.count = splitGraphemes(runs[0].text).length;
+    let firstGlyph = 0;
+    this.cues = (runs[0].words ?? []).map((word) => {
+      const glyphCount = splitGraphemes(word.text).length;
+      const cue = { word, firstGlyph, glyphCount };
+      firstGlyph += glyphCount;
+      return cue;
+    });
 
     this.uniforms = {
       uMap: { value: this.texture },
@@ -278,7 +288,7 @@ export class LyricLine3D {
       uEnterAt: { value: 0 },
       uExitAt: { value: -1 },
       uProgress: { value: 0 },
-      uCount: { value: this.count },
+      uLineActive: { value: 0 },
       uSinging: { value: 0 },
       uCurve: { value: 0.32 },
       uBeat: { value: 0 },
@@ -305,6 +315,21 @@ export class LyricLine3D {
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 10;
+  }
+
+  setLyricTime(timeMs: number, active: boolean) {
+    const u = this.uniforms;
+    u.uLineActive.value = active ? 1 : 0;
+    u.uProgress.value = active ? this.count : 0;
+    u.uSinging.value = 0;
+    if (!active) return;
+    // 已结束的词段保留亮色；空隙停在下一段首字，零时长标点到点即亮。
+    for (const { word, firstGlyph, glyphCount } of this.cues) {
+      if (timeMs >= word.endMs) continue;
+      u.uProgress.value = firstGlyph + glyphCount * wordProgress(word, timeMs);
+      u.uSinging.value = timeMs >= word.startMs ? 1 : 0;
+      break;
+    }
   }
 
   dispose() {

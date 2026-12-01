@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lineProgress, splitCredits, type DisplayLine } from '@/src/frontend/lib/lrc';
+import { activeLineIndex, canUseWordTiming, displayLines, splitCredits, wordProgress, type DisplayLine } from '@/src/frontend/lib/lrc';
 
 const line = (timeMs: number, text: string): DisplayLine => ({ timeMs, text });
 
@@ -25,23 +25,48 @@ describe('splitCredits', () => {
   });
 });
 
-describe('lineProgress', () => {
-  const lines = [line(0, '一二三四'), line(10000, '五六'), line(10800, '七')];
+describe('word timing', () => {
+  const words = [
+    { text: '快', startMs: 1000, endMs: 1100 },
+    { text: '慢唱', startMs: 1700, endMs: 3900 },
+    { text: '。', startMs: 3900, endMs: 3900 },
+  ];
+  const progress = (t: number) => words.map((w) => wordProgress(w, t));
 
-  it('fills a line over an estimate of how long it is sung, not the whole gap', () => {
-    // 4 字 ≈ 4 × 290 + 500 = 1660ms，比到下一句的 10 秒短
-    expect(lineProgress(lines, 0, 0)).toBe(0);
-    expect(lineProgress(lines, 0, 830)).toBeCloseTo(0.5, 2);
-    expect(lineProgress(lines, 0, 1660)).toBe(1);
-    expect(lineProgress(lines, 0, 8000)).toBe(1);
+  it('tracks media time through unequal syllables, a pause, a sustain and seeks in both directions', () => {
+    expect(progress(1050)).toEqual([0.5, 0, 0]);
+    expect(progress(1100)).toEqual([1, 0, 0]);
+    expect(progress(1600)).toEqual([1, 0, 0]);
+    expect(progress(2800)).toEqual([1, 0.5, 0]);
+    expect(progress(3900)).toEqual([1, 1, 1]);
+    expect(progress(950)).toEqual([0, 0, 0]);
+    expect(progress(2800)).toEqual([1, 0.5, 0]);
   });
 
-  it('never runs past the next line', () => {
-    // 到下一句只有 800ms，比估出来的 1080ms 短
-    expect(lineProgress(lines, 1, 10400)).toBeCloseTo(0.5, 2);
+  it('keeps repeated LRC lines and translations at their original line times without adding words', () => {
+    const lines = [line(1000, '重唱'), line(3200, '重唱')];
+    const lyric = { trackId: 'recording', lines, translatedLines: [line(3200, 'Again')] };
+    const shown = displayLines(lyric);
+    expect(shown).toEqual([lines[0], { ...lines[1], translation: 'Again' }]);
+    expect(activeLineIndex(shown, 3199)).toBe(0);
+    expect(activeLineIndex(shown, 3200)).toBe(1);
   });
 
-  it('is 0 for a missing line', () => {
-    expect(lineProgress(lines, -1, 500)).toBe(0);
+  it('falls back to lines for unverified recordings, previews and incompatible durations', () => {
+    const primary = { resolvedVia: 'primary' as const, preview: false, duration: 200000 };
+    const lyric = { trackId: 'recording', lines: [{ ...line(1000, '快慢唱。'), words }] };
+    expect(canUseWordTiming(primary, 200100)).toBe(true);
+    for (const source of [
+      { ...primary, resolvedVia: 'unblock' as const },
+      { ...primary, resolvedVia: 'grace' as const },
+      { ...primary, resolvedVia: null },
+      { ...primary, preview: true },
+      { ...primary, duration: 150000 },
+    ]) {
+      const allowed = canUseWordTiming(source, 200000);
+      expect(allowed).toBe(false);
+      expect(displayLines(lyric, allowed)).toEqual([line(1000, '快慢唱。')]);
+    }
+    expect(lyric.lines[0].words).toBe(words);
   });
 });

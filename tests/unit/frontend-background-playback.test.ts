@@ -1,16 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const dsp = vi.hoisted(() => ({ attach: vi.fn(), resume: vi.fn(), markRunning: vi.fn(), markBypassed: vi.fn() }));
-vi.mock('@/src/frontend/player/sound/engine', () => ({
-  ...dsp, dspSupported: () => true, prefetchKernels: () => {},
-  setTargets: () => {}, resetDetectors: () => {}, primeOnGesture: () => {},
-}));
+const sources = vi.hoisted(() => ({ mining: vi.fn(), original: vi.fn() }));
 vi.mock('@/src/frontend/api', () => ({
   ApiError: class extends Error {}, coverOf: () => '',
-  music: {
-    playUrl: async () => ({ url: 'https://audio.example.test/one', preview: false, level: 'hires' }),
-    lyric: async () => ({ lines: [] }),
-  },
+  music: { playUrl: sources.original, miningSource: sources.mining, lyric: async () => ({ lines: [] }) },
 }));
 vi.mock('@/src/frontend/lib/account', () => ({
   authStore: { get: () => ({}), subscribe: () => () => {} }, pushRecent: () => {},
@@ -41,14 +34,14 @@ class FakeAudio extends EventTarget {
   load() { this.currentTime = 0; }
 }
 
-const track = { id: 'one', name: 'One', artists: [], durationMs: 180000 };
+const track = { id: '101', name: 'One', artists: [], durationMs: 180000 };
+const second = { ...track, id: '102', name: 'Two' };
+const queue = [track, second];
+const result = (trackId: string, eq: boolean) => ({
+  trackId, eq, url: `/api/music/track/${trackId}/mining/${Number(eq)}-${'a'.repeat(64)}.wav`,
+  preview: false, sampleRate: 48000, frames: 8640000, durationMs: 180000, renderVersion: 'mining-b-48k-v1',
+});
 const actions = new Map<string, () => void>();
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 const settle = () => vi.advanceTimersByTimeAsync(1000);
 
 beforeEach(() => {
@@ -63,8 +56,8 @@ beforeEach(() => {
     configurable: true,
     value: { setActionHandler: (name: string, fn: () => void) => actions.set(name, fn) },
   });
-  dsp.attach.mockResolvedValue(true);
-  dsp.resume.mockResolvedValue(true);
+  sources.original.mockResolvedValue({ url: 'https://audio.example.test/one', preview: false, level: 'hires' });
+  sources.mining.mockImplementation(async (id: string, eq: boolean) => result(id, eq));
 });
 
 afterEach(() => {
@@ -77,124 +70,70 @@ afterEach(() => {
 async function play(mining = false) {
   localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: mining ? 'mining' : 'original' }));
   const player = await import('@/src/frontend/player/player');
-  player.playList([track]);
+  player.playList(queue);
   await settle();
   return player;
 }
 
-it.each([
-  ['player toggle', true],
-  ['system pause', false],
-  ['room pause', true],
-] as const)('cancels a pending processed start on %s (context running: %s)', async (action, running) => {
-  const player = await play(true);
-  player.toggle();
-  await settle();
-  const resume = deferred<boolean>();
-  dsp.resume.mockReturnValue(resume.promise);
-  player.toggle();
-  expect(dsp.resume).toHaveBeenCalledTimes(2);
-  if (action === 'player toggle') player.toggle();
-  if (action === 'system pause') actions.get('pause')!();
-  if (action === 'room pause') player.applyRemote({ queue: [track], index: 0, positionMs: 0, playing: false });
-  resume.resolve(running);
-  await settle();
-  const [direct, wet] = FakeAudio.elements;
-  expect(direct.play).not.toHaveBeenCalled();
-  expect(wet.play).toHaveBeenCalledTimes(1);
-  expect(wet.paused).toBe(true);
-  expect(player.playerStore.get().playing).toBe(false);
-});
-
-it('allows a fresh play after cancelling and ignores the older failed resume', async () => {
-  const player = await play(true);
-  player.toggle();
-  await settle();
-  const stale = deferred<boolean>();
-  dsp.resume.mockReturnValueOnce(stale.promise);
-  player.toggle();
-  actions.get('pause')!();
-  player.toggle();
-  await settle();
-  stale.resolve(false);
-  await settle();
-  const [direct, wet] = FakeAudio.elements;
-  expect(direct.play).not.toHaveBeenCalled();
-  expect(wet.play).toHaveBeenCalledTimes(2);
-  expect(wet.paused).toBe(false);
-});
-
-it('still falls back at the live position when a processed start cannot resume', async () => {
-  const player = await play(true);
-  player.toggle();
-  await settle();
-  player.seek(17000);
-  dsp.resume.mockResolvedValueOnce(false);
-  player.toggle();
-  await settle();
-  const [direct, wet] = FakeAudio.elements;
-  expect(wet.paused).toBe(true);
-  expect(direct.paused).toBe(false);
-  expect(direct.currentTime).toBe(17);
-  expect(dsp.markBypassed).toHaveBeenCalledWith('suspended');
-});
-
-it('transfers an exact seek to zero made while the Mining graph is attaching', async () => {
+async function switchToPendingMining() {
   const player = await play();
   player.seek(40000);
-  const graph = deferred<boolean>();
-  dsp.attach.mockReturnValue(graph.promise);
+  let resolve!: (value: ReturnType<typeof result>) => void;
+  sources.mining.mockReturnValueOnce(new Promise(done => { resolve = done; }));
   player.setSound('mining');
+  await settle();
+  expect(player.playerStore.get().mining).toBe('resolving');
+  return { player, audio: FakeAudio.elements[0], finish: () => resolve(result(track.id, false)) };
+}
+
+it.each(['player', 'system', 'room'])('keeps a %s pause and exact seek to zero while the Mining address is pending', async action => {
+  const { player, audio, finish } = await switchToPendingMining();
   player.seek(0);
-  graph.resolve(true);
+  if (action === 'player') player.toggle();
+  if (action === 'system') actions.get('pause')!();
+  if (action === 'room') player.applyRemote({ queue, index: 0, positionMs: 0, playing: false });
+  finish();
   await settle();
-  const [, wet] = FakeAudio.elements;
-  expect(wet.currentTime).toBe(0);
-  expect(wet.paused).toBe(false);
+  expect(audio.currentTime).toBe(0);
+  expect(audio.src).toBe(result(track.id, false).url);
+  expect(audio.paused).toBe(true);
+  expect(player.playerStore.get()).toMatchObject({ playing: false, position: 0, mining: 'ready' });
 });
 
-it('keeps a pause made while the Mining graph is attaching', async () => {
-  const player = await play();
-  player.seek(40000);
-  const graph = deferred<boolean>();
-  dsp.attach.mockReturnValue(graph.promise);
-  player.setSound('mining');
-  player.toggle();
-  graph.resolve(true);
+it('honors a resume while the new address is pending', async () => {
+  const { player, audio, finish } = await switchToPendingMining();
+  actions.get('pause')!();
+  actions.get('play')!();
+  finish();
   await settle();
-  const [direct, wet] = FakeAudio.elements;
-  expect(direct.paused).toBe(true);
-  expect(wet.play).not.toHaveBeenCalled();
-  expect(wet.currentTime).toBe(40);
-  expect(player.playerStore.get().playing).toBe(false);
+  expect(audio.currentTime).toBe(40);
+  expect(audio.paused).toBe(false);
+  expect(sources.mining).toHaveBeenCalledTimes(1);
 });
 
-it('keeps playback when the user resumes while the Mining graph is attaching', async () => {
-  const player = await play();
-  player.toggle();
+it('ignores a late Mining address after the listener switches back to Hi-Res', async () => {
+  const { player, audio, finish } = await switchToPendingMining();
+  const signal = sources.mining.mock.calls[0][2] as AbortSignal;
+  player.setSound('original');
+  finish();
   await settle();
-  const graph = deferred<boolean>();
-  dsp.attach.mockReturnValue(graph.promise);
-  player.setSound('mining');
-  player.toggle();
-  graph.resolve(true);
-  await settle();
-  const [direct, wet] = FakeAudio.elements;
-  expect(direct.paused).toBe(true);
-  expect(wet.paused).toBe(false);
-  expect(player.playerStore.get().playing).toBe(true);
+  expect(signal.aborted).toBe(true);
+  expect(audio.src).toBe('https://audio.example.test/one');
+  expect(audio.currentTime).toBe(40);
+  expect(audio.paused).toBe(false);
+  expect(player.playerStore.get().mining).toBe('idle');
 });
 
-it('leaves direct playback running if processing is turned off before handover', async () => {
-  const player = await play();
-  const graph = deferred<boolean>();
-  dsp.attach.mockReturnValue(graph.promise);
-  player.setEq(true);
-  player.setEq(false);
-  graph.resolve(true);
+it('keeps the next track after an older Mining response arrives', async () => {
+  const { player, audio, finish } = await switchToPendingMining();
+  actions.get('nexttrack')!();
   await settle();
-  const [direct, wet] = FakeAudio.elements;
-  expect(direct.paused).toBe(false);
-  expect(direct.volume).toBeCloseTo(player.playerStore.get().volume);
-  expect(wet.src).toBe('');
+  finish();
+  await settle();
+  expect(FakeAudio.elements).toHaveLength(1);
+  expect(audio.src).toBe(result(second.id, false).url);
+  expect(audio.currentTime).toBe(0);
+  expect(audio.paused).toBe(false);
+  expect(player.playerStore.get()).toMatchObject({ index: 1, mining: 'ready' });
+  expect(sources.original).toHaveBeenCalledTimes(1);
 });

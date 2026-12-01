@@ -54,7 +54,7 @@ function wav(seconds = 30, frequency = 0) {
   return out;
 }
 
-async function backend(page: Page, options: { disabled?: boolean; failedHome?: boolean; actualQuality?: string; unblocked?: boolean; qualityUpgrade?: boolean; spatialFallback?: boolean } = {}) {
+async function backend(page: Page, options: { disabled?: boolean; failedHome?: boolean; actualQuality?: string; unblocked?: boolean; qualityUpgrade?: boolean; losslessFallback?: boolean } = {}) {
   const calls: { path: string; method: string; authorization?: string; body: unknown }[] = [];
   let signedIn = false;
   let failHome = options.failedHome;
@@ -128,7 +128,7 @@ async function backend(page: Page, options: { disabled?: boolean; failedHome?: b
     if (p.includes('/playlist/') || p.includes('/toplist/')) return ok(playlist);
     if (p.includes('/album/')) return ok({ id: 'b1', name: '测试专辑', coverUrl: cover, artists: tracks[0].artists, tracks });
     if (p.includes('/artist/')) return ok({ id: 'a1', name: '测试艺人', coverUrl: cover, topTracks: tracks });
-    if (p.endsWith('/quality-options')) return ok({ trackId: p.split('/')[4], availableLevels: options.spatialFallback ? ['standard', 'higher', 'exhigh', 'lossless'] : ['standard', 'higher', 'exhigh'], fallbackMap: options.spatialFallback ? { hires: 'lossless' } : { hires: 'exhigh' } });
+    if (p.endsWith('/quality-options')) return ok({ trackId: p.split('/')[4], availableLevels: options.losslessFallback ? ['standard', 'higher', 'exhigh', 'lossless'] : ['standard', 'higher', 'exhigh'], fallbackMap: options.losslessFallback ? { hires: 'lossless' } : { hires: 'exhigh' } });
     if (p.endsWith('/play-url')) {
       const unblocked = options.qualityUpgrade ? url.searchParams.get('unblockMode') === 'force_on' : options.unblocked;
       const level = options.qualityUpgrade ? unblocked ? url.searchParams.get('level') : 'exhigh' : options.actualQuality;
@@ -256,9 +256,10 @@ test('an unblock quality report is displayed immediately without an unknown tier
   expect(state.errors).toEqual([]);
 });
 
-test('a Mining preference whose Hi-Res source falls back to lossless shows the real tier before and after opening the menu', async ({ page }, info) => {
-  const state = await backend(page, { actualQuality: 'lossless', unblocked: true, spatialFallback: true });
-  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: 'mining', preferUnblock: true, npMode: 'classic' })));
+test('an ordinary Hi-Res preference whose source falls back to lossless shows the real tier before and after opening the menu', async ({ page }, info) => {
+  await page.context().route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort('blockedbyclient'));
+  const state = await backend(page, { actualQuality: 'lossless', unblocked: true, losslessFallback: true });
+  await page.addInitScript(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: 'original', preferUnblock: true, npMode: 'classic' })));
   await page.goto('/#/playlist/p1');
   await page.locator('.track .t').first().click();
   if (info.project.name.includes('mobile')) await openNowPlaying(page);
@@ -268,11 +269,11 @@ test('a Mining preference whose Hi-Res source falls back to lossless shows the r
   await expect(page.locator('.q-panel')).toHaveCount(0);
   await chip.click();
   await expect(page.locator('.q-panel .q-now')).toContainText('SQ');
-  await expect(page.getByRole('radio', { name: /Mining 声场/ })).toHaveText(/本曲按「无损」/);
+  await expect(page.getByRole('radio', { name: /^Hi-Res/ })).toHaveText(/本曲按「无损」/);
   await expect(page.getByRole('button', { name: /^音质：Hi-Res/ })).toHaveCount(0);
   await chip.click();
   await expect(chip).toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!))).toMatchObject({ quality: 'hires', sound: 'mining' });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!))).toMatchObject({ quality: 'hires', sound: 'original' });
   expect(state.errors).toEqual([]);
 });
 

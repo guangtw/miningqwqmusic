@@ -120,10 +120,14 @@ export function buildRoomContour(
   // Derive every additional spatial cue strictly from the input difference channel.
   const band = firstOrder(firstOrder(alignedSide, 390, true), 6100, false);
   const ambience = ctx.createGain();
-  scaled(band, ambience, 0.16);
+  // Pin the association of three Float32 terms. Chromium may otherwise sum
+  // three inputs in different orders between processes.
+  const early = ctx.createGain();
+  scaled(band, early, 0.16);
+  early.connect(ambience);
   for (const [seconds, amount] of [[0.0113, 0.069], [0.0187, -0.042]]) {
     const delay = ctx.createDelay(0.04); delay.delayTime.value = seconds;
-    band.connect(delay); scaled(delay, ambience, amount);
+    band.connect(delay); scaled(delay, seconds === 0.0113 ? early : ambience, amount);
   }
   const side = ctx.createGain(); tonal.side.connect(side); ambience.connect(side);
   const left = ctx.createGain(), right = ctx.createGain(), join = ctx.createChannelMerger(2);
@@ -178,6 +182,8 @@ export interface SoundGraph {
   eq(value: number): void;
   /** 换歌、跳进度后让检测器从头听 */
   reset(): void;
+  /** Offline renders drive the same width controller at exact source-frame boundaries. */
+  scheduleWidth(input: AudioBuffer): void;
   start(isPlaying: () => boolean): void;
   stop(): void;
   dispose(): void;
@@ -190,7 +196,7 @@ export interface SoundGraph {
 export function buildSoundGraph(
   ctx: BaseAudioContext,
   bank: KernelBank | null,
-  opts: { route: number; eq: number; onContour?: (g: Gains) => void },
+  opts: { route: number; eq: number; onContour?: (g: Gains) => void; onProcessorError?: () => void },
 ): SoundGraph {
   const rate = ctx.sampleRate;
   const nodes: AudioNode[] = [];
@@ -206,6 +212,7 @@ export function buildSoundGraph(
   const miningControls: GainNode[] = [];
   const resets: (() => void)[] = [];
   let analyse: ((isPlaying: () => boolean) => void) | null = null;
+  let scheduleWidth: (input: AudioBuffer) => void = () => {};
 
   if (bank) {
     // ---- Mining 支路：frozen/stage-and-contour.js · buildGraph ----
@@ -234,7 +241,9 @@ export function buildSoundGraph(
     const sideOut = keep(gainNode(ctx, 1)), sideResponse = keep(gainNode(ctx, 0.40)), directSide = keep(ctx.createDelay(0.1));
     latency = (center.buffer!.length - 1) / (2 * rate);
     directSide.delayTime.value = latency;
-    side.connect(directSide); directSide.connect(sideOut); centerSides.connect(sideOut); sideResponse.connect(sideOut);
+    const alignedSides = keep(gainNode(ctx, 1));
+    side.connect(directSide); directSide.connect(alignedSides); centerSides.connect(alignedSides);
+    alignedSides.connect(sideOut); sideResponse.connect(sideOut);
     const stageSide = convolver(filters[2]); side.connect(stageSide); stageSide.connect(sideResponse);
     const tonal = buildTonalStage(ctx, center, sideOut, opts.eq);
     tonal.select(1);
@@ -247,13 +256,30 @@ export function buildSoundGraph(
     const ma = keep(ctx.createAnalyser()), sa = keep(ctx.createAnalyser());
     ma.fftSize = sa.fftSize = 2048; mid.connect(ma); side.connect(sa);
     const mb = new Float32Array(ma.fftSize), sb = new Float32Array(sa.fftSize);
+    const adjustWidth = (me: number, se: number, when: number) => {
+      if (me + se < 0.00015) return;
+      const width = Math.max(0, Math.min(1, (se / (se + me) - 0.1) / 0.3));
+      sideResponse.gain.setTargetAtTime(0.53 - 0.22 * width, when, 2);
+      contour.width(width, when);
+    };
+    scheduleWidth = (input) => {
+      const left = input.getChannelData(0), right = input.getChannelData(1);
+      const step = Math.round(rate * 0.4);
+      for (let end = step; end < input.length; end += step) {
+        let me = 0, se = 0;
+        for (let i = end - ma.fftSize; i < end; i++) {
+          const m = (left[i] + right[i]) / 2, s = (left[i] - right[i]) / 2;
+          me += m * m;
+          se += s * s;
+        }
+        adjustWidth(me, se, end / rate);
+      }
+    };
     analyse = (isPlaying) => {
       if (!isPlaying() || ctx.state !== 'running') return;
       ma.getFloatTimeDomainData(mb); sa.getFloatTimeDomainData(sb);
       let me = 0, se = 0; for (let i = 0; i < mb.length; i++) { me += mb[i] * mb[i]; se += sb[i] * sb[i]; }
-      if (me + se < 0.00015) return;
-      const width = Math.max(0, Math.min(1, (se / (se + me) - 0.1) / 0.3));
-      sideResponse.gain.setTargetAtTime(0.53 - 0.22 * width, ctx.currentTime, 2); contour.width(width, ctx.currentTime);
+      adjustWidth(me, se, ctx.currentTime);
     };
   }
 
@@ -282,6 +308,11 @@ export function buildSoundGraph(
   nodes.push(mixer);
   rawContour.join.connect(mixer, 0, 0);
   if (miningOut) miningOut.connect(mixer, 0, 1);
+  if (opts.onProcessorError) {
+    for (const node of nodes) {
+      if (node instanceof AudioWorkletNode) node.addEventListener('processorerror', opts.onProcessorError);
+    }
+  }
   const output = keep(gainNode(ctx, 1));
   mixer.connect(output, 0);
 
@@ -316,6 +347,7 @@ export function buildSoundGraph(
       }
     },
     reset() { resets.forEach((fn) => fn()); },
+    scheduleWidth,
     start(isPlaying) { if (analyse && !timer) timer = setInterval(() => analyse!(isPlaying), 400); },
     stop() { if (timer) clearInterval(timer); timer = 0; },
     dispose() {

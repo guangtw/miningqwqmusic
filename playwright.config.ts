@@ -14,7 +14,10 @@ export default defineConfig({
   retries: 0,
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${testPort}`,
-    trace: "on-first-retry"
+    trace: "on-first-retry",
+    launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }
+      : undefined
   },
   webServer: {
     command: `npm run ${production ? 'start' : 'dev'} -- --hostname 127.0.0.1 --port ${testPort}`,

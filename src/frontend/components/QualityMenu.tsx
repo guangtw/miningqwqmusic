@@ -6,10 +6,8 @@ import { miningOption, qualityOf, type SoundChoice } from '../config/site';
 import { authStore } from '../lib/account';
 import { usePresence } from '../lib/motion';
 import { getSettings, subscribeSettings, type Settings } from '../lib/settings';
-import { miningUnavailable } from '../lib/soundStatus';
 import { useStore } from '../lib/store';
 import { audioSource, currentTrack, playerStore, setQuality, setSound } from '../player/player';
-import { dspSupported, soundStore } from '../player/sound/engine';
 import { QualityMark } from './QualityMark';
 import { QualityPicker } from './QualityPicker';
 import { EqSwitch, SoundStatus } from './SoundControls';
@@ -18,7 +16,7 @@ import { SourceRecovery } from './SourceRecovery';
 const optionOf = qualityOf;
 /** 面板里选中的是哪一项：Mining 只在请求 hires 时成立 */
 export const choiceOf = (s: Settings): SoundChoice => (s.sound === 'mining' && s.quality === 'hires' ? 'mining' : s.quality);
-/** 面板里点了一项：Mining / Hi-Res 走 setSound（同一音源，不重取），其他档位走 setQuality */
+/** 面板里点了一项：Mining / Hi-Res 走 setSound，其他档位走 setQuality */
 export function pickChoice(c: SoundChoice) {
   if (c === 'mining') return setSound('mining');
   if (c === 'hires') return setSound('original');
@@ -40,7 +38,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   const choice = useSyncExternalStore(subscribeSettings, () => choiceOf(getSettings()), () => choiceOf(getSettings()));
   const level = useStore(playerStore, (s) => s.level);
   const loading = useStore(playerStore, (s) => s.loading);
-  const dsp = useStore(soundStore, (s) => s);
+  const mining = useStore(playerStore, (s) => s.mining);
   const track = useStore(playerStore, (s) => currentTrack(s));
   const [avail, setAvail] = useState<TrackQualityAvailability | null>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number; origin: number; maxHeight?: number } | null>(null);
@@ -105,13 +103,15 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   }, [open, place]);
 
   // 实际档位只认后端这次播放响应报的；正在放却没报档位时如实说「未确认」，不拿请求值顶替
-  const unconfirmed = !!track && !loading && !level && dsp.dsp !== 'starting' && !!audioSource();
-  const shown = unconfirmed ? { key: chosen, label: '源档未确认', tier: 'standard' as const, spec: '' } : optionOf(level ?? chosen);
+  const cloud = choice === 'mining';
+  const unconfirmed = !cloud && !!track && !loading && !level && !!audioSource();
+  const waitingLabel = mining === 'unavailable' ? 'Mining 暂不可用' : mining === 'resolving' ? '获取 Mining 音频中' : '已选 Mining';
+  const shown = cloud
+    ? mining === 'ready' ? miningOption : { key: 'mining', label: waitingLabel, mark: undefined }
+    : unconfirmed ? { key: chosen, label: '源档未确认', mark: undefined } : optionOf(level ?? chosen);
   const actualLabel = shown.label;
   const forTrack = avail && track && avail.trackId === track.id ? avail : null;
-  const downgraded = !!level && level !== chosen;
-  /** 正在本机处理什么：跟在源档标识后面的一小段 */
-  const processing = dsp.dsp === 'on' ? (dsp.mining ? 'Mining' : dsp.eq ? '均衡' : null) : null;
+  const downgraded = !cloud && !!level && level !== chosen;
 
   return (
     <div className={`quality ${plate ? 'q-plate' : ''} ${className}`}>
@@ -121,18 +121,13 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
         onClick={() => setOpen(!open)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`音质：${actualLabel}${processing ? `，本机${processing === 'Mining' ? ' Mining 声场' : '智能均衡'}处理中` : ''}`}
+        aria-label={`音质：${actualLabel}`}
         title={downgraded ? `已选「${optionOf(chosen).label}」，实际「${actualLabel}」` : '音质'}
       >
         {plate && <span className="q-plate-label mono">音质</span>}
         <span className="swap-icon" key={shown.key}>
           <QualityMark option={shown} withLabel={shown.mark?.kind === 'sq' || shown.mark?.kind === 'spatial'} />
         </span>
-        {processing && (
-          <span className={`q-chip-dsp mono ${processing === 'Mining' ? 'is-mining' : ''}`} key={processing}>
-            {processing}
-          </span>
-        )}
       </button>
 
       {mounted &&
@@ -150,8 +145,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
               <h3>音质</h3>
               {track && (
                 <span className="q-now">
-                  正在播放 <QualityMark option={shown} />
-                  {dsp.dsp === 'on' && dsp.mining && <QualityMark option={miningOption} />}
+                  {cloud && mining !== 'ready' ? '当前选择' : '正在播放'} <QualityMark option={shown} />
                 </span>
               )}
             </header>
@@ -161,7 +155,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
               available={forTrack?.availableLevels ?? null}
               fallback={forTrack?.fallbackMap ?? null}
               actualLevel={level}
-              miningNote={miningUnavailable(dsp, dspSupported())}
+              miningNote={mining === 'unavailable' ? '本曲暂不可用' : null}
             />
             <EqSwitch compact />
             <SoundStatus />
@@ -171,7 +165,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
                 ? `你选的是「${optionOf(chosen).label}」，账号权限或音源不够，这首实际是「${shown.label}」。`
                 : unconfirmed
                   ? '这次播放没有报回实际音源档，所以标为「源档未确认」。'
-                  : 'Mining 与 Hi-Res 用同一份音源，声场在本机播放时处理。账号权限或音源不够时，后端会自动降到可用的最高一档。'}
+                  : 'Mining 播放已在云端渲染的音频。其他档位按账号权限和实际音源播放。'}
             </p>
           </div>,
           document.body,

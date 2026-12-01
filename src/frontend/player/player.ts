@@ -9,7 +9,7 @@ import { createStore } from '../lib/store';
 import { detectVisitor } from '../lib/clientDownloads';
 import { toast } from '../lib/toast';
 import { getPlayQualityLabel, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
-import * as sound from './sound/engine';
+import type { MiningStatus } from '../lib/soundStatus';
 
 export type PlayMode = 'order' | 'loop' | 'one' | 'shuffle';
 
@@ -27,6 +27,7 @@ export interface PlayerState {
   lyric: TrackLyric | null;
   /** 当前是试听片段 */
   preview: boolean;
+  mining: MiningStatus;
   /** 后端报告的音质（可低于偏好）；未取到地址或缺少字段时为 null。 */
   level: PlayQualityLevel | null;
   /** 本次请求的策略与实际命中的链路分开提供给展示层。 */
@@ -52,6 +53,7 @@ export const playerStore = createStore<PlayerState>({
   mode: saved.mode ?? 'order',
   lyric: null,
   preview: false,
+  mining: 'idle',
   level: null,
   unblockMode: 'auto',
   resolvedVia: null,
@@ -59,16 +61,8 @@ export const playerStore = createStore<PlayerState>({
   canSwitchToStableSource: false,
 });
 
-/**
- * 两只 <audio>：
- * - direct：直通，永远不进 Web Audio。原声、以及处理链用不上时都用它；
- * - wet：本机处理（Mining / 智能均衡）用，crossOrigin=anonymous，接进 sound/engine 的处理链。
- *   第一次需要处理时才创建。CDN 不给 CORS 时它根本加载不了，这时退回 direct 照常放。
- * audio 指向当前出声的那只。
- */
-const direct = createAudio();
-let wet: HTMLAudioElement | null = null;
-let audio: HTMLAudioElement = direct;
+// Both ordinary streams and pre-rendered Mining files use this one decoder.
+const audio = createAudio();
 audio.preload = 'auto';
 // iOS Safari 的 volume 是只读的（永远读回 1），那里没法渐变，播放暂停照旧立刻生效
 audio.volume = 0.5;
@@ -86,9 +80,6 @@ let gain = 1;
 let fadeId = 0;
 /** 正在淡出、淡完就暂停：声音还在，但已经算暂停了 */
 let pausing = false;
-/** 等 AudioContext 唤醒的播放请求。暂停可在媒体元素开始播放之前取消它。 */
-let pendingResume: { el: HTMLAudioElement; token: number } | null = null;
-const hasPendingResume = () => pendingResume?.el === audio && pendingResume.token === loadToken;
 const applyVolume = () => { audio.volume = playerStore.get().volume * gain; };
 applyVolume();
 const audible = () => !audio.paused && !pausing;
@@ -120,9 +111,8 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
 
 /** 淡出后暂停；淡出途中又按了播放就作罢 */
 function softPause() {
-  pendingResume = null;
   if (!audible()) return;
-  if (!canFade) return audio.pause();
+  if (!canFade || loaded?.mining) return audio.pause();
   pausing = true;
   set({ playing: false });
   void fadeTo(0, FADE_OUT_MS).then((done) => {
@@ -132,29 +122,11 @@ function softPause() {
   });
 }
 
-/**
- * 播放并淡入。处理元素要先确认 AudioContext 在跑：自动播放限制下 context 起不来，
- * 处理元素放了也听不见，这时回到直通元素同位置接着放（直通也被拦就停在原处等用户点）。
- */
+/** Mining starts at the user's volume even when a background tab suspends JS timers. */
 function softPlay(): Promise<void> {
-  if (audio !== wet) return plainSoftPlay();
-  const request = { el: audio, token: loadToken };
-  pendingResume = request;
-  return sound.resume().then((running) => {
-    if (pendingResume !== request) return;
-    pendingResume = null;
-    const { el, token } = request;
-    if (audio !== el || token !== loadToken) return;
-    if (!running) return fallBackToDirect('suspended', token, el.currentTime * 1000, true);
-    return plainSoftPlay().then(() => {
-      if (audio === el && token === loadToken && audible()) sound.markRunning(audible);
-    });
-  });
-}
-
-/** 播放并淡入：暂停中的从静音起，淡出到一半的从当前音量接着淡回来 */
-function plainSoftPlay(): Promise<void> {
-  if (!canFade) {
+  if (!canFade || loaded?.mining || document.hidden) {
+    ++fadeId;
+    pausing = false;
     gain = 1;
     applyVolume();
     return audio.play();
@@ -172,7 +144,9 @@ function plainSoftPlay(): Promise<void> {
 }
 
 /** 当前 <audio> 里装的是哪首、地址何时过期 */
-let loaded: { id: string; expiresAt: number } | null = null;
+let loaded: { id: string; expiresAt: number; mining: boolean } | null = null;
+// User seeks during resolution take precedence over the starting cursor, including zero.
+let pendingLoad: { id: string; position: number; mining: boolean } | null = null;
 let loadToken = 0;
 /** 本次加载是否已经因为地址失效重取过一次 */
 let renewedOnce = false;
@@ -184,7 +158,7 @@ let retryNotBefore = 0;
 let loadController: AbortController | undefined;
 let lastLimitToast = 0;
 let remoteTarget: { positionMs: number; playing: boolean; receivedAt: number } | null = null;
-export const isPlaybackIntended = () => hasPendingResume() || (get().loading ? intendedPlaying : audible());
+export const isPlaybackIntended = () => get().loading ? intendedPlaying : audible();
 export function setAutoAdvanceGuard(guard: () => boolean) { canAutoAdvance = guard; }
 
 const set = playerStore.set;
@@ -233,21 +207,20 @@ authStore.subscribe(() => {
   const key = authorizationKey();
   if (key === lastAuthorization) return;
   lastAuthorization = key;
-  if (!loaded) return;
-  const resumeAt = audio.currentTime * 1000;
-  const autoplay = !audio.paused;
-  loaded = null;
-  set({ resolvedVia: null, access: null, canSwitchToStableSource: false });
-  loadToken += 1;
-  audio.pause();
-  if (autoplay) void resolveAndPlay(get().index, { resumeAt, autoplay: true });
+  // The isolated Mining catalog contains only allowlisted public recordings.
+  if (pendingLoad?.mining || loaded?.mining || (!pendingLoad && !loaded)) return;
+  const resumeAt = pendingLoad?.position ?? audio.currentTime * 1000;
+  const autoplay = pendingLoad ? intendedPlaying : !audio.paused;
+  unload(true);
+  set({ position: resumeAt });
+  if (autoplay) void resolveAndPlay(get().index, { resumeAt, autoplay });
 });
 
 export const currentTrack = (s: PlayerState = get()) => s.queue[s.index] ?? null;
 
 /** 高精度播放位置（毫秒），给进度条、歌词逐帧读取 */
-export const audioTime = () => audio.currentTime * 1000;
-export const audioDuration = () => (Number.isFinite(audio.duration) ? audio.duration * 1000 : get().duration);
+export const audioTime = () => pendingLoad?.position ?? (loaded ? audio.currentTime * 1000 : get().position);
+export const audioDuration = () => (loaded && Number.isFinite(audio.duration) ? audio.duration * 1000 : get().duration);
 export const isAudioPlaying = audible;
 /** 当前播放地址，供音质菜单判断是否已切到播放源。 */
 export const audioSource = () => audio.currentSrc || audio.src || null;
@@ -261,95 +234,15 @@ playerStore.subscribe(() => {
   writeJSON(SAVE_KEY, { queue, index, volume, mode });
 });
 
-// ---- 本机处理：选哪只 <audio> ----
-/** 这些源站这次会话里没给 CORS，处理元素放不了，直接走直通 */
-const corsDenied = new Set<string>();
-const hostOf = (url: string) => { try { return new URL(url, location.href).host; } catch { return url; } };
-/** 处理元素当前这个地址已经拿到元数据（CORS 已过） */
-let wetVerified = false;
-let wetCursor: { position: number; advanced: boolean } | undefined;
-
-function rememberWetCursor(position: number) {
-  if (!wetCursor) wetCursor = { position, advanced: false };
-  else if (position > wetCursor.position) wetCursor = { position, advanced: true };
-}
-
-/** 处理元素断流时可能把时钟回退到已出声的位置之前。只在续签时复用此前的连续游标。 */
-function renewalPosition() {
-  const position = audio.currentTime;
-  if (audio === wet && audio.readyState < audio.HAVE_FUTURE_DATA && !audio.seeking && wetCursor?.advanced) {
-    return Math.max(position, wetCursor.position) * 1000;
-  }
-  return position * 1000;
-}
-
-/** 设置里要不要本机处理 */
-export function soundTargets() {
-  const s = getSettings();
-  return { mining: s.sound === 'mining' && s.quality === 'hires', eq: s.eq };
-}
-const dspWanted = () => { const t = soundTargets(); return t.mining || t.eq; };
-
-function ensureWet(): HTMLAudioElement {
-  if (wet) return wet;
-  wet = createAudio();
-  wet.crossOrigin = 'anonymous';
-  wet.preload = 'auto';
-  wire(wet);
-  return wet;
-}
-
-/** 换出声的元素：旧的停下并卸掉地址，音量和静音带过去 */
-function switchTo(el: HTMLAudioElement) {
-  if (el === audio) return;
-  pendingResume = null;
-  wetCursor = undefined;
-  const old = audio;
-  old.pause();
-  old.removeAttribute('src');
-  old.load();
-  el.muted = old.muted;
-  audio = el;
-  applyVolume();
-}
-
-/** 处理链能不能用于这个地址：需要用户开了处理、浏览器支持、源站没被判过无 CORS */
-const wetEligible = (url: string) => dspWanted() && sound.dspSupported() && !corsDenied.has(hostOf(url));
-
-/** 按设置和地址挑这次用哪只 <audio>；处理链接不上就用直通 */
-async function selectElement(url: string, token: number) {
-  if (!wetEligible(url)) {
-    switchTo(direct);
-    sound.markBypassed(dspWanted() ? undefined : null);
-    return;
-  }
-  sound.setTargets(soundTargets());
-  const el = ensureWet();
-  const ok = await sound.attach(el);
-  if (token !== loadToken) return;
-  if (ok) switchTo(el);
-  else {
-    switchTo(direct);
-    sound.markBypassed();
-  }
-}
-
-/** 回到直通元素，同一个地址、同一个位置；用于处理链任一步失败 */
-function fallBackToDirect(failure: sound.DspFailure, token: number, at: number, play: boolean) {
-  if (token !== loadToken) return;
-  const src = audio.currentSrc || audio.getAttribute('src');
-  switchTo(direct);
-  sound.markBypassed(failure);
-  if (!src) return;
-  wetVerified = false;
-  direct.src = src;
-  direct.currentTime = at / 1000;
-  if (play) void softPlay().catch(() => { if (token === loadToken) set({ playing: false }); });
+function miningSelected() {
+  const settings = getSettings();
+  return process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1'
+    && settings.sound === 'mining' && settings.quality === 'hires';
 }
 
 // ---- <audio> 事件 ----
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
-const outgoing = () => !!loaded && loaded.id !== currentTrack()?.id;
+const outgoing = () => !loaded || loaded.id !== currentTrack()?.id;
 function syncPosition() {
   if (!outgoing() && !(androidClient && document.hidden)) set({ position: audio.currentTime * 1000 });
 }
@@ -365,23 +258,20 @@ export function advanceOnEnd() {
     next(true);
   }
 }
-function wire(el: HTMLAudioElement) {
-  const on = (type: string, fn: () => void) => el.addEventListener(type, () => { if (el === audio) fn(); });
-  on('timeupdate', () => {
-    if (el === wet && !el.paused && !el.seeking && el.readyState >= el.HAVE_FUTURE_DATA) {
-      rememberWetCursor(el.currentTime);
-    }
-    syncPosition();
+function wire() {
+  const on = (type: string, fn: () => void) => audio.addEventListener(type, () => {
+    if (!outgoing()) fn();
   });
-  if (el === wet) on('seeking', () => { wetCursor = undefined; });
+  on('timeupdate', syncPosition);
   on('durationchange', () => {
-    if (Number.isFinite(el.duration)) set({ duration: el.duration * 1000 });
+    if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
   });
-  on('play', () => { if (!androidClient) set({ playing: true }); });
-  on('pause', () => set({ playing: false }));
-  on('waiting', () => set({ loading: true }));
+  on('play', () => { if (!androidClient) set({ playing: !audio.paused }); });
+  on('pause', () => { if (audio.paused) set({ playing: false, loading: false }); });
+  on('waiting', () => { if (!audio.paused) set({ loading: true }); });
   on('playing', () => {
-    set({ loading: false, playing: !el.paused && !pausing });
+    if (audio.paused) return;
+    set({ loading: false, playing: !pausing });
     const t = currentTrack();
     if (t && !recentPushed) {
       recentPushed = true;
@@ -389,24 +279,17 @@ function wire(el: HTMLAudioElement) {
     }
   });
   on('ended', advanceOnEnd);
-  if (el === wet) on('loadedmetadata', () => { wetVerified = true; });
   on('error', () => {
-    if (!el.getAttribute('src')) return;
-    const at = el.currentTime * 1000;
-    // 处理元素还没拿到元数据就出错：多半是源站没给 CORS。先记下这个源站，同一地址回直通接着放；
-    // 直通也出错就说明是地址本身的问题（比如过期），那就不怪源站，走下面的续签
-    if (el === wet && !wetVerified) {
-      const src = el.getAttribute('src')!;
-      corsDenied.add(hostOf(src));
-      corsSuspect = hostOf(src);
-      fallBackToDirect('cors', loadToken, at, intendedPlaying);
+    if (!audio.getAttribute('src')) return;
+    const at = audio.currentTime * 1000;
+    if (loaded?.mining) {
+      intendedPlaying = false;
+      const position = Number.isFinite(at) ? at : get().position;
+      unload();
+      set({ mining: 'unavailable', position, loading: false, playing: false });
+      toast('这首歌的 Mining 音频加载失败，可以重试。');
       return;
     }
-    if (el === direct && corsSuspect && hostOf(el.getAttribute('src')!) === corsSuspect) {
-      corsDenied.delete(corsSuspect);
-      corsSuspect = null;
-    }
-    // 播放地址是短时效的：第一次出错先续签再接着放
     if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && !renewedOnce) {
       renewedOnce = true;
       void resolveAndPlay(get().index, { resumeAt: at, autoplay: intendedPlaying });
@@ -415,12 +298,9 @@ function wire(el: HTMLAudioElement) {
     set({ loading: false, playing: false });
     leave('failed');
     toast('这首歌加载失败，稍后再试。');
-    // Repeated media errors must not walk the entire queue requesting fresh URLs.
   });
 }
-/** 刚因为「处理元素出错」被判无 CORS 的源站；直通也出错时撤销这个判断 */
-let corsSuspect: string | null = null;
-wire(direct);
+wire();
 if (androidClient) document.addEventListener('visibilitychange', syncPosition);
 
 function expiryOf(src: { expiresAt?: string; ttlSeconds?: number }) {
@@ -442,12 +322,11 @@ async function resolveAndPlay(
   const { queue } = get();
   const track = queue[index];
   if (!track) return;
-  if (Date.now() < retryNotBefore) {
-    loadToken += 1;
+  const mining = miningSelected();
+  loadController?.abort();
+  if (!mining && Date.now() < retryNotBefore) {
+    unload();
     intendedPlaying = false;
-    loaded = null;
-    audio.pause();
-    set({ loading: false, playing: false, canSwitchToStableSource: false });
     if (Date.now() - lastLimitToast > 3000) {
       lastLimitToast = Date.now();
       toast(`音乐上游限制了请求频率，请在 ${Math.ceil((retryNotBefore - Date.now()) / 1000)} 秒后重试。`);
@@ -458,13 +337,26 @@ async function resolveAndPlay(
   intendedPlaying = opts.autoplay !== false;
   const fresh = opts.resumeAt == null;
   const token = ++loadToken;
-  loadController?.abort();
   loadController = new AbortController();
   const signal = loadController.signal;
   // 上一首先淡出，和取地址同时进行；淡完再换源
   pausing = false;
   if (!audio.paused) set({ playing: false });
-  const silenced = fadeTo(0, FADE_OUT_MS).then(() => { if (token === loadToken) audio.pause(); });
+  const clearSource = mining || loaded?.mining;
+  pendingLoad = { id: track.id, position: Math.max(0, opts.resumeAt ?? opts.startAt ?? 0), mining };
+  loaded = null;
+  let silenced: Promise<void> | undefined;
+  if (clearSource) {
+    // Stop the previous asset before reporting the newly selected cloud quality.
+    ++fadeId;
+    audio.pause();
+    if (audio.getAttribute('src')) {
+      audio.removeAttribute('src');
+      audio.load();
+    }
+  } else {
+    silenced = fadeTo(0, FADE_OUT_MS).then(() => { if (token === loadToken) audio.pause(); });
+  }
   if (fresh) {
     upNext.delete(track.id);
     stableSourceTrackId = null;
@@ -477,34 +369,32 @@ async function resolveAndPlay(
   }
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
-  set({ loading: true, unblockMode, canSwitchToStableSource: false });
+  set({ loading: true, unblockMode, canSwitchToStableSource: false,
+    mining: mining ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
 
   try {
     // Coalesce same-tick changes before starting either request.
     await Promise.resolve();
     if (token !== loadToken || signal.aborted) return;
     const requestedQuality = getSettings().quality;
-    const source = music.playUrl(track.id, requestedQuality, authStore.get().token, signal, unblockMode);
-    if (fresh) loadLyric(track.id, token, signal);
-    const src = await source;
+    if (fresh || !get().lyric) loadLyric(track.id, token, signal);
+    const src: PlaySource & { durationMs?: number } = mining
+      ? await music.miningSource(track.id, getSettings().eq, signal)
+      : await music.playUrl(track.id, requestedQuality, authStore.get().token, signal, unblockMode);
     if (token !== loadToken) return;
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
     await silenced;
-    if (token !== loadToken) return;
-    loaded = { id: track.id, expiresAt: expiryOf(src) };
-    await selectElement(src.url, token);
-    if (token !== loadToken) return;
-    if (audio === wet) {
-      wetVerified = false;
-      wetCursor = undefined;
-    }
+    if (token !== loadToken || !pendingLoad) return;
+    const at = pendingLoad.position;
+    pendingLoad = null;
+    loaded = { id: track.id, mining, expiresAt: mining ? Infinity : expiryOf(src) };
     audio.src = src.url;
-    if (fresh) sound.resetDetectors();
+    if (mining) set({ duration: src.durationMs!, mining: 'ready' });
     const alignRemote = () => {
       if (!remoteTarget || token !== loadToken) return;
       const target = remoteTarget;
       const elapsed = target.playing ? Math.max(0, performance.now() - target.receivedAt) : 0;
-      const duration = Number.isFinite(audio.duration) ? audio.duration * 1000 : track.durationMs;
+      const duration = audioDuration();
       const position = Math.min(duration || Infinity, target.positionMs + elapsed);
       audio.currentTime = position / 1000;
       set({ position });
@@ -512,8 +402,7 @@ async function resolveAndPlay(
     };
     if (remoteTarget) audio.addEventListener('loadedmetadata', alignRemote, { once: true });
     // 暂停状态下不会触发 timeupdate，进度条的位置要自己同步一下
-    const at = opts.resumeAt ?? opts.startAt;
-    if (at !== undefined) {
+    if (at || opts.resumeAt != null || opts.startAt != null || mining) {
       audio.currentTime = at / 1000;
       set({ position: at });
     }
@@ -536,6 +425,14 @@ async function resolveAndPlay(
   } catch (e) {
     if (token !== loadToken) return;
     if (signal.aborted || (e as Error).name === 'AbortError') return;
+    const position = pendingLoad?.position ?? get().position;
+    if (mining) {
+      unload();
+      intendedPlaying = false;
+      set({ mining: 'unavailable', position, loading: false, playing: false });
+      toast((e as Error).message || '本曲的 Mining 音频暂不可用。');
+      return;
+    }
     if (e instanceof ApiError && (e.code === 2002 || e.status === 429)) {
       retryNotBefore = Date.now() + Math.max(1, e.retryAfterSeconds ?? 30) * 1000;
     }
@@ -546,12 +443,13 @@ async function resolveAndPlay(
       toast(`《${track.name}》暂时放不了：${(e as Error).message}`);
       await new Promise(resolve => setTimeout(resolve, 1000));
       if (token !== loadToken) return;
-      if (!intendedPlaying) { set({ loading: false, playing: false }); return; }
+      if (!intendedPlaying) { pendingLoad = null; set({ loading: false, playing: false }); return; }
       const retry = resolveAndPlay(nextIndex(index), { ...opts, startAt: undefined, skipped });
       emit('playback');
       return retry;
     }
     intendedPlaying = false;
+    pendingLoad = null;
     loaded = null;
     set({ loading: false, playing: false });
     toast((e as Error).message || '获取播放地址失败。');
@@ -638,17 +536,20 @@ export function toggle() {
   const track = currentTrack(s);
   if (!track) return;
   emit('playback');
-  if (s.loading && loaded?.id !== track.id) {
+  if (pendingLoad?.id === track.id) {
     intendedPlaying = !intendedPlaying;
     if (remoteTarget) remoteTarget.playing = intendedPlaying;
     if (!intendedPlaying) softPause();
     return;
   }
-  if (loaded?.id !== track.id) return void resolveAndPlay(s.index);
-  if (audible() || hasPendingResume()) { intendedPlaying = false; return softPause(); }
+  if (loaded?.id !== track.id) {
+    const resume = s.mining === 'unavailable' || s.position > 0 || stableSourceTrackId === track.id;
+    return void resolveAndPlay(s.index, resume ? { resumeAt: s.position } : {});
+  }
+  if (audible()) { intendedPlaying = false; return softPause(); }
   intendedPlaying = true;
   // 暂停太久地址可能过期，先续签
-  if (expiringSoon()) return void resolveAndPlay(s.index, { resumeAt: renewalPosition(), autoplay: true });
+  if (expiringSoon()) return void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: true });
   void softPlay().catch(() => set({ playing: false }));
 }
 
@@ -691,9 +592,13 @@ export function prev() {
 
 export function seek(ms: number) {
   const track = currentTrack();
-  if (!track || loaded?.id !== track.id) return;
-  audio.currentTime = Math.max(0, ms / 1000);
-  set({ position: ms });
+  if (!track || !Number.isFinite(ms)) return;
+  const position = Math.max(0, ms);
+  if (pendingLoad?.id === track.id) pendingLoad.position = position;
+  else if (loaded?.id === track.id) audio.currentTime = position / 1000;
+  else return;
+  if (remoteTarget) remoteTarget = null;
+  set({ position });
   emit('seek');
 }
 
@@ -719,7 +624,14 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     set({ queue: [], index: -1, position: 0, duration: 0, playing: false, loading: false, lyric: null });
     return;
   }
-  if (r.playing && loaded?.id === track.id && track.durationMs > 0 && r.positionMs >= track.durationMs && canAutoAdvance()) {
+  if (currentTrack(s)?.id === track.id && s.mining === 'unavailable') {
+    // Room progress reports update the desired cursor without retrying a failed asset.
+    intendedPlaying = false;
+    set({ index: r.index, position: Math.max(0, r.positionMs) });
+    return;
+  }
+  const duration = loaded?.mining ? audioDuration() : track.durationMs;
+  if (r.playing && loaded?.id === track.id && duration > 0 && r.positionMs >= duration && canAutoAdvance()) {
     set({ index: r.index });
     advanceOnEnd();
     return;
@@ -739,7 +651,7 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     audio.currentTime = r.positionMs / 1000;
     set({ position: r.positionMs });
   }
-  if (r.playing && !audible() && !hasPendingResume()) {
+  if (r.playing && !audible()) {
     if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true });
     else void softPlay().catch(() => toast('浏览器拦下了自动播放，点一下播放键跟上大家。'));
   } else if (!r.playing) softPause();
@@ -771,9 +683,9 @@ export function cycleMode() {
   emit('mode');
 }
 
-function unload() {
+function unload(keepSourceChoice = false) {
   loadToken += 1;
-  wetCursor = undefined;
+  pendingLoad = null;
   loadController?.abort();
   fadeId += 1;
   pausing = false;
@@ -781,10 +693,12 @@ function unload() {
   audio.removeAttribute('src');
   audio.load();
   loaded = null;
-  lastQualityNotice = '';
-  stableSourceTrackId = null;
-  sound.markBypassed();
-  set({ level: null, resolvedVia: null, access: null, canSwitchToStableSource: false, unblockMode: 'auto' });
+  if (!keepSourceChoice) {
+    lastQualityNotice = '';
+    stableSourceTrackId = null;
+  }
+  set({ playing: false, loading: false, mining: 'idle', level: null, resolvedVia: null, access: null,
+    canSwitchToStableSource: false, unblockMode: keepSourceChoice ? get().unblockMode : 'auto' });
 }
 
 export function removeAt(i: number) {
@@ -805,7 +719,7 @@ export function clearQueue() {
   history.length = 0;
   upNext.clear();
   notify({ type: 'replace' });
-  set({ queue: [], index: -1, playing: false, position: 0, duration: 0, lyric: null });
+  set({ queue: [], index: -1, playing: false, loading: false, position: 0, duration: 0, lyric: null });
   emit('queue');
 }
 
@@ -869,98 +783,40 @@ if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in 
   if (restored) loadLyric(restored.id, loadToken);
 }
 
-/**
- * 本机处理的设置变了：
- * - 处理元素已在出声：只做缓变（Mining/原声支路对齐淡变、均衡控制量、主增益），不重取音源；
- *   两项都关时处理链就是原声，到下一首再改走直通；
- * - 正在直通、现在要处理：同一个地址交给处理元素，从当前位置接着放；接不上就留在直通。
- */
-function applySound() {
-  sound.setTargets(soundTargets());
-  if (!dspWanted() || audio === wet) return;
+function reloadSelection() {
   const s = get();
-  const track = currentTrack(s);
-  if (!loaded || !track || loaded.id !== track.id || s.loading) return;
-  const url = direct.currentSrc || direct.getAttribute('src');
-  if (!url || !wetEligible(url)) { sound.markBypassed(); return; }
-  if (expiringSoon()) {
-    void resolveAndPlay(s.index, { resumeAt: direct.currentTime * 1000, autoplay: audible() });
-    return;
-  }
-  void handOver(url);
+  if ((!loaded && !pendingLoad && s.mining !== 'unavailable') || !currentTrack(s)) return;
+  const autoplay = pendingLoad || s.loading ? intendedPlaying : audible();
+  void resolveAndPlay(s.index, { resumeAt: audioTime(), autoplay });
 }
 
-async function handOver(url: string) {
-  const token = ++loadToken;
-  const el = ensureWet();
-  const ok = await sound.attach(el);
-  if (token !== loadToken) return;
-  if (!dspWanted()) { sound.markBypassed(null); return; }
-  if (!ok) { sound.markBypassed(); return; }
-  const faded = audible() && await fadeTo(0, FADE_OUT_MS);
-  if (token !== loadToken) return;
-  if (!dspWanted()) {
-    if (faded && audible()) void fadeTo(1, FADE_IN_MS);
-    sound.markBypassed(null);
-    return;
-  }
-  // 等待建图或淡出时，直通仍响应用户的播放、暂停和进度操作。
-  const play = audible();
-  const resumeAt = direct.currentTime * 1000;
-  intendedPlaying = play;
-  fadeId += 1;
-  pausing = false;
-  switchTo(el);
-  wetVerified = false;
-  el.src = url;
-  el.currentTime = resumeAt / 1000;
-  set({ position: resumeAt, ...(!play ? { playing: false } : {}) });
-  if (play) await softPlay().catch(() => { if (token === loadToken && audio.paused) set({ playing: false }); });
-}
-
-/** 顶级入口：Hi-Res 原声 / Mining 声场。两者请求同一档 hires；EQ 偏好不动 */
 export function setSound(mode: SoundMode) {
-  const st = getSettings();
-  if (mode === 'mining') sound.prefetchKernels();
-  if (st.sound === mode && st.quality === 'hires') return;
-  const reload = st.quality !== 'hires';
-  if (reload) return setQuality('hires', mode);
-  updateSettings({ sound: mode });
-  applySound();
+  setQuality('hires', mode);
 }
 
-/** 智能均衡开关：独立偏好，不重取音源、不碰源档偏好 */
 export function setEq(on: boolean) {
   if (getSettings().eq === on) return;
   updateSettings({ eq: on });
-  applySound();
+  if (miningSelected()) reloadSelection();
 }
 
-/** 本机音效启动失败后用户点「重试」：这一下点按本身就是手势，正在直通的这首直接交给处理元素 */
 export function retrySound() {
-  if (audio === wet) return;
-  applySound();
+  const s = get();
+  if (miningSelected() && s.mining === 'unavailable') {
+    void resolveAndPlay(s.index, { resumeAt: s.position, autoplay: true });
+  }
 }
 
-sound.primeOnGesture(dspWanted);
-if (soundTargets().mining) sound.prefetchKernels();
-
-/** 换音质：记进设置，正在放的这首立刻按新音质重取地址，从当前位置接着放。选具体档位即回到原声 */
+/** Switching to a different source preserves the current cursor and pause intent. */
 export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original') {
   const s = get();
-  const upgradeOfficial = !!loaded && !s.loading && !s.preview && s.resolvedVia === 'primary' && s.level === 'exhigh'
+  const upgradeOfficial = mode === 'original' && !!loaded && !s.loading && !s.preview && s.resolvedVia === 'primary' && s.level === 'exhigh'
     && PLAY_QUALITY_LEVELS.indexOf(level) > PLAY_QUALITY_LEVELS.indexOf('exhigh');
-  // Clicking the already-selected preference must still upgrade an official
-  // fallback. This preference survives subsequent tracks and page reloads.
-  const soundChanged = getSettings().sound !== mode;
-  if (getSettings().quality === level && !upgradeOfficial) {
-    if (soundChanged) { updateSettings({ sound: mode }); applySound(); }
-    return;
-  }
+  const previous = getSettings();
+  if (previous.quality === level && previous.sound === mode && !upgradeOfficial) return;
   updateSettings({ quality: level, sound: mode, ...(upgradeOfficial ? { preferUnblock: true } : {}) });
   if (upgradeOfficial) stableSourceTrackId = null;
-  if (!loaded || !currentTrack(s)) return;
-  void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: s.playing });
+  reloadSelection();
 }
 
 /** 展示层主动调用：本曲临时改走官方；切歌后仍沿用持久解灰偏好。 */

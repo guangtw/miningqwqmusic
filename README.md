@@ -36,6 +36,8 @@ Mining 唱片行使用 Next.js、React 和 TypeScript 构建，前端沿用 [唱
 
 音乐、封面与可用音质来自所配置的上游服务，实际播放能力取决于音源和账户权限。PWA 提供离线提示页，不缓存歌曲供离线收听。
 
+Mining 声场播放服务器预先完成声场与均衡计算的音频。隔离素材目录默认关闭，可用范围与准备方法见[云端 Mining 声场](docs/mining-spatial/cloud-render.md)。
+
 ## 使用与下载
 
 | 平台 | 入口 | 说明 |

@@ -27,6 +27,7 @@ export interface RequestInitEx {
   body?: unknown;
   token?: string | null;
   signal?: AbortSignal;
+  sameOrigin?: boolean;
 }
 
 const hasCjk = (s: string) => /[一-鿿]/.test(s);
@@ -62,7 +63,8 @@ export async function request<T>(urlPath: string, init: RequestInitEx = {}): Pro
   const auth = urlPath.startsWith('/api/account/auth/');
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(init.query ?? {})) if (v !== undefined && v !== '') qs.set(k, String(v));
-  const url = `${api.base}${urlPath}${qs.size ? `?${qs}` : ''}`;
+  const base = init.sameOrigin ? '' : api.base;
+  const url = `${base}${urlPath}${qs.size ? `?${qs}` : ''}`;
 
   const headers = new Headers();
   if (init.token) headers.set('authorization', `Bearer ${init.token}`);
@@ -76,7 +78,8 @@ export async function request<T>(urlPath: string, init: RequestInitEx = {}): Pro
       method: init.method ?? 'GET',
       headers,
       body: init.body === undefined ? undefined : form ? (init.body as FormData) : JSON.stringify(init.body),
-      credentials: api.base ? 'include' : 'same-origin',
+      credentials: base ? 'include' : 'same-origin',
+      ...(init.sameOrigin ? { mode: 'same-origin' as const, redirect: 'error' as const } : {}),
       cache: 'no-store',
       signal: init.signal,
     });
@@ -89,7 +92,7 @@ export async function request<T>(urlPath: string, init: RequestInitEx = {}): Pro
   try {
     payload = await res.json();
   } catch {
-    init.signal?.throwIfAborted();
+    if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const retry = retryAfterSeconds(res.headers.get('retry-after'));
     throw new ApiError(friendlyMessage(5000, `请求失败（HTTP ${res.status}）`, res.status, retry, auth), 5000, res.status, undefined, res.status === 429 || res.status >= 500, retry);
   }

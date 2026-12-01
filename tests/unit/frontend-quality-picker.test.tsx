@@ -11,23 +11,21 @@ it('offers Hi-Res and Mining as separate entries and drops the surround/master t
   for (const gone of [/杜比全景声/, /沉浸环绕声/, /高清环绕声/, /超清母带/]) expect(screen.queryByRole('radio', { name: gone })).toBeNull();
 });
 
-it.each(['lossless', 'exhigh'] as const)('shows the reported %s source on the selected Mining card', actualLevel => {
-  render(<QualityPicker value="mining" onPick={() => {}} available={['exhigh', 'lossless']} fallback={{ hires: 'lossless' }} actualLevel={actualLevel} />);
+it('keeps an ordinary fallback on the ordinary card and the render status on Mining', () => {
+  render(<QualityPicker value="mining" onPick={() => {}} available={['exhigh', 'lossless']}
+    fallback={{ hires: 'lossless' }} actualLevel="lossless" miningNote="本曲云端声场暂不可用" />);
   const selected = screen.getByRole('radio', { name: /Mining 声场/ });
   expect(selected).toHaveAttribute('aria-checked', 'true');
-  expect(selected).toHaveTextContent(actualLevel === 'lossless' ? '本曲按「无损」' : '本曲按「极高」');
+  expect(selected).toHaveTextContent('本曲云端声场暂不可用');
+  expect(selected).not.toHaveTextContent('本曲按');
+  expect(screen.getByRole('radio', { name: /^Hi-Res/ })).toHaveTextContent('本曲按「无损」');
 });
 
-it('does not advertise a catalog fallback when Mining plays the Hi-Res source it asked for', () => {
-  render(<QualityPicker value="mining" onPick={() => {}} available={['exhigh']} fallback={{ hires: 'exhigh' }} actualLevel="hires" />);
-  expect(screen.getByRole('radio', { name: /Mining 声场/ })).not.toHaveTextContent('本曲按');
-});
-
-it('explains when Mining cannot run on this device and still lets the user pick it', () => {
+it('lets the listener select Mining when the current track has no prepared asset', () => {
   const onPick = vi.fn();
-  render(<QualityPicker value="hires" onPick={onPick} miningNote="这台设备暂不可用" />);
+  render(<QualityPicker value="hires" onPick={onPick} miningNote="本曲云端声场暂不可用" />);
   const card = screen.getByRole('radio', { name: /Mining 声场/ });
-  expect(card).toHaveTextContent('这台设备暂不可用');
+  expect(card).toHaveTextContent('本曲云端声场暂不可用');
   fireEvent.click(card);
   expect(onPick).toHaveBeenCalledWith('mining');
 });

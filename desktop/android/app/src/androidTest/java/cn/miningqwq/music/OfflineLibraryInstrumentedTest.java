@@ -134,7 +134,6 @@ public class OfflineLibraryInstrumentedTest extends OfflineWebViewFixture {
         JSONArray after = request("list").getJSONArray("entries");
         assertEquals(1, after.length());
         assertEquals("ready", findRow(after, download).getString("status"));
-        play(download);
         reconnectKeepsPlaybackAndReturnsHomeWhenIdle();
     }
 
@@ -224,7 +223,13 @@ public class OfflineLibraryInstrumentedTest extends OfflineWebViewFixture {
             });
         });
         try {
-            js("window.__qaOnline=0;window.addEventListener('mining-offline-online',()=>window.__qaOnline++);void 0");
+            // Keep the eight-second fixture playing while the slow AVD dispatches the native event.
+            js("document.querySelector('#player').loop=true;window.__qaOnline=0;"
+                    + "window.addEventListener('mining-offline-online',()=>window.__qaOnline++);void 0");
+            play(download);
+            js("window.__qaReconnectPosition=document.querySelector('#player').currentTime");
+            await("(()=>{const a=document.querySelector('#player');return a.loop && !a.paused && !a.ended "
+                    + "&& Math.abs(a.currentTime-window.__qaReconnectPosition)>0.05})()");
             signalValidatedNetwork();
             await("window.__qaOnline === 1 && location.pathname === '/__android/offline' "
                     + "&& !document.querySelector('#player').paused");

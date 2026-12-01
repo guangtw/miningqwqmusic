@@ -237,6 +237,21 @@ const corsDenied = new Set<string>();
 const hostOf = (url: string) => { try { return new URL(url, location.href).host; } catch { return url; } };
 /** 处理元素当前这个地址已经拿到元数据（CORS 已过） */
 let wetVerified = false;
+let wetCursor: { position: number; advanced: boolean } | undefined;
+
+function rememberWetCursor(position: number) {
+  if (!wetCursor) wetCursor = { position, advanced: false };
+  else if (position > wetCursor.position) wetCursor = { position, advanced: true };
+}
+
+/** 处理元素断流时可能把时钟回退到已出声的位置之前。只在续签时复用此前的连续游标。 */
+function renewalPosition() {
+  const position = audio.currentTime;
+  if (audio === wet && audio.readyState < audio.HAVE_FUTURE_DATA && !audio.seeking && wetCursor?.advanced) {
+    return Math.max(position, wetCursor.position) * 1000;
+  }
+  return position * 1000;
+}
 
 /** 设置里要不要本机处理 */
 export function soundTargets() {
@@ -257,6 +272,7 @@ function ensureWet(): HTMLAudioElement {
 /** 换出声的元素：旧的停下并卸掉地址，音量和静音带过去 */
 function switchTo(el: HTMLAudioElement) {
   if (el === audio) return;
+  wetCursor = undefined;
   const old = audio;
   old.pause();
   old.removeAttribute('src');
@@ -317,7 +333,13 @@ function advanceOnEnd() {
 }
 function wire(el: HTMLAudioElement) {
   const on = (type: string, fn: () => void) => el.addEventListener(type, () => { if (el === audio) fn(); });
-  on('timeupdate', syncPosition);
+  on('timeupdate', () => {
+    if (el === wet && !el.paused && !el.seeking && el.readyState >= el.HAVE_FUTURE_DATA) {
+      rememberWetCursor(el.currentTime);
+    }
+    syncPosition();
+  });
+  if (el === wet) on('seeking', () => { wetCursor = undefined; });
   on('durationchange', () => {
     if (Number.isFinite(el.duration)) set({ duration: el.duration * 1000 });
   });
@@ -436,7 +458,10 @@ async function resolveAndPlay(
     loaded = { id: track.id, expiresAt: expiryOf(src) };
     await selectElement(src.url, token);
     if (token !== loadToken) return;
-    if (audio === wet) wetVerified = false;
+    if (audio === wet) {
+      wetVerified = false;
+      wetCursor = undefined;
+    }
     audio.src = src.url;
     if (fresh) sound.resetDetectors();
     const alignRemote = () => {
@@ -582,7 +607,7 @@ export function toggle() {
   if (audible()) { intendedPlaying = false; return softPause(); }
   intendedPlaying = true;
   // 暂停太久地址可能过期，先续签
-  if (expiringSoon()) return void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: true });
+  if (expiringSoon()) return void resolveAndPlay(s.index, { resumeAt: renewalPosition(), autoplay: true });
   void softPlay().catch(() => set({ playing: false }));
 }
 
@@ -699,6 +724,7 @@ export function cycleMode() {
 
 function unload() {
   loadToken += 1;
+  wetCursor = undefined;
   loadController?.abort();
   fadeId += 1;
   pausing = false;

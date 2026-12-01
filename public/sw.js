@@ -1,4 +1,4 @@
-const CACHE_NAME = "qwq-music-shell-v7";
+const CACHE_NAME = "qwq-music-shell-v8";
 const OFFLINE_URL = "/offline";
 
 const ASSET_CACHE = [
@@ -57,6 +57,10 @@ self.addEventListener("fetch", (event) => {
     isSameOrigin &&
     (
       url.pathname.startsWith("/api/") ||
+      // 由壳在本机响应，包括飞行模式下的首屏导航与媒体 Range 请求。
+      url.pathname.startsWith("/__android/") ||
+      url.pathname.startsWith("/__mining_offline__/") ||
+      url.pathname.startsWith("/__mining_offline_media/") ||
       url.pathname.startsWith("/_next/")
     )
   ) {

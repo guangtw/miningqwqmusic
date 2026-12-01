@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { libraryStore } from '../lib/account';
 import { usePresence } from '../lib/motion';
 import { downloadTrack } from '../lib/download';
+import { hasOfflineAudio, supportsOfflineAudio } from '../lib/offlineAudio';
 import { addToPlaylist, isMine, playlistCover, removeFromPlaylist } from '../lib/playlists';
 import { openShare } from '../lib/share';
 import { useStore } from '../lib/store';
@@ -30,6 +31,13 @@ export function TrackMenu() {
   const all = useStore(libraryStore, (s) => s.importedPlaylists);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: 'hidden' });
+  const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    if (!live || live.addOnly || live.tracks.length !== 1) return;
+    let open = true;
+    void supportsOfflineAudio().then(ok => { if (open) setOffline(ok); });
+    return () => { open = false; };
+  }, [live]);
   const close = () => uiStore.set({ menu: null });
   useBackClose(!!live, close);
 
@@ -43,7 +51,7 @@ export function TrackMenu() {
     const left = Math.max(12, Math.min(vw - width - 12, live.x - width));
     const top = live.below ? Math.min(live.y + 6, vh - h - 12) : Math.max(12, live.y - h - 6);
     setPos({ left, top: Math.max(12, top), width, '--origin': `${live.x - left}px`, transformOrigin: `${live.x - left}px ${live.below ? '0' : '100%'}` } as React.CSSProperties);
-  }, [live, mounted]);
+  }, [live, mounted, offline]);
 
   useEffect(() => {
     if (!live) return;
@@ -119,6 +127,14 @@ export function TrackMenu() {
               }}
             >
               <Icon name="download" /> 下载
+            </button>
+          )}
+          {single && offline && hasOfflineAudio() && (
+            <button role="menuitem" className="t-menu-item" onClick={() => {
+              void downloadTrack(single, false);
+              close();
+            }}>
+              <Icon name="download" /> 允许本次使用计量网络下载
             </button>
           )}
           {single && (

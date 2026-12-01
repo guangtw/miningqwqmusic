@@ -1,4 +1,5 @@
 import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability, ApiQualityLevel } from "@/src/lib/music/quality";
+import { offlineAudioSource } from "@/src/lib/music/offline-audio";
 import { AppError, isUpstreamBackpressure } from "@/src/lib/errors";
 import { fetchWithRetry } from "@/src/lib/http";
 import { getMusicRequestCoordinator, MusicRequestCoordinator } from "@/src/lib/music/request-coordinator";
@@ -129,6 +130,7 @@ type AdapterConfig = {
 
 type PlayData = {
   id?: number;
+  md5?: string;
   url?: string | null;
   br?: number;
   size?: number;
@@ -147,11 +149,17 @@ type PlayData = {
   access?: ApiPlaySource["access"];
 };
 
+function audioBitrateLevel(format?: string, bitrate?: number) {
+  if (!bitrate || bitrate <= 0 || !["mp3", "aac", "m4a"].includes(format ?? "")) return;
+  return bitrate <= 128000 ? "standard" : bitrate <= 192000 ? "higher" : "exhigh";
+}
+
 type PlayCandidate = {
   raw: unknown;
   data: PlayData;
   resolvedVia: "primary" | "unblock";
   catalogLevel?: ApiQualityLevel;
+  offline?: ApiPlaySource["offline"];
 };
 
 type AudioUrlProbe = {
@@ -164,6 +172,7 @@ type AudioUrlProbe = {
 type AudioUrlValidationStatus = "valid" | "mismatch" | "unknown";
 
 type PlaybackMetadata = {
+  unrestricted?: boolean;
   durationMs?: number;
   access?: ApiPlaySource["access"];
   files?: Array<{ level: ApiQualityLevel; size: number; bitrate?: number }>;
@@ -371,19 +380,19 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     };
   }
 
-  private async request<T>(path: string, query: Record<string, string | number | boolean>, project?: (raw: unknown) => T) {
+  private async request<T>(path: string, query: Record<string, string | number | boolean>, project?: (raw: unknown) => T, fresh = false) {
     const url = new URL(`${this.config.baseUrl}${normalizePath(path)}`);
     Object.entries(query).forEach(([key, value]) => {
       url.searchParams.set(key, String(value));
     });
-    const volatile = [this.config.pathPlayUrl, this.config.pathPlayUrlUnblock, this.config.pathSongDownloadUrl,
+    const volatile = fresh || [this.config.pathPlayUrl, this.config.pathPlayUrlUnblock, this.config.pathSongDownloadUrl,
       this.config.pathCheckMusic, this.config.pathSatiResourceList, this.config.pathRadioSportGet].includes(path);
     const ttlMs = volatile ? 0 : path === "/comment/new" ? 20000
       : [this.config.pathSearch, this.config.pathSearchSuggestPc].includes(path) ? 45000
       : [this.config.pathTrackDetail, this.config.pathSongMusicDetail, this.config.pathLyric, this.config.pathLyricNew].includes(path) ? 6 * 3600000
       : path === this.config.pathPlaylist ? 120000 : 600000;
     const scope = path === this.config.pathPlayUrlUnblock || query.unblock === true ? `unblock:${query.source ?? "default"}` : path;
-    return this.requests.share(`${project ? "mapped" : "json"}:${url}`, () => fetchWithRetry<T>(
+    return this.requests.share(`${fresh ? "fresh" : project ? "mapped" : "json"}:${url}`, () => fetchWithRetry<T>(
       url.toString(),
       {
         method: "GET",
@@ -413,9 +422,9 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     ).then(raw => project ? project(raw) : raw), ttlMs, 0, volatile || path === "/comment/new" ? 0 : Math.min(ttlMs * 3, 86400000));
   }
 
-  private async requestSafe<T>(path: string, query: Record<string, string | number | boolean>): Promise<T | null> {
+  private async requestSafe<T>(path: string, query: Record<string, string | number | boolean>, fresh = false): Promise<T | null> {
     try {
-      return await this.request<T>(path, query);
+      return await this.request<T>(path, query, undefined, fresh);
     } catch (error) {
       if (requestContext()?.signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
       if (isUpstreamBackpressure(error)) throw error;
@@ -600,13 +609,12 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     return undefined;
   }
 
-  private toPlaySource(trackId: string, raw: unknown, data: PlayData, resolvedVia: "primary" | "unblock", requestedLevel: string): ApiPlaySource {
+  private toPlaySource(trackId: string, candidate: PlayCandidate, requestedLevel: string): ApiPlaySource {
+    const { raw, data, resolvedVia, offline } = candidate;
     const preview = this.isVipPreview(data);
     const format = asString(data.type)?.toLowerCase();
     const bitrate = asNumber(data.br);
-    const bitrateLevel = bitrate && ["mp3", "aac", "m4a"].includes(format ?? "")
-      ? bitrate <= 128000 ? "standard" : bitrate <= 192000 ? "higher" : "exhigh"
-      : undefined;
+    const bitrateLevel = audioBitrateLevel(format, bitrate);
     const evidencedLevel = parseApiQualityLevel(data.level) ?? bitrateLevel;
     const inferredLevel = !evidencedLevel && resolvedVia === "unblock" ? parseApiQualityLevel(requestedLevel) : undefined;
     return {
@@ -615,6 +623,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       preview,
       // Preserve the legacy fallback while distinguishing it from actual source evidence.
       level: evidencedLevel ?? inferredLevel,
+      ...(offline ? { offline } : {}),
       ...(inferredLevel ? { levelInferred: true as const } : {}),
       access: data.access,
       bitrate,
@@ -625,9 +634,10 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     };
   }
 
-  private async getTrackPlaybackMetadata(trackId: string, includeEditions: boolean): Promise<PlaybackMetadata> {
+  private async getTrackPlaybackMetadata(trackId: string, includeEditions: boolean, forOffline = false): Promise<PlaybackMetadata> {
     try {
-      const raw = await this.requestSafe<{ songs?: NeteaseSong[] }>(this.config.pathTrackDetail, { ids: trackId });
+      // Persistent copies require a fresh fee decision, including after catalog changes.
+      const raw = await this.requestSafe<{ songs?: NeteaseSong[] }>(this.config.pathTrackDetail, { ids: trackId }, forOffline);
       const song = raw?.songs?.find(item => String(item.id) === trackId);
       const fee = asNumber(song?.fee);
       const access = fee === 0 || fee === 8 ? "free" : fee === 1 ? "vip" : fee === 4 ? "paid" : undefined;
@@ -649,7 +659,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
           files.push({ level: "sky", size, bitrate: asNumber(file.br) });
         }
       }
-      return { durationMs: asNumber(song?.dt) ?? asNumber(song?.duration), access, files };
+      return { durationMs: asNumber(song?.dt) ?? asNumber(song?.duration), access, unrestricted: fee === 0, files };
     } catch (error) {
       if (requestContext()?.signal?.aborted || (error instanceof Error && error.name === "AbortError") ||
           (error instanceof AppError && [2002, 2008, 2011].includes(error.code))) throw error;
@@ -717,7 +727,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     trackId: string,
     label: string,
     metadata: PlaybackMetadata,
-    candidate: PlayCandidate
+    candidate: PlayCandidate,
+    forOffline = false
   ): Promise<AudioUrlValidationStatus> {
     const { data } = candidate;
     const trackDurationMs = metadata.durationMs;
@@ -734,6 +745,15 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       }
     }
     const status = this.validateProbeAgainstTrackLength(probe ?? { ok: false }, trackDurationMs, data);
+    if (forOffline && status === "valid" && metadata.unrestricted && probe?.nativeCdn &&
+        probe.contentLength && probe.contentLength === asNumber(data.size)) {
+      const format = asString(data.type)?.toLowerCase();
+      candidate.offline = offlineAudioSource(trackId, {
+        id: asIdString(data.id), url, md5: asString(data.md5), bytes: probe.contentLength,
+        durationMs: metadata.durationMs, format,
+        level: parseApiQualityLevel(data.level) ?? audioBitrateLevel(format, asNumber(data.br))
+      });
+    }
     this.debugUnblockTrace(trackId, `${label}-probe`, {
       status,
       contentLength: probe?.contentLength,
@@ -910,7 +930,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
 
   async getPlaySource(trackId: string, options?: ApiPlaySourceRequestOptions): Promise<ApiPlaySource> {
     const key = JSON.stringify(["play", trackId, this.resolvePlayLevel(options), this.resolvePlayUnblockMode(options),
-      options?.level === "sky" ? options.immerseType : undefined,
+      options?.level === "sky" ? options.immerseType : undefined, options?.forOffline === true,
       this.config.pathPlayUrl, this.config.pathPlayUrlUnblock, this.config.unblockSources, this.config.unblockSource]);
     // Authorization is checked by the route on every request. Separate guest/authorized
     // modes and quality levels; retain only in-flight results, never completed URLs.
@@ -935,7 +955,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     };
     let trackMetadataPromise: ReturnType<NeteaseLikeAdapter["getTrackPlaybackMetadata"]> | null = null;
     const ensureTrackMetadata = () => {
-      trackMetadataPromise ??= this.getTrackPlaybackMetadata(trackId, nativeEdition && unblockMode !== "force_off");
+      trackMetadataPromise ??= this.getTrackPlaybackMetadata(trackId, nativeEdition && unblockMode !== "force_off", options?.forOffline);
       return trackMetadataPromise;
     };
     const candidateData = async (payload: unknown): Promise<PlayData | null> => {
@@ -951,7 +971,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       if (this.isRestrictedPlaySource(candidate.raw, candidate.data)) {
         return false;
       }
-      const validation = await this.validateCandidateUrl(trackId, label, await ensureTrackMetadata(), candidate);
+      const validation = await this.validateCandidateUrl(trackId, label, await ensureTrackMetadata(), candidate, options?.forOffline);
       return validation === "mismatch";
     };
     const unblockPath = this.config.pathPlayUrlUnblock;
@@ -1010,7 +1030,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     // on the same-ID provider, and only if this recording has a better ordinary tier.
     if (nativeEdition && unblockMode !== "force_off" && unblockPath && bestCandidate && !primaryRestricted) {
       bestCandidate = await tryEditionUpgrade(bestCandidate, "byfuns");
-      return this.toPlaySource(trackId, bestCandidate.raw, bestCandidate.data, bestCandidate.resolvedVia, requestedLevel);
+      return this.toPlaySource(trackId, bestCandidate, requestedLevel);
     }
     const shouldTryUnblock = unblockMode !== "force_off" && (!bestCandidate || this.shouldAttemptUnblock(raw, data));
     this.debugUnblockTrace(trackId, "v1", {
@@ -1022,9 +1042,12 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       shouldTryUnblock
     });
 
+    const usable = (candidate: PlayCandidate | null): candidate is PlayCandidate =>
+      candidate !== null && (!options?.forOffline || unblockMode !== "force_on" ||
+        !this.isRestrictedPlaySource(candidate.raw, candidate.data));
     if (!unblockPath || !shouldTryUnblock) {
-      if (bestCandidate) {
-        return this.toPlaySource(trackId, bestCandidate.raw, bestCandidate.data, bestCandidate.resolvedVia, level);
+      if (usable(bestCandidate)) {
+        return this.toPlaySource(trackId, bestCandidate, level);
       }
       throw new AppError("Play source unavailable", { code: 3002, status: 404, retryable: true });
     }
@@ -1048,7 +1071,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
           if (nativeEdition && source === "byfuns" && fallbackSources.includes("qijieya")) {
             candidate = await tryEditionUpgrade(candidate, "qijieya");
           }
-          return this.toPlaySource(trackId, candidate.raw, candidate.data, "unblock", level);
+          return this.toPlaySource(trackId, candidate, level);
         }
         bestCandidate = this.pickBetterPlayCandidate(bestCandidate, candidate);
       } catch (error) {
@@ -1070,8 +1093,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
         }
       }
     }
-    if (bestCandidate) {
-      return this.toPlaySource(trackId, bestCandidate.raw, bestCandidate.data, bestCandidate.resolvedVia, level);
+    if (usable(bestCandidate)) {
+      return this.toPlaySource(trackId, bestCandidate, level);
     }
 
     if (sourceError) throw sourceError;
@@ -1383,7 +1406,11 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     };
   }
 
-  async getDownloadSource(trackId: string, level?: string): Promise<DownloadSource> {
+  async getDownloadSource(trackId: string, level?: string, forOffline = false): Promise<DownloadSource> {
+    const metadata = forOffline ? await this.getTrackPlaybackMetadata(trackId, false, true) : undefined;
+    if (forOffline && (!metadata?.unrestricted || !metadata.durationMs)) {
+      throw new AppError("此歌曲没有可保存的完整官方音源。", { code: 3011, status: 404 });
+    }
     const targetLevel = level ?? this.config.downloadLevel;
     const raw = await this.request<AnyRecord>(this.config.pathSongDownloadUrl, {
       id: trackId,
@@ -1397,6 +1424,13 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
 
     return {
       trackId,
+      ...(forOffline && !this.isRestrictedPlaySource(raw, { ...data, url, expectedDurationMs: metadata?.durationMs }) ? {
+        offline: offlineAudioSource(trackId, {
+          id: asIdString(data.id), url, md5: asString(data.md5), bytes: asNumber(data.size),
+          durationMs: metadata?.durationMs, format: asString(data.type),
+          level: parseApiQualityLevel(asString(data.level)) ?? audioBitrateLevel(asString(data.type)?.toLowerCase(), asNumber(data.br))
+        })
+      } : {}),
       level: asString(data.level) ?? targetLevel,
       url,
       bitrate: asNumber(data.br),

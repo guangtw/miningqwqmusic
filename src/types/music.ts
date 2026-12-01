@@ -64,6 +64,7 @@ export type PlayUnblockMode = "auto" | "force_on" | "force_off";
 export type PlaySourceRequestOptions = {
   level?: PlayQualityLevel;
   unblockMode?: PlayUnblockMode;
+  forOffline?: boolean;
 };
 
 export type PlaySource = {
@@ -71,6 +72,7 @@ export type PlaySource = {
   url: string;
   preview: boolean;
   level?: PlayQualityLevel;
+  offline?: OfflineAudioSource;
   /** The returned level is a request fallback, not confirmed source metadata. */
   levelInferred?: true;
   requestedLevel?: PlayQualityLevel;
@@ -192,7 +194,17 @@ export type SongInsight = {
   alternatives: Track[];
 };
 
+export type OfflineAudioSource = {
+  url: string;
+  mime: string;
+  bytes: number;
+  level: PlayQualityLevel;
+  md5: string;
+  durationMs: number;
+};
+
 export type DownloadSource = {
+  offline?: OfflineAudioSource;
   trackId: string;
   level: string;
   url: string;

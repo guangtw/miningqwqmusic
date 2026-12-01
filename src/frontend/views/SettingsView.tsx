@@ -4,6 +4,7 @@ import { music } from '../api';
 import { api } from '../config/site';
 import { Icon } from '../components/Icon';
 import { PlatformGlyph } from '../components/PlatformGlyph';
+import { OfflineCacheField } from '../components/OfflineCacheField';
 import { QualityPicker } from '../components/QualityPicker';
 import { choiceOf, pickChoice } from '../components/QualityMenu';
 import { EqSwitch, SoundStatus } from '../components/SoundControls';
@@ -107,6 +108,7 @@ export function SettingsPanel() {
           </a>
         </div>}
 
+        <OfflineCacheField />
         {!localOnly && <BackendStatus />}
       </div>
 

@@ -2,7 +2,11 @@ import { createAudio } from './createAudio';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
 import { api } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
-import type { PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
+import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
+import {
+  cachePlayedAudio, findOfflineAudio, hasOfflineAudio, invalidateTrackCache, offlineEntryTrack,
+  removeOfflineAudio, supportsOfflineAudio, type OfflineEntry, type OfflinePlayback,
+} from '../lib/offlineAudio';
 import { getSettings, updateSettings, type SoundMode } from '../lib/settings';
 import { readJSON, writeJSON } from '../lib/storage';
 import { createStore } from '../lib/store';
@@ -172,7 +176,12 @@ function plainSoftPlay(): Promise<void> {
 }
 
 /** 当前 <audio> 里装的是哪首、地址何时过期 */
-let loaded: { id: string; expiresAt: number } | null = null;
+let loaded: {
+  id: string;
+  expiresAt: number;
+  local?: OfflinePlayback;
+  cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
+} | null = null;
 let loadToken = 0;
 /** 本次加载是否已经因为地址失效重取过一次 */
 let renewedOnce = false;
@@ -233,14 +242,16 @@ authStore.subscribe(() => {
   const key = authorizationKey();
   if (key === lastAuthorization) return;
   lastAuthorization = key;
-  if (!loaded) return;
-  const resumeAt = audio.currentTime * 1000;
-  const autoplay = !audio.paused;
-  loaded = null;
-  set({ resolvedVia: null, access: null, canSwitchToStableSource: false });
-  loadToken += 1;
-  audio.pause();
-  if (autoplay) void resolveAndPlay(get().index, { resumeAt, autoplay: true });
+  if (!loaded && !get().loading) return;
+  const resumeAt = outgoing() ? 0 : audio.currentTime * 1000;
+  const autoplay = get().loading ? intendedPlaying : audible();
+  // Abort in-flight lookups too. A late result belongs to the previous authorization.
+  const remote = !!remoteTarget;
+  unload();
+  set({ playing: false, loading: false });
+  if (autoplay && navigator.onLine) {
+    void resolveAndPlay(get().index, { resumeAt, autoplay: true, remote, bypassOffline: true });
+  }
 });
 
 export const currentTrack = (s: PlayerState = get()) => s.queue[s.index] ?? null;
@@ -285,6 +296,8 @@ function renewalPosition() {
 
 /** 设置里要不要本机处理 */
 export function soundTargets() {
+  // Saved files contain the verified original audio. Never re-render Mining on the device.
+  if (loaded?.local || process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') return { mining: false, eq: false };
   const s = getSettings();
   return { mining: s.sound === 'mining' && s.quality === 'hires', eq: s.eq };
 }
@@ -383,6 +396,13 @@ function wire(el: HTMLAudioElement) {
   on('playing', () => {
     set({ loading: false, playing: !el.paused && !pausing });
     const t = currentTrack();
+    if (t && loaded?.id === t.id && loaded.cache && !el.paused && !remoteTarget) {
+      const { source, quality, mode } = loaded.cache;
+      loaded.cache = undefined;
+      if (getSettings().sound === 'original') {
+        void cachePlayedAudio(t, quality, source, mode).catch(() => undefined);
+      }
+    }
     if (t && !recentPushed) {
       recentPushed = true;
       pushRecent(t);
@@ -407,9 +427,11 @@ function wire(el: HTMLAudioElement) {
       corsSuspect = null;
     }
     // 播放地址是短时效的：第一次出错先续签再接着放
-    if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && !renewedOnce) {
+    const local = loaded?.local;
+    if (local?.kind === 'cache') void removeOfflineAudio(local.id).catch(() => undefined);
+    if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && !renewedOnce && (!local || navigator.onLine)) {
       renewedOnce = true;
-      void resolveAndPlay(get().index, { resumeAt: at, autoplay: intendedPlaying });
+      void resolveAndPlay(get().index, { resumeAt: at, autoplay: intendedPlaying, bypassOffline: !!local, remote: !!remoteTarget });
       return;
     }
     set({ loading: false, playing: false });
@@ -434,15 +456,65 @@ let lastQualityNotice = '';
 /** 只影响当前一轮播放；不写入持久音源偏好。 */
 let stableSourceTrackId: string | null = null;
 
+type PlaybackLoad = { source: PlaySource; local?: OfflinePlayback; cache?: OfflineAudioSource };
+
+async function loadPlayback(
+  trackId: string, quality: PlayQualityLevel, mode: PlayUnblockMode, signal: AbortSignal,
+  allowOffline: boolean, entry?: OfflineEntry,
+): Promise<PlaybackLoad> {
+  // In the standalone Harmony device library, playUrl selects a user-imported file in AVPlayer.
+  if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') {
+    return { source: await music.playUrl(trackId, quality, authStore.get().token, signal, mode) };
+  }
+  // Keep ordinary web playback on its original request path, including during shell injection.
+  const supported = allowOffline && typeof window !== 'undefined' && 'MiningOffline' in window
+    && (hasOfflineAudio() || await supportsOfflineAudio());
+  signal.throwIfAborted();
+  const lookup = (opts: Parameters<typeof findOfflineAudio>[2]) =>
+    findOfflineAudio(trackId, quality, opts).catch(() => undefined);
+  const saved = (local: OfflinePlayback): PlaybackLoad => ({
+    source: { trackId, url: local.url, level: local.level, preview: false }, local,
+  });
+  if (entry || (supported && !navigator.onLine)) {
+    const local = supported ? await lookup({ anyQuality: true, ...(entry ? { id: entry.id } : {}) }) : undefined;
+    if (local) return saved(local);
+    throw new Error('没有这首歌可用的离线文件。');
+  }
+  const token = authStore.get().token;
+  const original = supported && getSettings().sound === 'original';
+  try {
+    const source = original ? await music.playUrl(trackId, quality, token, signal, mode, 'v1')
+      : await music.playUrl(trackId, quality, token, signal, mode);
+    signal.throwIfAborted();
+    if (supported && (source.preview || source.access === 'paid' || source.access === 'vip')) {
+      void invalidateTrackCache(trackId).catch(() => undefined);
+    } else if (original && source.trackId === trackId && source.offline && source.access === 'free') {
+      const local = await lookup({ md5: source.offline.md5 });
+      if (local) return { source: { ...source, url: local.url, level: local.level, levelInferred: undefined }, local };
+      return { source, cache: source.offline };
+    }
+    return { source };
+  } catch (error) {
+    // A transport failure can recover an already verified file. Never override an HTTP/rights response.
+    if (!supported || signal.aborted || !(error instanceof ApiError) || error.status !== 0) throw error;
+    const local = await lookup({ anyQuality: true });
+    if (local) return saved(local);
+    throw error;
+  }
+}
+
 /** 取播放地址并装进 <audio>；resumeAt 用于续签后从原位置继续 */
 async function resolveAndPlay(
   index: number,
-  opts: { autoplay?: boolean; resumeAt?: number; startAt?: number; skipped?: number; remote?: boolean } = {},
+  opts: {
+    autoplay?: boolean; resumeAt?: number; startAt?: number; skipped?: number; remote?: boolean;
+    bypassOffline?: boolean; offlineEntry?: OfflineEntry;
+  } = {},
 ): Promise<void> {
   const { queue } = get();
   const track = queue[index];
   if (!track) return;
-  if (Date.now() < retryNotBefore) {
+  if (Date.now() < retryNotBefore && !opts.offlineEntry && !(hasOfflineAudio() && !navigator.onLine && !opts.remote)) {
     loadToken += 1;
     intendedPlaying = false;
     loaded = null;
@@ -483,15 +555,17 @@ async function resolveAndPlay(
     // Coalesce same-tick changes before starting either request.
     await Promise.resolve();
     if (token !== loadToken || signal.aborted) return;
-    const requestedQuality = getSettings().quality;
-    const source = music.playUrl(track.id, requestedQuality, authStore.get().token, signal, unblockMode);
-    if (fresh) loadLyric(track.id, token, signal);
-    const src = await source;
+    const requestedQuality = opts.offlineEntry?.quality ?? getSettings().quality;
+    const allowOffline = !opts.remote && !opts.bypassOffline && stableSourceTrackId !== track.id;
+    const playback = loadPlayback(track.id, requestedQuality, unblockMode, signal, allowOffline, opts.offlineEntry);
+    if (fresh && navigator.onLine) loadLyric(track.id, token, signal);
+    const { source: src, local, cache } = await playback;
     if (token !== loadToken) return;
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
     await silenced;
     if (token !== loadToken) return;
-    loaded = { id: track.id, expiresAt: expiryOf(src) };
+    loaded = { id: track.id, expiresAt: local ? Infinity : expiryOf(src), local,
+      cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
     await selectElement(src.url, token);
     if (token !== loadToken) return;
     if (audio === wet) {
@@ -532,7 +606,8 @@ async function resolveAndPlay(
     });
     if (token !== loadToken) return;
     if (remoteTarget) alignRemote();
-    set({ loading: false, canSwitchToStableSource: src.resolvedVia === 'unblock' && src.access === 'free' && !src.preview });
+    set({ loading: false, canSwitchToStableSource: (!!local && navigator.onLine)
+      || (src.resolvedVia === 'unblock' && src.access === 'free' && !src.preview) });
   } catch (e) {
     if (token !== loadToken) return;
     if (signal.aborted || (e as Error).name === 'AbortError') return;
@@ -584,6 +659,16 @@ export function playList(tracks: Track[], start = 0) {
   notify({ type: 'replace' });
   set({ queue: tracks, index: start });
   void resolveAndPlay(start);
+  emit('queue');
+}
+
+export function playOfflineEntry(entry: OfflineEntry) {
+  if (entry.status !== 'ready') return;
+  history.length = 0;
+  upNext.clear();
+  notify({ type: 'replace' });
+  set({ queue: [offlineEntryTrack(entry)], index: 0 });
+  void resolveAndPlay(0, { offlineEntry: entry });
   emit('queue');
 }
 
@@ -703,6 +788,7 @@ export function seek(ms: number) {
  */
 export function applyRemote(r: { queue: Track[]; index: number; positionMs: number; playing: boolean; mode?: PlayMode }) {
   const s = get();
+  const replacingLocal = !remoteTarget && (!!loaded?.local || (s.loading && 'MiningOffline' in window));
   remoteTarget = { positionMs: Math.max(0, r.positionMs), playing: r.playing, receivedAt: performance.now() };
   intendedPlaying = r.playing;
   const sameQueue = s.queue.length === r.queue.length && s.queue.every((t, i) => t.id === r.queue[i]?.id);
@@ -719,6 +805,11 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     set({ queue: [], index: -1, position: 0, duration: 0, playing: false, loading: false, lyric: null });
     return;
   }
+  if (replacingLocal) {
+    void resolveAndPlay(r.index, { startAt: r.positionMs, autoplay: r.playing, remote: true });
+    return;
+  }
+  if (loaded) loaded.cache = undefined;
   if (r.playing && loaded?.id === track.id && track.durationMs > 0 && r.positionMs >= track.durationMs && canAutoAdvance()) {
     set({ index: r.index });
     advanceOnEnd();
@@ -740,7 +831,7 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     set({ position: r.positionMs });
   }
   if (r.playing && !audible() && !hasPendingResume()) {
-    if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true });
+    if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true, remote: true });
     else void softPlay().catch(() => toast('浏览器拦下了自动播放，点一下播放键跟上大家。'));
   } else if (!r.playing) softPause();
 }
@@ -866,7 +957,7 @@ if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in 
 // 刷新页面后恢复的那首歌也先把歌词取回来，打开唱机时不用等按下播放
 {
   const restored = currentTrack();
-  if (restored) loadLyric(restored.id, loadToken);
+  if (restored && navigator.onLine) loadLyric(restored.id, loadToken);
 }
 
 /**
@@ -921,7 +1012,7 @@ async function handOver(url: string) {
 /** 顶级入口：Hi-Res 原声 / Mining 声场。两者请求同一档 hires；EQ 偏好不动 */
 export function setSound(mode: SoundMode) {
   const st = getSettings();
-  if (mode === 'mining') sound.prefetchKernels();
+  if (mode === 'mining' && !loaded?.local && navigator.onLine) sound.prefetchKernels();
   if (st.sound === mode && st.quality === 'hires') return;
   const reload = st.quality !== 'hires';
   if (reload) return setQuality('hires', mode);
@@ -943,7 +1034,7 @@ export function retrySound() {
 }
 
 sound.primeOnGesture(dspWanted);
-if (soundTargets().mining) sound.prefetchKernels();
+if (soundTargets().mining && navigator.onLine) sound.prefetchKernels();
 
 /** 换音质：记进设置，正在放的这首立刻按新音质重取地址，从当前位置接着放。选具体档位即回到原声 */
 export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original') {
@@ -969,6 +1060,7 @@ export function switchToStableSource(expectedTrackId?: string): boolean {
   const track = currentTrack(s);
   if (!loaded || !track || (expectedTrackId != null && expectedTrackId !== track.id) || s.loading || !s.canSwitchToStableSource) return false;
   stableSourceTrackId = track.id;
+  if (hasOfflineAudio()) void invalidateTrackCache(track.id).catch(() => undefined);
   void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: s.playing });
   return true;
 }

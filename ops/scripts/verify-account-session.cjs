@@ -129,8 +129,40 @@ async function api(path, method='GET', body, authenticated=true) {
       }
       console.log('AUTOMATIC_EDITION_FILE_VERIFIED', JSON.stringify({ level: automatic.level, resolvedVia: automatic.resolvedVia }));
       const limited = (await api('/api/music/track/108485/play-url?level=exhigh')).data;
-      if (!limited.url || limited.preview || limited.resolvedVia !== 'unblock') throw Error('Incomplete official audio did not recover through matching');
-      if (limited.level !== 'exhigh' || limited.requestedLevel !== 'exhigh') throw Error('URL-only unblock quality was not filled from the requested tier');
+      if (String(limited.trackId) !== '108485' || !limited.url || limited.preview ||
+          limited.resolvedVia !== 'unblock' || limited.authorizationScope !== 'authorized' || limited.requestedLevel !== 'exhigh') {
+        throw Error('Authorized full matching playback at the requested tier was not recovered');
+      }
+      if (limited.levelInferred === true) {
+        if (limited.level !== 'exhigh') throw Error('Inferred URL-only unblock quality differs from the requested tier');
+      } else if (limited.level !== 'exhigh') {
+        // A live provider response is not a stable URL-only fixture. A different tier must be
+        // verified against the exact song's catalog and actual returned file, not just allowed.
+        const tier = {standard:'l',higher:'m',exhigh:'h',lossless:'sq',hires:'hr'}[limited.level];
+        const returned = new URL(limited.url);
+        if (!tier || returned.protocol !== 'https:' || !returned.hostname.endsWith('.music.126.net')) {
+          throw Error('Delivered unblock quality differs and has no verifiable official catalog evidence: ' +
+            JSON.stringify({level:limited.level,requestedLevel:limited.requestedLevel,inferred:false,bitrate:limited.bitrate}));
+        }
+        const catalog = await fetch('http://127.0.0.1:3000/song/detail?ids=108485', {signal:AbortSignal.timeout(5000)});
+        const song = (await catalog.json()).songs?.find(item => String(item.id) === '108485');
+        const audio = await fetch(returned, {method:'HEAD',redirect:'error',signal:AbortSignal.timeout(5000)});
+        const actual = Number(audio.headers.get('content-length'));
+        const matches = ['l','m','h','sq','hr'].filter(key => Number(song?.[key]?.size) === actual);
+        if (!catalog.ok || !audio.ok || !(actual > 0) || matches.length !== 1 || matches[0] !== tier ||
+            !(Number(song[tier].br) > 0) || Number(limited.bitrate) !== Number(song[tier].br)) {
+          throw Error('Delivered unblock file differs from the exact catalog tier or bitrate');
+        }
+        console.log('UNBLOCK_ACTUAL_CATALOG_QUALITY_VERIFIED', JSON.stringify({level:limited.level,requestedLevel:limited.requestedLevel}));
+      }
+      const recommendations = (await api('/api/music/track/386844/similar','GET',undefined,false)).data;
+      if (String(recommendations.seedId) !== '386844' || !Array.isArray(recommendations.tracks) ||
+          recommendations.tracks.length < 1 || recommendations.tracks.length > 5 ||
+          recommendations.tracks.some(item => !item?.id || !item?.name || String(item.id) === '386844') ||
+          new Set(recommendations.tracks.map(item => String(item.id))).size !== recommendations.tracks.length) {
+        throw Error('Live Heartbeat recommendations failed the seed and track integrity check');
+      }
+      console.log('LIVE_HEARTBEAT_RECOMMENDATIONS_VERIFIED', recommendations.tracks.length);
       const jiangnan = (await api('/api/music/track/108914/play-url?level=hires')).data;
       if (!jiangnan.url || jiangnan.preview || !jiangnan.level || jiangnan.requestedLevel !== 'hires') throw Error('Jiangnan playback quality report is missing');
       if (jiangnan.access !== 'vip') throw Error('Jiangnan VIP classification missing');

@@ -188,13 +188,8 @@ internal sealed class OfflineWebView : IDisposable
             var request = args.Request;
             var uri = new Uri(request.Uri);
             var method = request.Method;
-            var origin = Header(request, "Origin");
-            var referer = Header(request, "Referer");
             bool allowed = sender == core && NavigationPolicy.IsTrusted(uri.AbsoluteUri) && uri.Query.Length == 0
-                && uri.AbsolutePath.StartsWith(Prefix, StringComparison.Ordinal)
-                && (origin is null || NavigationPolicy.IsTrusted(origin))
-                && (referer is null || NavigationPolicy.IsTrusted(referer))
-                && Header(request, "Sec-Fetch-Site") is not ("cross-site" or "same-site");
+                && uri.AbsolutePath.StartsWith(Prefix, StringComparison.Ordinal);
             if (!allowed) response = Empty(403);
             else if (method is not ("GET" or "HEAD")) response = Empty(405);
             else
@@ -203,7 +198,7 @@ internal sealed class OfflineWebView : IDisposable
                 if (assets.TryGetValue(name, out var asset))
                     response = new(200, asset.Mime, asset.Bytes.LongLength, null, method == "HEAD" ? null : new MemoryStream(asset.Bytes, false));
                 else if (name.StartsWith("media/", StringComparison.Ordinal) && NavigationPolicy.IsTrusted(sender.Source)
-                    && args.ResourceContext != CoreWebView2WebResourceContext.Document)
+                    && args.ResourceContext != CoreWebView2WebResourceContext.Document && IsSameOriginMediaRequest(request))
                 {
                     string? id;
                     lock (ticketLock) tickets.TryGetValue(name[6..], out id);
@@ -229,8 +224,9 @@ internal sealed class OfflineWebView : IDisposable
             var reason = response.Status switch { 200 => "OK", 206 => "Partial Content", 403 => "Forbidden", 405 => "Method Not Allowed", 416 => "Range Not Satisfiable", _ => "Not Found" };
             args.Response = sender.Environment.CreateWebResourceResponse(response.Body?.AsRandomAccessStream(), response.Status, reason, headers);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            Diagnostics.Log("提供离线资源", ex);
             response?.Body?.Dispose();
             try { args.Response = sender.Environment.CreateWebResourceResponse(null, 404, "Not Found", "Cache-Control: no-store"); }
             catch (System.Runtime.InteropServices.COMException) { }
@@ -240,6 +236,14 @@ internal sealed class OfflineWebView : IDisposable
             try { deferral.Complete(); }
             catch (System.Runtime.InteropServices.COMException) { } // Navigation or window teardown finished first.
         }
+    }
+
+    private static bool IsSameOriginMediaRequest(CoreWebView2WebResourceRequest request)
+    {
+        var origin = Header(request, "Origin");
+        var referer = Header(request, "Referer");
+        return (origin is null || NavigationPolicy.IsTrusted(origin)) && (referer is null || NavigationPolicy.IsTrusted(referer))
+            && Header(request, "Sec-Fetch-Site") is not ("cross-site" or "same-site");
     }
 
     private static string? Header(CoreWebView2WebResourceRequest request, string key)

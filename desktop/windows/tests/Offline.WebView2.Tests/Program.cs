@@ -62,15 +62,34 @@ public sealed partial class SmokeApp : Application
             var mediaRange = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var reservedPrefix = new Uri(new Uri(OfflineWebView.Shell), ".").AbsoluteUri;
+            SmokeStatus.Log($"Test allow prefix = {reservedPrefix}; product shell = {OfflineWebView.Shell}");
+            var documentResponse = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string ResourceName(string uri) => !uri.StartsWith(reservedPrefix, StringComparison.Ordinal) ? "outside-prefix"
+                : uri.StartsWith(reservedPrefix + "media/", StringComparison.Ordinal) ? "media/<ticket>"
+                : new Uri(uri).AbsolutePath;
+            string Scope(CoreWebView2WebResourceRequest request, string header)
+            {
+                if (!request.Headers.Contains(header)) return "absent";
+                var value = request.Headers.GetHeader(header);
+                if (value.Length == 0) return "empty";
+                return Uri.TryCreate(value, UriKind.Absolute, out var u) && u.GetLeftPart(UriPartial.Authority) == new Uri(reservedPrefix).GetLeftPart(UriPartial.Authority)
+                    ? "same-origin" : "other";
+            }
             // Product intercepts the reserved prefix. Deny everything else, including worker requests.
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
-            core.WebResourceRequested += (_, e) =>
+            core.WebResourceRequested += (sender, e) =>
             {
+                var request = e.Request;
+                var site = request.Headers.Contains("Sec-Fetch-Site") ? request.Headers.GetHeader("Sec-Fetch-Site") : "absent";
+                if (site is not ("absent" or "none" or "same-origin" or "same-site" or "cross-site")) site = "other";
+                SmokeStatus.Log($"Request {request.Method} {ResourceName(request.Uri)} context={e.ResourceContext} source={e.RequestedSourceKind} sameSender={sender == core} origin={Scope(request, "Origin")} referer={Scope(request, "Referer")} fetchSite={site}");
                 if (!e.Request.Uri.StartsWith(reservedPrefix, StringComparison.Ordinal))
                     e.Response = env.CreateWebResourceResponse(null, 403, "Local test", "");
             };
             core.WebResourceResponseReceived += (_, e) =>
             {
+                SmokeStatus.Log($"Response {ResourceName(e.Request.Uri)} status={e.Response.StatusCode}");
+                if (e.Request.Uri == OfflineWebView.Shell) documentResponse.TrySetResult(e.Response.StatusCode);
                 if (e.Request.Uri.StartsWith(reservedPrefix + "media/", StringComparison.Ordinal) &&
                     e.Response.StatusCode == 206 && e.Response.Headers.Contains("Content-Range"))
                     mediaRange.TrySetResult(e.Response.Headers.GetHeader("Content-Range"));
@@ -85,11 +104,23 @@ public sealed partial class SmokeApp : Application
             using var blocked = new DenyNetwork();
             using var offline = new OfflineWebView(window.DispatcherQueue, directory, blocked);
             await offline.AttachAsync(core);
+            ulong? targetNavigation = null;
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess && e.HttpStatusCode == 200);
+            core.NavigationStarting += (_, e) =>
+            {
+                SmokeStatus.Log($"Navigation starting id={e.NavigationId} path={ResourceName(e.Uri)}");
+                if (e.Uri == OfflineWebView.Shell) targetNavigation = e.NavigationId;
+            };
+            core.NavigationCompleted += (_, e) =>
+            {
+                SmokeStatus.Log($"Navigation completed id={e.NavigationId} target={targetNavigation} source={ResourceName(core.Source)} ok={e.IsSuccess} HTTP={e.HttpStatusCode} error={e.WebErrorStatus}");
+                if (e.NavigationId == targetNavigation) loaded.TrySetResult(e.IsSuccess);
+            };
             SmokeStatus.Log("Navigating to bundled shell");
             core.Navigate(OfflineWebView.Shell);
             if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(20))) throw new Exception("Local shell navigation failed.");
+            var status = await documentResponse.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (status != 200 || core.Source != OfflineWebView.Shell) throw new Exception($"Wrong document or shell response (HTTP {status}).");
             SmokeStatus.Log("Bundled shell loaded; exercising handshake, decode and seek");
             await core.ExecuteScriptAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke.js")));
             var json = await result.Task.WaitAsync(TimeSpan.FromSeconds(45));

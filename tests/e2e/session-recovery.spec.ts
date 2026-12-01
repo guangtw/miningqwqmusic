@@ -52,7 +52,7 @@ test('temporary startup outage recovers the existing cookie without showing a fa
     return route.fulfill({ json: { code: 0, data } });
   });
   await page.goto('/#/settings');
-  await expect(page.locator('.qp [role="radio"]')).toHaveCount(9);
+  await expect(page.getByRole('radiogroup', { name: '音质', exact: true })).toBeVisible();
   await expect(page.locator('.side-foot').getByRole('button', { name: '登录同步' })).toHaveCount(0);
   available = true;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));

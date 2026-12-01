@@ -82,6 +82,10 @@ html[data-immersive] .dock {
   display: flex;
   gap: 8px;
 }
+.im-tools .quality {
+  display: grid;
+  align-items: center;
+}
 .im-btn {
   display: inline-flex;
   align-items: center;

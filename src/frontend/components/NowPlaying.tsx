@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { coverOf, hasId } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
-import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
+import { closeTopSoft, dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
@@ -62,8 +62,8 @@ export function NowPlaying() {
     const t = setTimeout(() => setGlows((p) => p.filter((g) => g.phase !== 'out')), 1300);
     return () => clearTimeout(t);
   }, [glows]);
-  // 沉浸舞台是默认样子；用户切回普通唱机页后记住
-  const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode !== 'classic', () => !localOnly);
+  // 未设置模式时使用普通唱机；切换后沿用已保存的模式
+  const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode === 'immersive', () => false);
   useEffect(() => {
     const root = document.documentElement;
     if (open && immersive && track) root.dataset.immersive = '';
@@ -222,7 +222,7 @@ export function NowPlaying() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || uiStore.get().menu || more) return;
+      if (e.key !== 'Escape' || uiStore.get().menu || more || closeTopSoft()) return;
       if (focus) exitFocus();
       else toggleNowPlaying(false);
     };

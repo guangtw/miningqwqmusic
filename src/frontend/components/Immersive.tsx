@@ -14,6 +14,7 @@ import { uiStore } from '../player/ui';
 import { HeartButton } from './HeartButton';
 import { Icon } from './Icon';
 import { toggleNowPlaying } from './PlayerBar';
+import { QualityMenu } from './QualityMenu';
 import { SeekBar } from './SeekBar';
 
 /** 没有动作多久后收起控件（毫秒） */
@@ -271,6 +272,7 @@ export function Immersive({ open }: { open: boolean }) {
             <>
               <button className="im-btn" onClick={() => toggleNowPlaying(false)}>收起 <Icon name="down" /></button>
               <div className="im-tools">
+                <QualityMenu />
                 <button className="im-btn icon" onClick={enterFullscreen} aria-label="全屏" title="全屏（F，或双击场景）"><Icon name="expand" /></button>
                 <button className="im-btn" onClick={() => updateSettings({ npMode: 'classic' })} title="切换到普通唱机页">
                   <Icon name="disc" /> 普通

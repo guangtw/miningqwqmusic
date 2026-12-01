@@ -48,6 +48,8 @@ export async function stubPlayback(page: Page) {
 export async function openImmersive(page: Page) {
   await page.getByRole('button', { name: '放上唱机' }).first().click();
   await page.getByRole('button', { name: '打开正在播放' }).first().click();
+  const classic = page.getByRole('region', { name: '正在播放' });
+  await classic.getByRole('button', { name: '沉浸', exact: true }).click();
   const panel = page.getByRole('region', { name: '沉浸播放' });
   await expect(panel).toBeVisible();
   return panel;

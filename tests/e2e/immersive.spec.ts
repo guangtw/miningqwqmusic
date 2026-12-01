@@ -71,3 +71,39 @@ test('Escape and the on-screen exit close fullscreen before now playing', async 
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
 });
+
+test('the stage quality menu wakes with the controls and opens by pointer', async ({ page, isMobile }) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/#/playlist/p1');
+  const stage = await openImmersive(page);
+  const chip = stage.getByRole('button', { name: /^音质：/ });
+  await expect(chip).toBeInViewport();
+  await expect(stage).toHaveClass(/\bidle\b/, { timeout: 10000 });
+  if (isMobile) {
+    await chip.tap();
+    await expect(stage).not.toHaveClass(/\bidle\b/);
+    await expect(page.getByRole('dialog', { name: '音质' })).toBeHidden();
+    await chip.tap();
+  } else {
+    await chip.hover();
+    await chip.click();
+  }
+  const menu = page.getByRole('dialog', { name: '音质' });
+  await expect(menu.getByRole('switch', { name: '智能均衡' })).toBeVisible();
+  await menu.getByRole('switch', { name: '智能均衡' }).click();
+  await expect(menu.getByRole('switch', { name: '智能均衡' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(stage).toBeVisible();
+});
+
+for (const mode of ['classic', 'immersive'] as const) {
+  test(`the now-playing entry respects a saved ${mode} preference`, async ({ page }) => {
+    await page.addInitScript((npMode) => localStorage.setItem('cph.settings.v2', JSON.stringify({ npMode })), mode);
+    await page.goto('/#/playlist/p1');
+    await page.getByRole('button', { name: '放上唱机' }).first().click();
+    await page.getByRole('button', { name: '打开正在播放' }).first().click();
+    const player = page.getByRole('region', { name: '正在播放' });
+    await expect(player.getByRole('button', { name: mode === 'classic' ? '沉浸' : '普通', exact: true })).toBeVisible();
+  });
+}

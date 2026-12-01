@@ -135,7 +135,7 @@ async function backend(page: Page, options: { disabled?: boolean; failedHome?: b
       return ok({ trackId: p.split('/')[4], url: '/test-audio.wav', preview: false, ttlSeconds: 60, level,
         requestedLevel: url.searchParams.get('level'), resolvedVia: unblocked ? 'unblock' : 'primary', access: 'free' });
     }
-    if (p.endsWith('/lyric')) return ok({ trackId: '101', lines: [{ timeMs: 0, text: '第一句歌词' }, { timeMs: 12000, text: '第二句歌词' }] });
+    if (p.endsWith('/lyric')) return ok({ trackId: p.split('/')[4], lines: [{ timeMs: 0, text: '第一句歌词' }, { timeMs: 12000, text: '第二句歌词' }] });
     if (p.includes('/track/')) return ok(tracks[0]);
     return route.fulfill({ status: 404, json: { code: 404, message: '未匹配的测试接口', traceId: 'e2e' } });
   });
@@ -474,6 +474,7 @@ test('a single playback timeout allows an immediate manual switch and lyrics do 
   expect(attempts).toBe(2);
   await openNowPlaying(page);
   await expect(page.getByText('第一句歌词', { exact: true })).toBeVisible();
+  expect(state.calls.some(call => call.path.endsWith('/102/lyric'))).toBe(true);
   expect(state.calls.filter(call => call.path.endsWith('/insight'))).toHaveLength(0);
   expect(state.errors).toEqual([]);
 });

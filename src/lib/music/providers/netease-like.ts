@@ -98,6 +98,7 @@ type AdapterConfig = {
   unblockSources?: string[];
   pathSearch: string;
   pathTrackDetail: string;
+  pathSimilarTracks: string;
   pathPlayUrl: string;
   pathLyric: string;
   pathLyricNew: string;
@@ -340,6 +341,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       unblockSources: config.unblockSources ?? [],
       pathSearch: config.pathSearch ?? "/search",
       pathTrackDetail: config.pathTrackDetail ?? "/song/detail",
+      pathSimilarTracks: config.pathSimilarTracks ?? "/simi/song",
       pathPlayUrl: config.pathPlayUrl ?? "/song/url/v1",
       pathLyric: config.pathLyric ?? "/lyric",
       pathLyricNew: config.pathLyricNew ?? "/lyric/new",
@@ -369,7 +371,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     };
   }
 
-  private async request<T>(path: string, query: Record<string, string | number | boolean>) {
+  private async request<T>(path: string, query: Record<string, string | number | boolean>, project?: (raw: unknown) => T) {
     const url = new URL(`${this.config.baseUrl}${normalizePath(path)}`);
     Object.entries(query).forEach(([key, value]) => {
       url.searchParams.set(key, String(value));
@@ -381,7 +383,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       : [this.config.pathTrackDetail, this.config.pathSongMusicDetail, this.config.pathLyric, this.config.pathLyricNew].includes(path) ? 6 * 3600000
       : path === this.config.pathPlaylist ? 120000 : 600000;
     const scope = path === this.config.pathPlayUrlUnblock || query.unblock === true ? `unblock:${query.source ?? "default"}` : path;
-    return this.requests.share(`json:${url}`, () => fetchWithRetry<T>(
+    return this.requests.share(`${project ? "mapped" : "json"}:${url}`, () => fetchWithRetry<T>(
       url.toString(),
       {
         method: "GET",
@@ -408,7 +410,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
         },
         onUnavailable: ms => this.requests.coolDown(ms, scope)
       }
-    ), ttlMs, 0, volatile || path === "/comment/new" ? 0 : Math.min(ttlMs * 3, 86400000));
+    ).then(raw => project ? project(raw) : raw), ttlMs, 0, volatile || path === "/comment/new" ? 0 : Math.min(ttlMs * 3, 86400000));
   }
 
   private async requestSafe<T>(path: string, query: Record<string, string | number | boolean>): Promise<T | null> {
@@ -1083,6 +1085,30 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     return normalizeTrackComments(trackId, query, page.pageNo, raw);
   }
 
+  async getSimilarTracks(seedId: string): Promise<Track[]> {
+    return this.request(this.config.pathSimilarTracks, { id: seedId, limit: 5 }, raw => {
+      const payload = asObject(raw);
+      if (payload.code !== 200 || !Array.isArray(payload.songs)) {
+        throw new AppError("相似歌曲响应异常", { code: 2006, status: 502 });
+      }
+      const seen = new Set([seedId]);
+      const tracks: Track[] = [];
+      for (const item of payload.songs) {
+        const song = asObject(item);
+        const id = String(song.id ?? "");
+        if (!/^[1-9]\d{0,19}$/.test(id) || !asString(song.name)) {
+          throw new AppError("相似歌曲缺少有效的曲目资料", { code: 2006, status: 502 });
+        }
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const artists = asArray<unknown>(song.ar ?? song.artists).map(asObject).filter(a => asString(a.name));
+        tracks.push(toTrackFromLoose({ ...song, ar: artists }));
+        if (tracks.length === 5) break;
+      }
+      return tracks;
+    });
+  }
+
   async getTrackLyric(trackId: string): Promise<TrackLyric> {
     const primaryPath = this.config.lyricPreferNew ? this.config.pathLyricNew : this.config.pathLyric;
     const fallbackPath = this.config.lyricPreferNew ? this.config.pathLyric : this.config.pathLyricNew;
@@ -1476,6 +1502,7 @@ export function createNeteaseLikeAdapterFromEnv() {
     unblockSources: resolvedUnblockSources.join(",") === "unm,msls,qijieya" ? DEFAULT_UNBLOCK_SOURCES : resolvedUnblockSources,
     pathSearch: process.env.MUSIC_SOURCE_PATH_SEARCH ?? "/search",
     pathTrackDetail: process.env.MUSIC_SOURCE_PATH_TRACK_DETAIL ?? "/song/detail",
+    pathSimilarTracks: process.env.MUSIC_SOURCE_PATH_SIMILAR_TRACKS ?? "/simi/song",
     pathPlayUrl: process.env.MUSIC_SOURCE_PATH_PLAY_URL ?? "/song/url/v1",
     pathLyric: process.env.MUSIC_SOURCE_PATH_LYRIC ?? "/lyric",
     pathLyricNew: process.env.MUSIC_SOURCE_PATH_LYRIC_NEW ?? "/lyric/new",

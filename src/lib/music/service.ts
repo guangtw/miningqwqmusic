@@ -16,6 +16,7 @@ import type {
   SceneData,
   SearchAssist,
   SongInsight,
+  SimilarTracks,
   ToplistItem,
   Track,
   TrackLyric
@@ -89,6 +90,13 @@ export async function getTrack(trackId: string): Promise<Track> {
     if (!envEnabled("MUSIC_SOURCE_MOCK_FALLBACK", false)) throw error;
     return createMockMusicAdapter().getTrackDetail(trackId);
   }
+}
+
+export async function getSimilarTracks(seedId: string): Promise<SimilarTracks> {
+  if (!/^[1-9]\d{0,19}$/.test(seedId) && !(envEnabled("MUSIC_SOURCE_MOCK_ENABLED") && /^mock-\d+$/.test(seedId))) {
+    throw new AppError("无效的种子歌曲 ID", { code: 1001, status: 400 });
+  }
+  return { seedId, tracks: await getAdapter().getSimilarTracks(seedId) };
 }
 
 export async function getTrackQualityAvailability(trackId: string): Promise<ApiQualityAvailability> {

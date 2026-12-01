@@ -33,6 +33,7 @@ export interface MusicSourceAdapter {
   searchArtists(input: ArtistSearchInput): Promise<PagedResult<ArtistSearchItem>>;
   searchPlaylists(input: TrackSearchInput): Promise<PagedResult<Playlist>>;
   getTrackDetail(trackId: string): Promise<Track>;
+  getSimilarTracks(seedId: string): Promise<Track[]>;
   getTrackQualityAvailability(trackId: string): Promise<ApiQualityAvailability>;
   peekTrackQualityAvailability?(trackId: string): ApiQualityAvailability | undefined;
   getPlaySource(trackId: string, options?: ApiPlaySourceRequestOptions): Promise<ApiPlaySource>;

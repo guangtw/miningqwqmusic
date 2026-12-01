@@ -3,6 +3,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.Web.WebView2.Core;
 using MiningQwQMusic.Services;
 using Windows.Networking.Connectivity;
+using Windows.Foundation;
 
 namespace MiningQwQMusic.Offline;
 
@@ -17,6 +18,8 @@ internal sealed class OfflineWebView : IDisposable
     private readonly Dictionary<string, (string Mime, byte[] Bytes)> assets;
     private readonly SemaphoreSlim calls = new(32);
     private CoreWebView2? core;
+    private TypedEventHandler<CoreWebView2, CoreWebView2WebResourceRequestedEventArgs>? resourceHandler;
+    private TypedEventHandler<CoreWebView2, CoreWebView2WebMessageReceivedEventArgs>? messageHandler;
     private bool disposed;
     private CancellationTokenSource document = new();
     private readonly Dictionary<string, string> tickets = new();
@@ -60,8 +63,12 @@ internal sealed class OfflineWebView : IDisposable
         core = next;
         next.AddWebResourceRequestedFilter(new Uri(NavigationPolicy.Home, Prefix + "*").AbsoluteUri,
             CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
-        next.WebResourceRequested += ResourceRequested;
-        next.WebMessageReceived += MessageReceived;
+        // WinRT may wrap the event sender in a different managed object for the same COM controller.
+        // Capture the registered controller so stale callbacks can still be rejected after replacement.
+        resourceHandler = (_, args) => ResourceRequested(next, args);
+        messageHandler = (_, args) => MessageReceived(next, args);
+        next.WebResourceRequested += resourceHandler;
+        next.WebMessageReceived += messageHandler;
         await next.AddScriptToExecuteOnDocumentCreatedAsync(script);
     }
 
@@ -73,10 +80,12 @@ internal sealed class OfflineWebView : IDisposable
             core = null;
             try
             {
-                old.WebResourceRequested -= ResourceRequested;
-                old.WebMessageReceived -= MessageReceived;
+                old.WebResourceRequested -= resourceHandler;
+                old.WebMessageReceived -= messageHandler;
             }
             catch (System.Runtime.InteropServices.COMException) { } // A failed renderer may already be disconnected.
+            resourceHandler = null;
+            messageHandler = null;
         }
     }
 

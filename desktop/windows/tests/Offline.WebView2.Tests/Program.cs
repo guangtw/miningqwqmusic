@@ -1,60 +1,45 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 using MiningQwQMusic.Offline;
 
-internal sealed class SmokeApp(DirectoryInfo session) : Application
+namespace MiningOfflineSmoke;
+
+public sealed partial class SmokeApp : Application
 {
-    internal static int Result = 1;
     private Window? window;
 
-    [STAThread]
-    private static int Main()
+    public SmokeApp()
     {
-        if (!NativeLibrary.TryLoad("mfplat.dll", typeof(SmokeApp).Assembly, DllImportSearchPath.System32, out var mf))
-        {
-            Console.WriteLine("SKIP_WINDOWS_WEBVIEW: Windows Media Foundation is unavailable.");
-            return 77;
-        }
-        NativeLibrary.Free(mf);
-
-        using var watchdog = new Timer(_ => { Console.Error.WriteLine("FAIL_WINDOWS_WEBVIEW: 120s timeout"); Environment.Exit(1); },
-            null, TimeSpan.FromSeconds(120), Timeout.InfiniteTimeSpan);
-        var session = Directory.CreateTempSubdirectory("MiningOfflineWebView-");
-        try
-        {
-            WinRT.ComWrappersSupport.InitializeComWrappers();
-            Application.Start(init =>
-            {
-                SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-                _ = new SmokeApp(session);
-            });
-            return Result;
-        }
-        finally
-        {
-            // The browser process releases its profile files just after the controller closes.
-            for (int attempt = 0; ; attempt++)
-            {
-                try { session.Delete(true); break; }
-                catch (IOException) when (attempt < 30) { Thread.Sleep(200); }
-                catch (UnauthorizedAccessException) when (attempt < 30) { Thread.Sleep(200); }
-            }
-        }
+        SmokeStatus.Log("Constructed WinUI Application; initializing App.xaml");
+        UnhandledException += (_, e) => SmokeStatus.Log($"Unhandled WinUI exception: {e.Exception}");
+        InitializeComponent();
+        SmokeStatus.Log("App.xaml initialized");
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        Resources.MergedDictionaries.Add(new XamlControlsResources());
-        var web = new WebView2();
+        WebView2? web = null;
         try
         {
+            SmokeStatus.Log("OnLaunched; checking Media Foundation");
+            if (!NativeLibrary.TryLoad("mfplat.dll", typeof(SmokeApp).Assembly, DllImportSearchPath.System32, out var mf))
+            {
+                SmokeStatus.Log("SKIP_WINDOWS_WEBVIEW: Windows Media Foundation is unavailable.");
+                Environment.ExitCode = 77;
+                return;
+            }
+            NativeLibrary.Free(mf);
+
+            var session = SmokeStatus.CreateSession();
+            SmokeStatus.Log("Creating WebView2 control and Window");
+            web = new WebView2();
             window = new Window { Content = web };
             window.Activate();
+            SmokeStatus.Log("Window activated; seeding private store");
             var directory = Path.Combine(session.FullName, "store");
             await Task.Run(() => SeedAsync(directory));
             var options = new CoreWebView2EnvironmentOptions
@@ -62,14 +47,16 @@ internal sealed class SmokeApp(DirectoryInfo session) : Application
                 AllowSingleSignOnUsingOSPrimaryAccount = false,
                 AdditionalBrowserArguments = "--host-resolver-rules=\"MAP * ~NOTFOUND\" --no-proxy-server --disable-background-networking --autoplay-policy=no-user-gesture-required"
             };
+            SmokeStatus.Log("Private store ready; creating isolated WebView2 environment");
             CoreWebView2Environment env;
             try { env = await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(session.FullName, "web"), options); }
             catch (Exception ex) when (ex.HResult == unchecked((int)0x80070002))
             {
-                Console.WriteLine("SKIP_WINDOWS_WEBVIEW: WebView2 Runtime is not installed.");
-                Result = 77;
+                SmokeStatus.Log("SKIP_WINDOWS_WEBVIEW: WebView2 Runtime is not installed.");
+                Environment.ExitCode = 77;
                 return;
             }
+            SmokeStatus.Log($"Creating WebView2 controller using {env.BrowserVersionString}");
             await web.EnsureCoreWebView2Async(env);
             var core = web.CoreWebView2;
             var mediaRange = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -100,18 +87,20 @@ internal sealed class SmokeApp(DirectoryInfo session) : Application
             await offline.AttachAsync(core);
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess && e.HttpStatusCode == 200);
+            SmokeStatus.Log("Navigating to bundled shell");
             core.Navigate(OfflineWebView.Shell);
             if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(20))) throw new Exception("Local shell navigation failed.");
+            SmokeStatus.Log("Bundled shell loaded; exercising handshake, decode and seek");
             await core.ExecuteScriptAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke.js")));
             var json = await result.Task.WaitAsync(TimeSpan.FromSeconds(45));
             using var report = JsonDocument.Parse(json);
             if (!report.RootElement.GetProperty("ok").GetBoolean() || blocked.Calls != 0) throw new Exception(json);
             var range = await mediaRange.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Console.WriteLine($"PASS_WINDOWS_WEBVIEW: WebView2 {env.BrowserVersionString}, {range}, {json}");
-            Result = 0;
+            SmokeStatus.Log($"PASS_WINDOWS_WEBVIEW: WebView2 {env.BrowserVersionString}, {range}, {json}");
+            Environment.ExitCode = 0;
         }
-        catch (Exception ex) { Console.Error.WriteLine($"FAIL_WINDOWS_WEBVIEW: {ex}"); }
-        finally { web.Close(); window?.Close(); Exit(); }
+        catch (Exception ex) { SmokeStatus.Log($"FAIL_WINDOWS_WEBVIEW: {ex}"); Environment.ExitCode = 1; }
+        finally { web?.Close(); window?.Close(); Exit(); }
     }
 
     private static async Task SeedAsync(string directory)

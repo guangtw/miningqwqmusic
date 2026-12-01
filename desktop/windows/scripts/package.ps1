@@ -10,9 +10,24 @@ if (!$SkipBuild) {
     if ($LASTEXITCODE -eq 77) { Write-Warning 'Windows media probe skipped: required OS media components unavailable.' }
     elseif ($LASTEXITCODE -ne 0) { throw 'Windows audio duration check failed.' }
     if ($VerifyWebView -or $env:GITHUB_ACTIONS -eq 'true') {
-        & dotnet run --project (Join-Path $workspace 'tests\Offline.WebView2.Tests\Offline.WebView2.Tests.csproj') -c Release
-        if ($LASTEXITCODE -eq 77) { Write-Warning 'Windows WebView2 smoke skipped: see runtime availability above.' }
-        elseif ($LASTEXITCODE -ne 0) { throw 'Windows WebView2 offline playback check failed.' }
+        $smokeProject = Join-Path $workspace 'tests\Offline.WebView2.Tests\Offline.WebView2.Tests.csproj'
+        $smokeDirectory = Join-Path $workspace 'artifacts\webview2-smoke'
+        & dotnet publish $smokeProject -c Release -p:Platform=x64 -o $smokeDirectory
+        if ($LASTEXITCODE -ne 0) { throw 'Windows WebView2 offline smoke publish failed.' }
+        $smokeReport = Join-Path $smokeDirectory 'smoke-result.log'
+        Set-Content -LiteralPath $smokeReport -Value '' -Encoding utf8
+        $started = Get-Date
+        $process = Start-Process -FilePath (Join-Path $smokeDirectory 'Offline.WebView2.Tests.exe') -WorkingDirectory $smokeDirectory -PassThru -NoNewWindow
+        if (!$process.WaitForExit(150000)) { $process.Kill($true); throw 'Windows WebView2 smoke timed out.' }
+        $exitCode = $process.ExitCode
+        $report = Get-Content -LiteralPath $smokeReport -Raw
+        Write-Host $report
+        if ($exitCode -eq 77) { Write-Warning 'Windows WebView2 smoke skipped: see runtime availability above.' }
+        elseif ($exitCode -ne 0 -or $report -notmatch 'PASS_WINDOWS_WEBVIEW') {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started; Id = 1000,1001,1026 } -ErrorAction SilentlyContinue |
+                Where-Object Message -Match 'Offline\.WebView2\.Tests' | ForEach-Object { Write-Host $_.Message }
+            throw ('Windows WebView2 offline playback check failed (exit {0}, 0x{0:X8}).' -f $exitCode)
+        }
     }
 }
 $published = Join-Path $workspace 'artifacts\MiningQwQMusic-win-x64'
@@ -50,6 +65,24 @@ if (!$compiler) { throw 'Inno Setup 6 is required for the installer.' }
 & $compiler /Q "/DAppVersion=$Version" "/DSourceDir=$published" "/DOutputDir=$release" (Join-Path $workspace 'packaging\MiningQwQMusic.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 $installer = Join-Path $release "MiningQwQMusic-Windows-$Version-x64-Setup.exe"
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:RUNNER_OS -eq 'Windows') {
+    $installDirectory = [IO.Directory]::CreateTempSubdirectory('MiningOfflineInstall-').FullName
+    $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TASKS=""', ('/DIR="{0}"' -f $installDirectory))
+    $setup = Start-Process -FilePath $installer -ArgumentList $installArgs -PassThru -Wait
+    if ($setup.ExitCode -ne 0) { throw "Candidate installation failed: $($setup.ExitCode)" }
+    try {
+        foreach ($file in 'MiningQwQMusic.exe','Assets\offline-bridge.js','Assets\offline-shell.html','Assets\offline-shell.js','Assets\tokens.css','Assets\app.css','Assets\motion.css','Assets\refresh.css') {
+            $installedHash = (Get-FileHash -LiteralPath (Join-Path $installDirectory $file)).Hash
+            if ($installedHash -ne (Get-FileHash -LiteralPath (Join-Path $published $file)).Hash) { throw "Installed file mismatch: $file" }
+        }
+    }
+    finally {
+        $uninstall = Start-Process -FilePath (Join-Path $installDirectory 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+        if ($uninstall.ExitCode -ne 0) { throw "Candidate uninstall failed: $($uninstall.ExitCode)" }
+    }
+    if (Test-Path -LiteralPath (Join-Path $installDirectory 'MiningQwQMusic.exe')) { throw 'Candidate EXE remains after uninstall.' }
+    Write-Host 'PASS_WINDOWS_INSTALL: installed EXE and seven offline assets match published files; uninstall removed the executable.'
+}
 $hashes = foreach ($asset in @($zip,$installer)) { $hash=Get-FileHash -LiteralPath $asset -Algorithm SHA256; "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($asset))" }
 $hashes | Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS.txt') -Encoding ascii
 foreach ($line in $hashes) { Write-Host "SHA256 $line" }

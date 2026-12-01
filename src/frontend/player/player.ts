@@ -86,6 +86,9 @@ let gain = 1;
 let fadeId = 0;
 /** 正在淡出、淡完就暂停：声音还在，但已经算暂停了 */
 let pausing = false;
+/** 等 AudioContext 唤醒的播放请求。暂停可在媒体元素开始播放之前取消它。 */
+let pendingResume: { el: HTMLAudioElement; token: number } | null = null;
+const hasPendingResume = () => pendingResume?.el === audio && pendingResume.token === loadToken;
 const applyVolume = () => { audio.volume = playerStore.get().volume * gain; };
 applyVolume();
 const audible = () => !audio.paused && !pausing;
@@ -117,6 +120,7 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
 
 /** 淡出后暂停；淡出途中又按了播放就作罢 */
 function softPause() {
+  pendingResume = null;
   if (!audible()) return;
   if (!canFade) return audio.pause();
   pausing = true;
@@ -134,12 +138,17 @@ function softPause() {
  */
 function softPlay(): Promise<void> {
   if (audio !== wet) return plainSoftPlay();
-  const el = audio;
-  const token = loadToken;
+  const request = { el: audio, token: loadToken };
+  pendingResume = request;
   return sound.resume().then((running) => {
+    if (pendingResume !== request) return;
+    pendingResume = null;
+    const { el, token } = request;
     if (audio !== el || token !== loadToken) return;
     if (!running) return fallBackToDirect('suspended', token, el.currentTime * 1000, true);
-    return plainSoftPlay().then(() => { if (audio === el) sound.markRunning(audible); });
+    return plainSoftPlay().then(() => {
+      if (audio === el && token === loadToken && audible()) sound.markRunning(audible);
+    });
   });
 }
 
@@ -175,7 +184,7 @@ let retryNotBefore = 0;
 let loadController: AbortController | undefined;
 let lastLimitToast = 0;
 let remoteTarget: { positionMs: number; playing: boolean; receivedAt: number } | null = null;
-export const isPlaybackIntended = () => get().loading ? intendedPlaying : audible();
+export const isPlaybackIntended = () => hasPendingResume() || (get().loading ? intendedPlaying : audible());
 export function setAutoAdvanceGuard(guard: () => boolean) { canAutoAdvance = guard; }
 
 const set = playerStore.set;
@@ -272,6 +281,7 @@ function ensureWet(): HTMLAudioElement {
 /** 换出声的元素：旧的停下并卸掉地址，音量和静音带过去 */
 function switchTo(el: HTMLAudioElement) {
   if (el === audio) return;
+  pendingResume = null;
   wetCursor = undefined;
   const old = audio;
   old.pause();
@@ -555,7 +565,7 @@ export function playTrack(track: Track, startAt?: number) {
   // 正在放的就是这首：直接跳过去，不重新取地址
   if (existing >= 0 && existing === index && loaded?.id === track.id && startAt != null) {
     seek(startAt);
-    if (!get().playing) toggle();
+    if (!isPlaybackIntended()) toggle();
     return;
   }
   if (existing >= 0) return jumpTo(existing, startAt);
@@ -604,7 +614,7 @@ export function toggle() {
     return;
   }
   if (loaded?.id !== track.id) return void resolveAndPlay(s.index);
-  if (audible()) { intendedPlaying = false; return softPause(); }
+  if (audible() || hasPendingResume()) { intendedPlaying = false; return softPause(); }
   intendedPlaying = true;
   // 暂停太久地址可能过期，先续签
   if (expiringSoon()) return void resolveAndPlay(s.index, { resumeAt: renewalPosition(), autoplay: true });
@@ -690,10 +700,10 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     audio.currentTime = r.positionMs / 1000;
     set({ position: r.positionMs });
   }
-  if (r.playing && !audible()) {
+  if (r.playing && !audible() && !hasPendingResume()) {
     if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true });
     else void softPlay().catch(() => toast('浏览器拦下了自动播放，点一下播放键跟上大家。'));
-  } else if (!r.playing && audible()) softPause();
+  } else if (!r.playing) softPause();
 }
 
 export function setVolume(v: number) {
@@ -771,7 +781,7 @@ function updateMediaSession(track: Track) {
 }
 
 if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in navigator) {
-  navigator.mediaSession.setActionHandler('play', () => { if (!audible()) toggle(); });
+  navigator.mediaSession.setActionHandler('play', () => { if (!isPlaybackIntended()) toggle(); });
   navigator.mediaSession.setActionHandler('pause', () => {
     intendedPlaying = false;
     softPause();
@@ -811,21 +821,29 @@ function applySound() {
 
 async function handOver(url: string) {
   const token = ++loadToken;
-  const at = direct.currentTime * 1000;
-  const play = audible();
-  intendedPlaying = play;
   const el = ensureWet();
   const ok = await sound.attach(el);
   if (token !== loadToken) return;
+  if (!dspWanted()) { sound.markBypassed(null); return; }
   if (!ok) { sound.markBypassed(); return; }
-  if (play) await fadeTo(0, FADE_OUT_MS);
+  const faded = audible() && await fadeTo(0, FADE_OUT_MS);
   if (token !== loadToken) return;
-  const resumeAt = direct.currentTime * 1000 || at;
+  if (!dspWanted()) {
+    if (faded && audible()) void fadeTo(1, FADE_IN_MS);
+    sound.markBypassed(null);
+    return;
+  }
+  // 等待建图或淡出时，直通仍响应用户的播放、暂停和进度操作。
+  const play = audible();
+  const resumeAt = direct.currentTime * 1000;
+  intendedPlaying = play;
+  fadeId += 1;
+  pausing = false;
   switchTo(el);
   wetVerified = false;
   el.src = url;
   el.currentTime = resumeAt / 1000;
-  set({ position: resumeAt });
+  set({ position: resumeAt, ...(!play ? { playing: false } : {}) });
   if (play) await softPlay().catch(() => { if (token === loadToken && audio.paused) set({ playing: false }); });
 }
 

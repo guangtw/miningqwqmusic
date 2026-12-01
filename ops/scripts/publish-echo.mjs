@@ -33,7 +33,10 @@ const configs = ['package.json', 'package-lock.json', 'next.config.mjs', 'next-e
 const runtime = ['app', 'src', 'public', ...configs];
 const loginRuntime = [...runtime, 'prisma/schema.prisma', 'prisma/migrations', 'scripts'];
 const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.config.ts'];
-const musicTestFixtures = ['.gitignore', 'docs/mining-spatial/sha256.json', 'docs/mining-spatial/frozen'];
+const musicTestFixtures = [
+  '.gitignore', 'docs/mining-spatial/sha256.json', 'docs/mining-spatial/frozen',
+  'desktop/harmonyos/entry/src/main/ets/player/SiteControls.ets',
+];
 const releaseIdPattern = /^echo-[0-9]{14}-[a-f0-9]{8}$/;
 const commitPattern = /^[a-f0-9]{40}$/;
 const shaPattern = /^[a-f0-9]{64}$/;

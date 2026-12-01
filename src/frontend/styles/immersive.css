@@ -163,28 +163,27 @@ html[data-immersive] .dock {
   transform: scale(0.95);
 }
 
-/* ---------- 歌词：一叠有深度的句子。当前句最靠前，离它越远的句子越往后退、越小越淡；
-   整叠和唱片在同一个镜头里（Immersive.tsx 的 rAF 按镜头角度转 .im-float），换句时整叠往上滑、往前送 ---------- */
+/* ---------- 歌词：浮在唱片旁边空气里的一两句字 ----------
+   当前句在最前、正对着人；下一句错开一段，在后面的深处虚着等；唱完的那句往上、往深处翻走，一边淡掉。
+   句子按单双行一左一右错落，每句自己慢慢地浮。消失点在唱片那一侧，越远的句子越往唱片那边收。
+   景深（translateZ + 透视）、翻转、虚化都由 Immersive.tsx 的 place() 按句子摆；整叠再跟着镜头转（.im-float）。
+   3D 的这一串（.im-float → .im-lines → .im-l → .im-bob）都不能带 opacity / filter，会把 3D 压扁：淡出和虚化在最里层的 .im-face */
 .im-lyrics {
   position: absolute;
   pointer-events: none;
-  perspective: 1100px;
-  /* 消失点在文字的左沿：往后退的句子只是变小变淡，左边还是对齐的 */
-  perspective-origin: 0 0;
+  /* perspective / perspective-origin 由 place() 按唱片的位置写进来 */
+  perspective: 820px;
 }
 .split .im-lyrics {
-  /* 唱片右沿往右留一段，到右边距为止；竖直方向对齐唱片中心 */
-  left: calc(31cqw + var(--disc-r) + clamp(36px, 5.5cqw, 110px));
+  left: calc(31cqw + var(--disc-r) + clamp(30px, 4cqw, 80px));
   right: var(--im-x);
-  top: 47cqh;
+  top: 46cqh;
   text-align: left;
 }
 .split.bare .im-lyrics {
-  top: 50cqh;
+  top: 49cqh;
 }
 .stack .im-lyrics {
-  perspective: 900px;
-  perspective-origin: 50% 0;
   left: 22px;
   right: 22px;
   /* 唱片下沿和底部控件上沿的正中间 */
@@ -202,98 +201,159 @@ html[data-immersive] .dock {
 .stack .im-float {
   transform-origin: 50% 0;
 }
-/* 这一串都得是 preserve-3d、而且不能带 opacity（opacity < 1 会把 3D 压成平面），淡入淡出放在最里层的 .im-bob */
 .im-lines {
   position: relative;
   height: 0;
   transform-style: preserve-3d;
-  animation: im-lines-in 1s 0.15s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+  animation: im-lines-in 1.2s 0.15s cubic-bezier(0.2, 0.75, 0.2, 1) both;
 }
 .immersive[data-dir='-1'] .im-lines {
-  --from: -28px;
+  --from: -40px;
 }
 @keyframes im-lines-in {
   from {
-    transform: translate3d(var(--from, 28px), 0, -80px);
+    transform: translate3d(var(--from, 40px), 30px, -320px);
   }
 }
 .im-l {
   position: absolute;
   left: 0;
-  right: 0;
+  right: var(--indent, 0px);
   top: 0;
   transform-style: preserve-3d;
   transform-origin: 0 50%;
-  transition: transform 1.1s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 1.3s cubic-bezier(0.22, 0.8, 0.18, 1);
 }
-/* 每句自己慢慢地浮：上下几像素、前后十来像素，相位按句子错开，整叠看起来是松的、不是一块板 */
+.stack .im-l {
+  left: calc(var(--indent, 0px) / 2);
+  transform-origin: 50% 50%;
+}
+/* 每句自己慢慢地浮：上下、前后、轻轻偏一点头，相位按句子错开，几句之间是松的，不是一块板 */
 .im-bob {
-  opacity: var(--a, 0);
-  transition: opacity 0.8s cubic-bezier(0.3, 0.7, 0.3, 1);
-  animation: im-bob 9s ease-in-out infinite;
-  animation-delay: calc(var(--n, 0) * -1.7s);
+  position: relative;
+  transform-style: preserve-3d;
+  animation: im-bob 11s ease-in-out infinite;
+  animation-delay: calc(var(--n, 0) * -2.9s);
 }
 @keyframes im-bob {
   0%,
   100% {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) rotateY(0deg);
   }
-  33% {
-    transform: translate3d(0, -3px, 9px);
+  30% {
+    transform: translate3d(3px, -7px, 18px) rotateY(-1.2deg);
   }
-  66% {
-    transform: translate3d(0, 2px, -7px);
+  65% {
+    transform: translate3d(-2px, 5px, -14px) rotateY(0.9deg);
   }
 }
-.stack .im-l {
-  transform-origin: 50% 50%;
+.im-face {
+  opacity: var(--a, 0);
+  filter: blur(var(--blur, 0px));
+  transition: opacity 0.9s cubic-bezier(0.3, 0.7, 0.3, 1), filter 1s cubic-bezier(0.3, 0.7, 0.3, 1);
 }
-.im-text {
+.im-text,
+.im-ghost {
   display: inline-block;
   max-width: 100%;
-  font-size: clamp(28px, 2.7cqw, 50px);
-  /* 唱片行的气质：克制。字重收到 500，中文字距放开一点，留白 */
-  font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: 0.02em;
+  font-size: clamp(30px, 3cqw, 58px);
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: 0.015em;
   text-wrap: balance;
-}
-.stack .im-text {
-  font-size: clamp(22px, 6.6cqw, 32px);
-  line-height: 1.32;
-}
-.im-l.past .im-text {
   color: var(--im-ink);
 }
-.im-l.future .im-text {
+.stack .im-text,
+.stack .im-ghost {
+  font-size: clamp(23px, 6.5cqw, 34px);
+  line-height: 1.28;
+}
+.im-l:not(.cur) .im-text {
   color: var(--im-dim);
 }
-/* 当前句只靠亮度区分（字重和别的句子一样，换句时字宽不跳）：字按唱到的进度依次点亮，只变亮、不跳，也不跟节拍动 */
-.im-l.cur .im-text {
-  color: var(--im-ink);
-}
+/* 当前句：字按唱到的进度依次被灯照亮（只变亮、带一点暖色的余光，不跳），没唱到的字暗着 */
 .im-l .w {
   white-space: nowrap;
 }
 .im-l .c {
-  opacity: calc(0.4 + var(--l, 0) * 0.6);
+  opacity: calc(0.32 + var(--l, 0) * 0.68);
+  text-shadow: 0 0 calc(var(--l, 0) * 22px) hsl(var(--tint-h, 30) 80% 66% / 0.32);
   transition: opacity 0.12s linear;
+}
+/* 换到这句时，字从左到右一个个对上焦（从下一句那种虚、暗的样子过来） */
+.im-l.cur .c {
+  display: inline-block;
+  animation: im-focus 1s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+  animation-delay: calc(0.12s + var(--i, 0) * 32ms);
+}
+@keyframes im-focus {
+  from {
+    opacity: 0.25;
+    filter: blur(5px);
+    transform: translate3d(0, 0.12em, 0) scale(0.94);
+  }
+}
+.im-face {
+  position: relative;
+}
+.im-sheen {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: transparent;
+  background: linear-gradient(104deg, transparent 38%, hsl(40 90% 92% / 0.95) 50%, transparent 62%);
+  background-size: 320% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  pointer-events: none;
+  animation: im-sheen 2s 0.5s cubic-bezier(0.45, 0, 0.25, 1) both;
+}
+.stack .im-sheen {
+  left: 0;
+  right: 0;
+}
+@keyframes im-sheen {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+/* 当前句身后的一圈暖光：在字后面很深的地方，镜头一动就和字错开 */
+.im-halo {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translate3d(0.12em, 0.2em, -170px);
+  font-size: clamp(30px, 3cqw, 58px);
+}
+.stack .im-halo {
+  font-size: clamp(23px, 6.5cqw, 34px);
+}
+.im-halo .im-ghost {
+  color: hsl(var(--tint-h, 30) 70% 58%);
+  filter: blur(26px);
+  opacity: 0.34;
+  animation: im-halo-in 1.6s 0.3s cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+@keyframes im-halo-in {
+  from {
+    opacity: 0;
+  }
 }
 .im-l small,
 .im-title-line small {
   display: block;
-  margin-top: 0.7em;
-  font-size: clamp(14px, 1.1cqw, 18px);
+  margin-top: 0.6em;
+  font-size: clamp(14px, 1.15cqw, 19px);
   font-weight: 400;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
   color: var(--im-dim);
 }
 .im-title-line {
   transform: translateY(-50%);
-  animation: im-lines-in 1s 0.2s cubic-bezier(0.2, 0.75, 0.2, 1) both;
-}
-.im-title-line .im-text {
-  color: var(--im-ink);
+  animation: im-lines-in 1.2s 0.2s cubic-bezier(0.2, 0.75, 0.2, 1) both;
 }
 .im-title-line small {
   font-family: var(--mono);
@@ -301,6 +361,62 @@ html[data-immersive] .dock {
   letter-spacing: 0.24em;
   color: var(--im-faint);
   margin-top: 1.5em;
+}
+
+
+/* ---------- 题签（宽屏）：歌名挂在歌词上方，和唱片上沿齐平，像唱片内页的标题 ---------- */
+.im-liner {
+  position: absolute;
+  left: calc(31cqw + var(--disc-r) + clamp(30px, 4cqw, 80px));
+  right: var(--im-x);
+  top: calc(47cqh - var(--disc-r) + 4px);
+  pointer-events: none;
+  animation: im-meta-in 1s 0.2s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+  transition: opacity 0.6s var(--ease-out);
+}
+.stack .im-liner,
+.bare .im-liner {
+  display: none;
+}
+.im-liner-no {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 10.5px;
+  letter-spacing: 0.3em;
+  color: hsl(var(--tint-h, 30) 45% 72% / 0.75);
+}
+.im-liner-no::after {
+  content: '';
+  width: 56px;
+  height: 1px;
+  background: linear-gradient(90deg, currentColor, transparent);
+}
+.im-liner-name {
+  margin-top: 14px;
+  font-size: clamp(20px, 1.75cqw, 30px);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--im-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.im-liner-by {
+  margin-top: 6px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--im-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.im-liner-by span {
+  color: var(--im-faint);
+}
+.split .im-top .im-side,
+.split .im-meta {
+  visibility: hidden;
 }
 
 /* ---------- 底部：左歌名、中间主控（进度在上）、右收藏和队列 ---------- */
@@ -364,15 +480,31 @@ html[data-immersive] .dock {
 }
 .im-play {
   position: relative;
-  width: 62px;
-  height: 62px;
+  width: 64px;
+  height: 64px;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  color: var(--im-on-ink);
-  background: var(--im-ink);
-  box-shadow: 0 0 0 1px var(--im-ring), 0 16px 40px -14px var(--im-glow);
-  transition: transform 0.35s var(--ease-spring), box-shadow 0.4s;
+  color: var(--im-ink);
+  /* 一颗被左上那盏灯照着的深色圆钮：左上沿亮、右下沿暗，里面有一点暖色的反光 */
+  background:
+    radial-gradient(120% 120% at 30% 22%, hsl(36 80% 82% / 0.2), hsl(36 60% 70% / 0.05) 45%, transparent 70%),
+    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+  box-shadow:
+    inset 1px 1.5px 0 hsl(38 70% 88% / 0.38),
+    inset -1px -1.5px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(255, 244, 225, 0.12),
+    0 18px 40px -16px rgba(0, 0, 0, 0.9),
+    0 0 46px -10px hsl(var(--tint-h, 30) 80% 60% / 0.0);
+  transition: transform 0.35s var(--ease-spring), box-shadow 0.6s;
+}
+.im-play.on {
+  box-shadow:
+    inset 1px 1.5px 0 hsl(38 70% 88% / 0.42),
+    inset -1px -1.5px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(255, 244, 225, 0.16),
+    0 18px 40px -16px rgba(0, 0, 0, 0.9),
+    0 0 46px -10px hsl(var(--tint-h, 30) 80% 60% / 0.45);
 }
 .im-play .ic {
   grid-area: 1 / 1;
@@ -415,7 +547,6 @@ html[data-immersive] .dock {
 @media (hover: hover) {
   .im-play:hover {
     transform: scale(1.06);
-    box-shadow: 0 0 0 1px var(--im-ring), 0 18px 48px -12px var(--im-glow);
   }
 }
 .im-play:active {
@@ -441,17 +572,32 @@ html[data-immersive] .dock {
   font-size: 11px;
 }
 .immersive .bar-track {
+  height: 2px;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.1);
+}
+.immersive .bar:hover .bar-track,
+.immersive .bar.dragging .bar-track {
   height: 3px;
-  background: var(--im-line);
 }
 .immersive .bar-fill,
 .immersive .bar:hover .bar-fill,
 .immersive .bar.dragging .bar-fill {
-  background: var(--im-ink);
+  background: linear-gradient(90deg, hsl(var(--tint-h, 30) 50% 70% / 0.25), var(--im-ink));
 }
+/* 拖动点是一颗方块光点，和唱片上的一样 */
 .immersive .bar-thumb {
+  width: 9px;
+  height: 9px;
+  border-radius: 1.5px;
   background: var(--im-ink);
-  border-color: var(--im-ink);
+  border: 0;
+  box-shadow: 0 0 12px hsl(var(--tint-h, 30) 80% 70% / 0.7);
+  transform: translate(-50%, -50%) scale(0.78);
+}
+.immersive .bar:hover .bar-thumb,
+.immersive .bar.dragging .bar-thumb {
+  transform: translate(-50%, -50%) scale(1.15);
 }
 
 /* 控件闲置后隐去，歌词和舞台留着 */
@@ -551,7 +697,9 @@ html[data-immersive] .dock {
   .im-meta {
     animation-duration: 0.3s;
   }
-  .im-bob {
+  .im-bob,
+  .im-l.cur .c,
+  .im-sheen {
     animation: none;
   }
 }

@@ -39,11 +39,11 @@ export interface FrameInput {
 /** 中心轴孔 */
 const HOLE_R = 0.026;
 /** 起伏峰值（唱片半径 1） */
-const AMP = 0.028;
+const AMP = 0.06;
 /** 法线增益：起伏让光照出来，而不是靠把方块抬高 */
-const NORMAL_GAIN = 3.2;
+const NORMAL_GAIN = 2.1;
 /** 节拍上限 */
-const BREATH = 0.15;
+const BREATH = 0.35;
 const COVER_LIFT = 0.08;
 const PUSH = 0.015;
 /** 换歌：从中心到外沿的错开时间 + 每格自己的过渡时间 = 0.9 秒；顺势多转 120° */
@@ -62,6 +62,8 @@ const LIGHT: V3 = norm3([-0.62, 0.56, 0.55]);
 const LAMP: V3 = [1.0, 0.92, 0.8];
 /** 封面高度图的边长 */
 const HMAP = 128;
+/** 地板在唱片下沿再往下一点（世界坐标，唱片半径 = 1） */
+const FLOOR_Y = 1.1;
 
 // ---------------- 着色器 ----------------
 
@@ -83,6 +85,8 @@ uniform vec2 u_par;
 uniform vec3 u_disc;
 uniform vec3 u_lamp;
 uniform float u_rest;
+uniform float u_floor;
+uniform float u_floorOn;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 p) {
   vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -91,26 +95,65 @@ float n(vec2 p) {
 void main() {
   vec2 p = (v_uv - 0.5 + u_par) * vec2(u_aspect, 1.0);
   float t = u_time;
-  // 一层很低频、很慢的扭动：色块在变，看不出纹理
-  vec2 q = vec2(n(p * 0.9 + vec2(0.0, t * 0.015)), n(p * 0.9 + vec2(5.2, 1.3) - t * 0.013));
-  float a = t * 0.008;
+  // 封面的颜色化成一层慢慢流动的光雾：两层不同尺度的扭动叠在一起，色块在墙上缓缓游走
+  vec2 q = vec2(n(p * 0.9 + vec2(0.0, t * 0.03)), n(p * 0.9 + vec2(5.2, 1.3) - t * 0.026));
+  vec2 q2 = vec2(n(p * 2.1 - vec2(t * 0.04, 3.1)), n(p * 2.1 + vec2(1.7, t * 0.035)));
+  float a = t * 0.012;
   mat2 R = mat2(cos(a), -sin(a), sin(a), cos(a));
-  vec2 uv = R * (p * 0.5) + (q - 0.5) * 0.35 + 0.5;
+  vec2 uv = R * (p * 0.42) + (q - 0.5) * 0.55 + (q2 - 0.5) * 0.12 + 0.5;
   vec3 c = mix(texture2D(u_a, uv).rgb, texture2D(u_b, uv).rgb, u_mix);
   float l = dot(c, vec3(0.299, 0.587, 0.114));
-  vec3 cd = mix(vec3(l), c, 0.9);
-  float top = smoothstep(0.0, 1.0, v_uv.y);
-  vec3 col = cd * (0.035 + 0.12 * top * top);
-  // 那盏灯：唱片左上方的墙上一片暖光（带一点封面色），暂停时暗一点
+  // 颜色压暗但留住饱和度：深夜里有颜色的雾，不是灰
+  vec3 cd = max(mix(vec3(l), c, 1.35), 0.0);
+  float top = smoothstep(-0.1, 1.0, v_uv.y);
+  vec3 col = cd * (0.07 + 0.2 * top) * (1.0 - u_rest * 0.25);
+
   vec2 hp = (v_uv - u_disc.xy) * vec2(u_aspect, 1.0);
   float R0 = u_disc.z;
-  vec2 lp = hp - vec2(-0.7, 0.75) * R0;
-  float pool = exp(-dot(lp, lp) / (R0 * R0 * 5.0));
-  col += mix(u_lamp, u_lamp * (0.4 + c), 0.35) * pool * 0.075 * (1.0 - u_rest * 0.3);
+  // 那盏灯：从唱片左上方斜照下来的一道光束，光里有很淡的、慢慢移动的光纹
+  vec2 S = vec2(-1.55, 2.1) * R0;
+  vec2 rel = hp - S;
+  vec2 dir = normalize(-S);
+  float along = dot(rel, dir);
+  float perp = dot(rel, vec2(-dir.y, dir.x));
+  float wdt = 0.2 * R0 + max(along, 0.0) * 0.42;
+  float beam = exp(-perp * perp / (wdt * wdt) * 1.4) * smoothstep(0.0, 0.9 * R0, along) * exp(-max(along, 0.0) / (3.2 * R0));
+  float ang = perp / max(along, 0.05);
+  float rays = 0.7 + 0.3 * n(vec2(ang * 6.0, t * 0.05)) + 0.15 * n(vec2(ang * 15.0 + 3.0, -t * 0.04));
+  vec3 lampC = mix(u_lamp, u_lamp * (0.5 + c), 0.3);
+  col += lampC * beam * rays * 0.3 * (1.0 - u_rest * 0.35);
+  // 灯照在墙上的一片暖光
+  vec2 lp = hp - vec2(-0.75, 0.8) * R0;
+  float pool = exp(-dot(lp, lp) / (R0 * R0 * 4.0));
+  col += lampC * pool * 0.12 * (1.0 - u_rest * 0.3);
+  // 唱片身后被光照亮的一圈（逆光的轮廓光），颜色来自封面
+  float rim = exp(-pow((length(hp) - R0 * 1.02) / (R0 * 0.22), 2.0));
+  col += (0.35 * lampC + 0.65 * cd * 2.4) * rim * 0.09;
+  // 远处失焦的光：几颗很大、很柔的光斑，颜色取自封面，慢慢地漂（缓冲是 1/4 分辨率，边自然是软的）
+  vec2 bq = (v_uv - 0.5 + u_par * 0.5) * vec2(u_aspect, 1.0);
+  for (int i = 0; i < 9; i++) {
+    float fi = float(i);
+    vec2 sd = vec2(h(vec2(fi, 1.31)), h(vec2(fi, 7.13)));
+    vec2 bp = (sd - 0.5) * vec2(u_aspect * 1.05, 1.0);
+    bp += vec2(sin(t * 0.045 + fi * 1.7), cos(t * 0.037 + fi * 2.3)) * 0.07;
+    float rad = 0.035 + 0.06 * h(vec2(fi, 3.7));
+    float d = length(bq - bp);
+    float disk = smoothstep(rad, rad * 0.86, d);
+    float edge = smoothstep(rad * 0.6, rad * 0.95, d) * disk;
+    vec3 bc = mix(texture2D(u_a, sd).rgb, texture2D(u_b, sd).rgb, u_mix);
+    bc = mix(bc, u_lamp, 0.35);
+    float tw = 0.55 + 0.45 * sin(t * 0.21 + fi * 2.1);
+    col += bc * (disk * 0.55 + edge * 0.6) * 0.075 * tw * (1.0 - u_rest * 0.4);
+  }
   // 唱片的影子：灯在左上，影子落在右下，很软
-  vec2 sp = hp - vec2(0.14, -0.18) * R0;
-  float sh = 1.0 - smoothstep(R0 * 0.55, R0 * 1.45, length(sp));
-  col *= 1.0 - sh * 0.6;
+  vec2 sp = hp - vec2(0.16, -0.2) * R0;
+  float sh = 1.0 - smoothstep(R0 * 0.6, R0 * 1.5, length(sp));
+  col *= 1.0 - sh * 0.5;
+  // 地面：唱片下沿往下是一块黑色的亮面地板，地平线上有一道很淡的反光
+  float fy = (v_uv.y - u_floor);
+  float floorM = smoothstep(0.02, -0.12, fy);
+  col = mix(col, col * 0.45, floorM * u_floorOn);
+  col += lampC * exp(-fy * fy / 0.0006) * 0.035 * u_floorOn * exp(-abs(hp.x) / (R0 * 2.0));
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -192,11 +235,20 @@ void main() {
   vec3 H = normalize(u_light + V);
   // 漫反射按静止时正对的样子归一：平的地方就是封面本来的颜色
   float diff = 0.34 + u_kd * max(dot(N, u_light), 0.0);
-  float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.07;
+  float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.12;
   // 灯是一盏灯，不是平行光：唱片左上那一片亮一点
   vec2 lp = c - vec2(-0.8, 0.85);
   float pool = 1.0 - 0.2 * smoothstep(0.2, 2.2, length(lp));
   vec3 col = albedo * diff * pool * u_lamp * (1.0 + u_lift) + u_lamp * spec * pool;
+  // 换歌：过渡的前沿是一圈从中心推开的光，扫过的地方换成新封面
+  float front = k * (1.0 - k) * 4.0;
+  col += (albedo * 0.55 + u_lamp * 0.25) * front * front * 0.7;
+  // 唱片表面的两道流光：朝着灯的方向（和背着灯的方向）各一道放射状的亮纹，固定在灯那里，唱片在它下面转过去
+  vec3 Lm = u_light * u_rot;
+  vec2 sd = normalize(Lm.xy + 1e-4);
+  float ca = abs(dot(c / max(r, 1e-4), sd));
+  float streak = (pow(ca, 60.0) + 0.35 * pow(ca, 8.0)) * smoothstep(0.08, 0.6, r) * (1.0 - 0.45 * r);
+  col += u_lamp * streak * 0.11 * (0.6 + 0.4 * diff);
   // 结构线：外沿一道细亮圈
   float ring = exp(-pow((r - 1.0 + u_cell * 1.1) / (u_cell * 0.75), 2.0)) * 0.3;
   col = mix(col, vec3(0.84, 0.8, 0.74) * pool * min(diff, 1.15), ring);
@@ -243,6 +295,9 @@ uniform mat4 u_model;
 uniform vec2 u_spin;
 uniform float u_size;
 uniform float u_gain;
+uniform float u_bright;
+uniform float u_floorY;
+uniform float u_refl;
 uniform float u_morph;
 uniform float u_stagger;
 uniform float u_dur;
@@ -251,9 +306,17 @@ ${MORPH_GLSL}
 void main() {
   float r = length(a_cell);
   mat2 R = mat2(u_spin.x, u_spin.y, -u_spin.y, u_spin.x);
-  gl_Position = u_vp * (u_model * vec4(R * a_cell, 0.0, 1.0));
+  vec4 w = u_model * vec4(R * a_cell, 0.0, 1.0);
+  gl_Position = u_vp * w;
   gl_PointSize = u_size;
-  v_col = mix(a_col0, a_col1, morphK(r)) * u_gain * clamp((1.0 - r) * 40.0, 0.0, 1.0);
+  vec3 c = mix(a_col0, a_col1, morphK(r));
+  // 亮的地方才泛光：越亮的光点光晕越大越浓（像真的辉光），暗处几乎不泛
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  float b = mix(1.0, 0.12 + 1.9 * smoothstep(0.3, 0.92, l), u_bright);
+  // 倒影：离地板越远越淡，地板以上的不画
+  float below = -u_floorY - w.y;
+  float f = mix(1.0, step(0.0, below) * exp(-below * 1.5), u_refl);
+  v_col = c * b * f * u_gain * clamp((1.0 - r) * 40.0, 0.0, 1.0);
 }`;
 
 const GLOW_FS = `
@@ -661,6 +724,8 @@ export class RecordStage {
   private rot = new Float32Array(9);
   private restRot = new Float32Array(9);
   private model = new Float32Array(16);
+  private mirror = new Float32Array(16);
+  private mirrorM = new Float32Array(16);
 
   private start = performance.now();
   private last = 0;
@@ -1085,6 +1150,15 @@ export class RecordStage {
     const s = 1 - 0.015 * this.press.x;
     discRot(this.rot, pitch, yaw);
     discModel(this.model, this.rot, s, 0, 0, -0.04 * this.press.x);
+    // 地板（世界坐标 y = -FLOOR_Y）上的镜像：y → -2·FLOOR_Y - y
+    const M = this.mirrorM;
+    M.fill(0);
+    M[0] = 1;
+    M[5] = -1;
+    M[10] = 1;
+    M[13] = -2 * FLOOR_Y;
+    M[15] = 1;
+    multiply(this.mirror, M, this.model);
 
     // 屏幕上的唱片：中心 + 两条半轴（NDC），给命中测试和背景用
     const c0 = project(this.vp, apply(this.model, [0, 0, 0]));
@@ -1100,7 +1174,9 @@ export class RecordStage {
     // 漫反射归一：静止姿态下正对的平面亮度 = 1（倾斜时朝灯的那边自然亮一点、背灯的暗一点）
     discRot(this.restRot, BASE_PITCH, L.yaw);
     const r = this.restRot;
-    const nDotL = r[6] * LIGHT[0] + r[7] * LIGHT[1] + r[8] * LIGHT[2];
+    // 灯跟着指针（陀螺仪）稍稍挪一点：手一动，起伏的明暗和流光都跟着变
+    const Lt = norm3([LIGHT[0] + this.px.x * 0.32, LIGHT[1] - this.py.x * 0.26, LIGHT[2]]);
+    const nDotL = r[6] * Lt[0] + r[7] * Lt[1] + r[8] * Lt[2];
     const kd = 0.66 / Math.max(0.2, nDotL);
 
     // 1. 背景 + 光晕：画到小缓冲里
@@ -1123,6 +1199,9 @@ export class RecordStage {
       gl.uniform3f(B.u_disc, (c0[0] + 1) / 2, (c0[1] + 1) / 2, SD.r);
       gl.uniform3f(B.u_lamp, ...LAMP);
       gl.uniform1f(B.u_rest, this.rest);
+      const fl = project(this.vp, [0, -FLOOR_Y, 0]);
+      gl.uniform1f(B.u_floor, (fl[1] + 1) / 2);
+      gl.uniform1f(B.u_floorOn, split ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       this.off(this.bg);
     } else {
@@ -1145,17 +1224,28 @@ export class RecordStage {
       this.attrib(G, 'a_col1', this.col1, 3, gl.UNSIGNED_BYTE, true, 0);
       const U = G.loc;
       gl.uniformMatrix4fv(U.u_vp, false, this.vp);
-      gl.uniformMatrix4fv(U.u_model, false, this.model);
       gl.uniform2f(U.u_spin, spinC, spinS);
-      // 小缓冲里一格多大；光斑约 2.6 格宽。按叠在一起的个数归一，总亮度只有方块的一成多
-      const cellF = (cellPx * this.fboSize[1]) / this.height;
-      const size = Math.max(2, cellF * 2.6);
-      gl.uniform1f(U.u_size, size);
-      gl.uniform1f(U.u_gain, (0.2 * this.fade * (1 + kick * COVER_LIFT)) / Math.max(1, (size / Math.max(cellF, 0.01)) ** 2 * 0.33));
       gl.uniform1f(U.u_morph, morphT);
       gl.uniform1f(U.u_stagger, stagger);
       gl.uniform1f(U.u_dur, dur);
-      gl.drawArrays(gl.POINTS, 0, this.grid.count);
+      gl.uniform1f(U.u_floorY, FLOOR_Y);
+      // 小缓冲里一格多大。每一遍按叠在一起的光斑个数归一，gain 就是这一遍相对方块本身的亮度
+      const cellF = Math.max((cellPx * this.fboSize[1]) / this.height, 0.01);
+      const pass = (model: Float32Array, cells: number, gain: number, bright: number, refl: number) => {
+        const size = Math.max(2, cellF * cells);
+        gl.uniformMatrix4fv(U.u_model, false, model);
+        gl.uniform1f(U.u_size, size);
+        gl.uniform1f(U.u_gain, gain / Math.max(1, (size / cellF) ** 2 * 0.33));
+        gl.uniform1f(U.u_bright, bright);
+        gl.uniform1f(U.u_refl, refl);
+        gl.drawArrays(gl.POINTS, 0, this.grid.count);
+      };
+      const lift = this.fade * (1 + kick * COVER_LIFT * 2);
+      // 地板上的倒影：画在 1/4 分辨率的缓冲里，放大上屏时自然是糊的，像打了蜡的黑地板
+      if (split) pass(this.mirror, 1.8, 0.42 * this.fade, 0, 1);
+      // 辉光：一层紧的、一层散的，只有亮的光点泛光
+      pass(this.model, 3, 0.5 * lift, 1, 0);
+      pass(this.model, 9, 0.55 * lift, 1, 0);
       this.off(G);
       gl.disable(gl.BLEND);
     }
@@ -1189,7 +1279,7 @@ export class RecordStage {
       gl.uniformMatrix4fv(U.u_model, false, this.model);
       gl.uniformMatrix3fv(U.u_rot, false, this.rot);
       gl.uniform3f(U.u_eye, eye[0], eye[1], eye[2]);
-      gl.uniform3f(U.u_light, ...LIGHT);
+      gl.uniform3f(U.u_light, ...Lt);
       gl.uniform3f(U.u_lamp, ...LAMP);
       gl.uniform2f(U.u_spin, spinC, spinS);
       gl.uniform1f(U.u_cell, this.grid.cell);

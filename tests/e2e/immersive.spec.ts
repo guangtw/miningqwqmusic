@@ -262,7 +262,7 @@ test('switching tracks morphs the same record in place (only ever one record on 
   await expect(stage).toHaveAttribute('data-dir', '1');
   await wake(page, touch);
   const gl = !(await stage.evaluate((el) => el.classList.contains('no-gl')));
-  // 换歌后的 1.4 秒里每一帧都看：画面上始终只画一张唱片，而且确实走了一次原地过渡
+  // 换歌后每一帧都看，直到过渡走完：画面上始终只画一张唱片，而且确实走了一次原地过渡
   const watch = stage.locator('canvas.im-gl').evaluate(
     (c) =>
       new Promise<{ min: number; max: number; morphed: boolean }>((done) => {
@@ -274,7 +274,9 @@ test('switching tracks morphs the same record in place (only ever one record on 
           out.min = Math.min(out.min, n);
           out.max = Math.max(out.max, n);
           if (el.dataset.morph === 'on') out.morphed = true;
-          if (performance.now() - t0 < 1400) requestAnimationFrame(tick);
+          // 过渡走完就停（软件渲染下封面解码、采样可能要晚一点才开始，最多看 3.5 秒）
+          const over = out.morphed && el.dataset.morph === 'off';
+          if (!over && performance.now() - t0 < 3500) requestAnimationFrame(tick);
           else done(out);
         };
         requestAnimationFrame(tick);

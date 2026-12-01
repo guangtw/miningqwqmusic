@@ -279,7 +279,7 @@ export function Immersive({ open }: { open: boolean }) {
   const items: Item[] = [];
   if (track && !showTitle) {
     if (active < 0) items.push({ key: 'pre', o: 0, line: null, text: track.name });
-    for (let i = Math.max(0, active - 2); i <= Math.min(lines.length - 1, active + 3); i++) {
+    for (let i = Math.max(0, active - 2); i <= Math.min(lines.length - 1, active + 2); i++) {
       const o = active < 0 ? i + 1 : i - active;
       items.push({ key: `l${i}`, o, line: lines[i], text: lines[i].text, sub: lines[i].translation });
     }
@@ -294,35 +294,56 @@ export function Immersive({ open }: { open: boolean }) {
     placedBox.current = box;
     const place = (animate: boolean) => {
       const els = Array.from(box.children) as HTMLElement[];
-      // 景深：离当前句越远，越往后退（translateZ）、略小、略淡。透视放大量 = P / (P - z)
-      const P = split ? 1100 : 900;
-      const DZ = split ? 120 : 90;
-      const gap = split ? 24 : 14;
-      const depth = (o: number) => {
+      const view = box.closest<HTMLElement>('.im-lyrics');
+      const root = rootRef.current;
+      if (!view || !root) return;
+      // 歌词悬在唱片旁边的空气里：一句一个深度，像挂在一只横放的鼓上——当前句在最前、正对着人，
+      // 唱过的往上、往深处翻走，没唱的从下面的深处浮上来。远的句子按景深虚掉、变淡。
+      // 消失点放在唱片那一侧：越远的句子越往唱片那边收，整叠看上去是从唱片里飘出来的
+      const W = root.clientWidth, H = root.clientHeight;
+      const vr = view.getBoundingClientRect(), rr = root.getBoundingClientRect();
+      const vx = vr.left - rr.left, vy = vr.top - rr.top;
+      const r = split ? Math.min(0.3 * H, 0.2 * W) : Math.min(0.39 * W, 0.2 * H);
+      const disc = split ? { x: 0.31 * W, y: (bare ? 0.5 : 0.47) * H } : { x: W / 2, y: (bare ? 0.36 * H : 0.09 * H + r) };
+      const P = split ? 820 : 700;
+      const O = split ? { x: (disc.x + r * 0.55 - vx), y: (disc.y - r * 0.35 - vy) } : { x: vr.width / 2, y: disc.y - vy };
+      view.style.perspective = `${P}px`;
+      view.style.perspectiveOrigin = `${O.x.toFixed(1)}px ${O.y.toFixed(1)}px`;
+      const Z = split ? [0, 190, 460, 760, 1050] : [0, 150, 360, 600, 860];
+      const BLUR = [0, 1.4, 3, 4.6, 6];
+      const TILT = split ? 9 : 7;
+      const gap = split ? 22 : 14;
+      // 错落：句子按单双行一左一右错开（每句一辈子都在自己那一侧，换句时只往前、往上走，不横着滑）
+      const fs = parseFloat(getComputedStyle(box.querySelector('.im-text') ?? box).fontSize) || 40;
+      const indent = (split ? 1.3 : 0.9) * fs;
+      box.style.setProperty('--indent', `${indent.toFixed(1)}px`);
+      const slot = (o: number) => {
         const a = Math.min(Math.abs(o), 4);
-        const z = -Math.pow(a, 1.06) * DZ;
-        const s = 1 - a * 0.1;
-        return { z, s, k: P / (P - z) };
+        // 唱过的翻得更远一点：往回看的东西是模糊的
+        const z = -Z[a] * (o < 0 ? 1.12 : 1);
+        const rx = -Math.max(-3, Math.min(3, o)) * TILT;
+        return { a, z, rx, k: P / (P - z), c: Math.cos((rx * Math.PI) / 180) };
       };
       const info = els.map((el) => ({ el, o: Number(el.dataset.o), h: el.offsetHeight }));
       const cur = info.find((x) => x.o === 0);
       if (!cur) return;
-      // 先按「看上去」的大小一句挨一句排出每句中心的位置，再换回透视之前的 translateY
+      // 先按「看上去」的大小（透视放大 k、翻转后的高度 cos）一句挨一句排出每句中心在屏幕上的位置，
+      // 再按透视换回 translateY：屏幕上 Y = O + (y - O)·k
       const centers = new Map<HTMLElement, number>();
       centers.set(cur.el, 0);
       let up = -cur.h / 2;
       for (const x of info.filter((x) => x.o < 0).sort((a, b) => b.o - a.o)) {
-        const d = depth(x.o);
-        const h = x.h * d.s * d.k;
-        up -= gap;
+        const d = slot(x.o);
+        const h = x.h * d.k * d.c;
+        up -= gap * d.k;
         centers.set(x.el, up - h / 2);
         up -= h;
       }
       let down = cur.h / 2;
       for (const x of info.filter((x) => x.o > 0).sort((a, b) => a.o - b.o)) {
-        const d = depth(x.o);
-        const h = x.h * d.s * d.k;
-        down += gap;
+        const d = slot(x.o);
+        const h = x.h * d.k * d.c;
+        down += gap * d.k;
         centers.set(x.el, down + h / 2);
         down += h;
       }
@@ -331,22 +352,29 @@ export function Immersive({ open }: { open: boolean }) {
       for (const x of info) {
         const key = x.el.dataset.key!;
         next.add(key);
-        const d = depth(x.o);
-        const y = centers.get(x.el)! / d.k - x.h / 2;
-        const ao = Math.abs(x.o);
-        const a = ao === 0 ? 1 : ao === 1 ? (x.o > 0 ? 0.5 : 0.36) : ao === 2 ? (split ? 0.2 : 0.12) : split ? 0.07 : 0;
-        const tf = (dy: number, dz: number) => `translate3d(0, ${(y + dy).toFixed(1)}px, ${(d.z + dz).toFixed(1)}px) scale(${d.s.toFixed(3)})`;
+        const d = slot(x.o);
+        const y = O.y + (centers.get(x.el)! - O.y) / d.k - x.h / 2;
+        const ao = d.a;
+        // 只留一两句：当前句，和在后面等着的下一句；唱完的那句一边往上翻走一边淡掉
+        const a = ao === 0 ? 1 : x.o < 0 ? [1, 0, 0, 0, 0][ao] : [1, 0.48, 0, 0, 0][ao];
+        const n = Number(x.el.dataset.n) || 0;
+        const xs = split ? (n % 2 ? indent : 0) : (n % 2 ? indent / 2 : -indent / 2);
+        const blur = BLUR[ao];
+        const tf = (dy: number, dz: number, drx: number) =>
+          `translate3d(${xs.toFixed(1)}px, ${(y + dy).toFixed(1)}px, ${(d.z + dz).toFixed(1)}px) rotateX(${(d.rx + drx).toFixed(2)}deg)`;
         if (!seen.has(key) && animate) {
-          // 新出现的那句从更深处浮上来
+          // 新出现的那句从更深处、更斜的地方浮上来
           x.el.style.transition = 'none';
-          x.el.style.transform = tf(x.o > 0 ? 30 : -30, -60);
+          x.el.style.transform = tf(x.o > 0 ? 40 : -40, -260, x.o > 0 ? -TILT : TILT);
           x.el.style.setProperty('--a', '0');
+          x.el.style.setProperty('--blur', `${BLUR[4]}px`);
           void x.el.offsetWidth;
           x.el.style.transition = '';
         }
-        x.el.style.transitionDelay = animate ? `${Math.max(0, x.o) * 55}ms` : '0ms';
-        x.el.style.transform = tf(0, 0);
+        x.el.style.transitionDelay = animate ? `${Math.max(0, x.o) * 60}ms` : '0ms';
+        x.el.style.transform = tf(0, 0, 0);
         x.el.style.setProperty('--a', String(a));
+        x.el.style.setProperty('--blur', `${blur}px`);
       }
       placed.current = next;
     };
@@ -358,8 +386,9 @@ export function Immersive({ open }: { open: boolean }) {
     live.current.lit = [];
     const ro = new ResizeObserver(() => place(false));
     ro.observe(box);
+    if (rootRef.current) ro.observe(rootRef.current);
     return () => ro.disconnect();
-  }, [active, lines, split, showTitle, track?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, lines, split, bare, showTitle, track?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- 控件：动一下鼠标出现，闲置后隐去；触屏上点一下切换。全屏时一概不出，只管光标 ----
   const [ui, setUi] = useState(true);
@@ -550,16 +579,40 @@ export function Immersive({ open }: { open: boolean }) {
           ) : (
             <div className="im-lines" ref={linesRef} key={`ls-${track.id}`}>
               {items.map((it) => (
-                <div key={it.key} data-key={it.key} data-o={it.o} className={`im-l ${it.o === 0 ? 'cur' : it.o < 0 ? 'past' : 'future'} ${it.key === 'pre' ? 'im-prelude' : ''}`}>
-                  {/* 每句自己慢慢浮（相位按句子错开），透明度也放在这一层：放在 .im-l 上会把 3D 压扁 */}
+                <div key={it.key} data-key={it.key} data-o={it.o} data-n={it.key === 'pre' ? 0 : Number(it.key.slice(1)) + 1} className={`im-l ${it.o === 0 ? 'cur' : it.o < 0 ? 'past' : 'future'} ${it.key === 'pre' ? 'im-prelude' : ''}`}>
+                  {/* .im-l 和 .im-bob 都是 3D 的一环，不能带 opacity / filter（会把 3D 压扁）：淡出和景深虚化放在最里层的 .im-face */}
                   <div className="im-bob" style={{ '--n': it.key === 'pre' ? 0 : Number(it.key.slice(1)) } as React.CSSProperties}>
-                    <span className="im-text">{it.o === 0 && it.line ? <Chars text={it.text} /> : it.text}</span>
-                    {it.sub && <small>{it.sub}</small>}
+                    {it.o === 0 && (
+                      // 当前句身后墙上的一圈暖光：在更深的地方，镜头一动就和字错开，字是浮在空气里的
+                      <div className="im-halo" aria-hidden="true">
+                        <span className="im-ghost">{it.text}</span>
+                      </div>
+                    )}
+                    <div className="im-face">
+                      <span className="im-text">{it.o === 0 && it.line ? <Chars text={it.text} /> : it.text}</span>
+                      {/* 这句开始唱时，一道光从字上扫过去 */}
+                      {it.o === 0 && it.line && (
+                        <span className="im-ghost im-sheen" aria-hidden="true">
+                          {it.text}
+                        </span>
+                      )}
+                      {it.sub && <small>{it.sub}</small>}
+                    </div>
                   </div>
                 </div>
               ))}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* 宽屏：歌名像唱片内页的题签，挂在歌词上方、和唱片上沿齐平；控件隐去后也留着 */}
+      <div className="im-liner" key={`ln-${track.id}`} aria-hidden={!split}>
+        <span className="im-liner-no mono">{side}</span>
+        <div className="im-liner-name">{track.name}</div>
+        <div className="im-liner-by">
+          {track.artists.map((a) => a.name).join(' / ')}
+          {track.album?.name && <span> — {track.album.name}</span>}
         </div>
       </div>
 

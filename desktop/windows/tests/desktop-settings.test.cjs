@@ -11,6 +11,7 @@ class Node {
   setAttribute(key,value) {this.attrs[key]=value;}
   getAttribute(key) {return this.attrs[key];}
   addEventListener(key,fn) {this.events[key]=fn;}
+  querySelector(selector) {return selector === '#offline-cache-limit' && this.offlineCacheLimit || null;}
 }
 function fixture({native=true,origin='https://echo.miningqwq.cn'}={}) {
   const events={}, messages=[], frames=[], form=new Node();
@@ -18,11 +19,12 @@ function fixture({native=true,origin='https://echo.miningqwq.cn'}={}) {
   const window={}; window.top=window;
   if(native) window.chrome={webview:{postMessage:value=>messages.push(value),addEventListener:(type,fn)=>events['host-'+type]=fn}};
   const location={origin,hash:'#/settings'};
-  const context={window,location,requestAnimationFrame:fn=>frames.push(fn),MutationObserver:class{observe(){}},addEventListener:(type,fn)=>events[type]=fn,
+  const saved = new Map();
+  const context={window,location,sessionStorage:{setItem:(key,value)=>saved.set(key,value)},requestAnimationFrame:fn=>frames.push(fn),MutationObserver:class{observe(){}},addEventListener:(type,fn)=>events[type]=fn,
     document:{body:{},createElement:tag=>new Node(tag),querySelector:()=>form}};
   vm.runInNewContext(script,context);
   const flush=()=>{for(let i=0;frames.length;i++){if(i>20)throw Error('Render loop');frames.shift()();}};
-  return {events,messages,form,location,flush};
+  return {events,messages,form,location,window,saved,flush};
 }
 test('ordinary browser and foreign origin receive no injected settings',()=>{
   assert.equal(Object.keys(fixture({native:false}).events).length,0);
@@ -46,4 +48,35 @@ test('settings require native acknowledgement and update without duplicate rows'
   assert.equal(f.form.children.length,1);
   f.location.hash='#/account?tab=settings';f.events.hashchange();f.flush();
   assert.equal(f.form.children.length,4);
+});
+
+test('查看下载 opens the shared offline shelf only when both the supported site and acknowledged bridge are present', () => {
+  for (const bridgeFirst of [true, false]) {
+    const f = fixture();
+    f.events.DOMContentLoaded();
+    f.events['host-message']({ data: { type: 'desktop-settings', protocol: 1, closeToTray: true, fullScreen: false } });
+    const signal = () => { f.events['mining-offline-ready'](); f.flush(); };
+    const actions = () => f.form.children[3].children[1].children[0].children;
+    const labels = () => actions().map(button => button.textContent);
+    if (bridgeFirst) f.window.MiningOffline = { version: 1 };
+    else f.form.offlineCacheLimit = new Node('input');
+    signal();
+    assert.deepEqual(labels(), ['查看下载', '重新加载', '退出唱片行']);
+    actions()[0].events.click();
+    assert.equal(f.messages.at(-1).action, 'downloads');
+    assert.equal(f.location.hash, '#/settings');
+    assert.equal(f.saved.size, 0);
+
+    f.window.MiningOffline = { version: 1 };
+    f.form.offlineCacheLimit = new Node('input');
+    signal();
+    assert.deepEqual(labels(), ['查看下载', '导出记录', '重新加载', '退出唱片行']);
+    actions()[1].events.click();
+    assert.equal(f.messages.at(-1).action, 'downloads');
+    const before = f.messages.length;
+    actions()[0].events.click();
+    assert.equal(f.saved.get('cph.library.tab'), 'offline');
+    assert.equal(f.location.hash, '#/library');
+    assert.equal(f.messages.length, before);
+  }
 });

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/MiningQwQMusic/Offline/OfflineStore.cs" Link="OfflineStore.cs" />
+    <Compile Include="../../src/MiningQwQMusic/Offline/OfflineFiles.cs" Condition="Exists('../../src/MiningQwQMusic/Offline/OfflineFiles.cs')" Link="OfflineFiles.cs" />
+    <Compile Include="../../src/MiningQwQMusic/Offline/OfflineSource.cs" Link="OfflineSource.cs" />
+    <Compile Include="../../src/MiningQwQMusic/Offline/OfflineProtocol.cs" Link="OfflineProtocol.cs" />
+    <Compile Include="../../src/MiningQwQMusic/Offline/OfflineMedia.cs" Link="OfflineMedia.cs" />
+    <Compile Include="../../src/MiningQwQMusic/Services/NavigationPolicy.cs" Link="NavigationPolicy.cs" />
+  </ItemGroup>
+</Project>

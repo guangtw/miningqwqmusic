@@ -6,7 +6,7 @@
 
 普通用户请使用[官网提供的 Windows x64 EXE 安装包](https://echo.miningqwq.cn/api/downloads/windows)。官网不提供便携版入口；历史 GitHub Release 中仍可能保留 Portable.zip 资产。
 
-打开 `artifacts/MiningQwQMusic-win-x64/MiningQwQMusic.exe`。发行目录包含 .NET 与 Windows App SDK 运行时，不要求用户安装开发工具；请保留完整目录。需要系统中的 WebView2 Evergreen Runtime 和联网访问音乐服务。
+打开 `artifacts/MiningQwQMusic-win-x64/MiningQwQMusic.exe`。发行目录包含 .NET 与 Windows App SDK 运行时，不要求用户安装开发工具；请保留完整目录。需要系统中的 WebView2 Evergreen Runtime。搜索和获取新歌曲时需要联网，已保存的完整音频可在断网后播放。
 
 从源码构建的发行目录采用 unpackaged 模型，无需旁加载证书。未签名、未提交 Microsoft Store。Windows 11 为当前实测环境，Windows 10 的兼容性尚未实机验证。
 
@@ -23,6 +23,14 @@
 
 图标直接使用主仓库最新的“赭红封套 + 花体 M + 黑胶”正式图标；应用、安装器、快捷方式和托盘保持一致。来源提交与原图 SHA-256 记录在 `src/MiningQwQMusic/Assets/BrandSource.json`。`scripts/update-icon.ps1` 仅缩放正式 PNG 生成 Windows ICO，不重新绘制。
 
+## 本机下载和播放缓存
+
+下载入口沿用歌曲菜单。安装配套站点后，进入“我的唱片架”可查看本机任务、进度、所选音质与实际音质，取消、重试或删除单项。“唱机调校”里的播放缓存默认关闭，开启后仅在不计量网络上自动保存。初始上限为 512 MiB，可调为 64–1024 MiB。缓存七天后过期，容量满时先淘汰最久未使用的缓存。清空缓存保留手动下载。退出进程时尚未完成的传输会在下次启动时标为可重试。
+
+Windows 在顶层受信任页面完成能力握手后提供 `MiningOffline` v1。缓存通过现有 `play-url` 接口按本次播放的选源模式重新验证，下载通过 `download-url` 获取独立授权。接口需支持 `offline=windows`。本机只保存服务端允许离线的免费完整官方文件，落盘后回读并验证长度、上游 MD5 和 Windows 媒体时长。私有文件位于本用户的应用数据目录。网页通过 `find` 取得当前页面有效的同源媒体地址，可正常请求字节范围。当前 `processedAssetDownload` 固定为 `false`。
+
+断网启动会打开随包提供的唱片架，可播放和拖动已保存的音频。页面直接使用站点的 `tokens.css`、`app.css`、`motion.css`、`refresh.css`；顶部链接或重新联网事件可返回原站。发布前须在 Windows 上核对断网退出并重开程序、拖动、系统断开/恢复网络，以及目标运行时和音频格式。
+
 ## 浏览器界面处理
 
 WebView2 仅提供内容渲染，不启动 Edge 窗口。所有设置在首次导航之前生效：关闭密码保存、通用自动填充、浏览器快捷键、默认右键菜单、开发者工具、状态栏、内置错误页面、默认脚本弹窗和浏览器缩放控件。脚本 alert/confirm/prompt 转为 WinUI 对话框；下载不会显示浏览器下载面板。只在用户点击原生对话框“打开链接”后才调用默认浏览器。
@@ -37,7 +45,12 @@ WebView2 仅提供内容渲染，不启动 Edge 窗口。所有设置在首次�
 git submodule update --init
 dotnet build src/MiningQwQMusic/MiningQwQMusic.csproj -p:Platform=x64
 dotnet run --project tests/ShellPolicy.Tests/ShellPolicy.Tests.csproj
-node --test tests/desktop-bridge.test.cjs tests/desktop-settings.test.cjs
+dotnet run --project tests/Offline.Tests -c Release
+dotnet run --project tests/Offline.Windows.Tests -c Release
+dotnet run --project tests/Offline.WebView2.Tests -c Release
+node --test tests/desktop-bridge.test.cjs tests/desktop-settings.test.cjs tests/offline-bridge.test.cjs
+# 需安装仓库 npm 依赖和 Playwright Chromium
+node --test tests/offline-shell.test.cjs tests/offline-host.integration.cjs
 .\scripts\build.ps1 -Run
 ```
 
@@ -53,12 +66,12 @@ Windows 源码位于主仓库的 `desktop/windows/`。客户端运行时加载�
 .\scripts\package.ps1 -Version 1.0.0 -SourceCommit (git rev-parse HEAD)
 ```
 
-打包安装器还需要 Inno Setup 6.5 或更高版本。安装器按当前用户安装，提供开始菜单、桌面快捷方式和系统卸载入口，保留应用数据。Windows 11 为当前实测环境；发行文件尚未代码签名。
+打包安装器还需要 Inno Setup 6.5 或更高版本。常规打包会先验证存储协议和 Windows 媒体时长。GitHub Actions 构建还运行独立的本机 WebView2 回放测试，手动打包可用 `-VerifyWebView` 启用。若系统缺少测试所需组件，日志会标明跳过。安装器按当前用户安装，提供开始菜单、桌面快捷方式和系统卸载入口，保留应用数据。Windows 11 为当前实测环境；发行文件尚未代码签名。
 
 ## 数据与限制
 
 客户端设置保存至 `%LOCALAPPDATA%\MiningQwQMusic\settings.json`。`app.log` 仅记录操作名称、异常类型与错误码，不记录 URL、Cookie、密码或歌曲数据。清除该目录会删除客户端登录与本地音乐库，请在操作前自行备份。
 
-本地验证覆盖构建、真实窗口启动、原生菜单、设置、站点加载与导航边界。账号登录/注册需要用户自行操作；真实音源可用性、付费歌曲、服务端授权和特定设备的系统媒体控件取决于原网站和系统。
+原桌面壳的历史验证覆盖真实窗口、菜单、设置、站点加载与导航。离线候选的验证以本次测试或构建日志为准。跨平台测试使用合成 PCM 音频和受控的 HTTP 响应，Windows 专项时长测试使用系统媒体 API。账号登录/注册需要用户自行操作；真实音源可用性、付费歌曲、服务端授权和特定设备的系统媒体控件取决于原网站和系统。
 
 实现所依据的 Microsoft 文档：[WinUI WebView2](https://learn.microsoft.com/windows/apps/develop/ui/controls/webview2)、[WebView2 与 Edge 的功能差异](https://learn.microsoft.com/microsoft-edge/webview2/concepts/browser-features)、[原生标题栏](https://learn.microsoft.com/windows/apps/develop/ui/controls/title-bar)。

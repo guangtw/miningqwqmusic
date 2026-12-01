@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
 using MiningQwQMusic.Services;
+using MiningQwQMusic.Offline;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -21,6 +22,9 @@ public sealed partial class MainWindow : Window
     private readonly List<CoreWebView2DownloadOperation> downloads = [];
     private readonly List<string> externalDownloads = [];
     private readonly CancellationTokenSource lifetime = new();
+    private OfflineWebView? offline;
+    private string? navigationUri;
+    private ulong navigationId;
     private bool initialized;
     private bool starting;
     private bool closed;
@@ -62,6 +66,7 @@ public sealed partial class MainWindow : Window
             closed = true;
             tray.Dispose();
             lifetime.Cancel();
+            offline?.Dispose();
             RememberPlacement();
             preferences.Save();
             foreach (var download in downloads.Where(d => d.State == CoreWebView2DownloadState.InProgress)) download.Cancel();
@@ -114,6 +119,7 @@ public sealed partial class MainWindow : Window
         {
             if (replaceWebView)
             {
+                offline?.Detach();
                 var previous = MusicWebView;
                 var host = (Panel)previous.Parent;
                 MusicWebView = new WebView2 { Visibility = Visibility.Collapsed };
@@ -147,8 +153,22 @@ public sealed partial class MainWindow : Window
             };
             foreach (var script in new[] { "desktop-bridge.js", "desktop-settings.js" })
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Assets", script)));
+            try
+            {
+                var dispatcher = DispatcherQueue;
+                offline ??= await Task.Run(() => new OfflineWebView(dispatcher));
+                if (closed) { offline.Dispose(); offline = null; return; }
+                await offline.AttachAsync(core);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Log("初始化本机音频库", ex);
+                offline?.Dispose();
+                offline = null;
+            }
+            if (closed) return;
             initialized = true;
-            core.Navigate(NavigationPolicy.Home.AbsoluteUri);
+            core.Navigate(offline != null && !OfflineWebView.NetworkAllowed(false) ? OfflineWebView.Shell : NavigationPolicy.Home.AbsoluteUri);
         }
         catch (Exception ex)
         {
@@ -166,12 +186,20 @@ public sealed partial class MainWindow : Window
             if (args.IsUserInitiated) _ = OpenExternalAsync(args.Uri);
             return;
         }
+        if (new Uri(args.Uri).AbsolutePath.StartsWith(OfflineWebView.Prefix + "media/", StringComparison.Ordinal))
+        {
+            args.Cancel = true;
+            return;
+        }
+        offline?.ChangeDocument();
+        navigationUri = args.Uri;
+        navigationId = args.NavigationId;
         ShowLoading();
     }
 
     private void NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
-        if (closed) return;
+        if (closed || navigationId != args.NavigationId) return;
         LoadingRing.IsActive = false;
         LoadingPanel.Visibility = Visibility.Collapsed;
         if (args.IsSuccess && args.HttpStatusCode < 400)
@@ -181,6 +209,11 @@ public sealed partial class MainWindow : Window
             UpdateWindowAppearance();
             MusicWebView.Focus(FocusState.Programmatic);
         }
+        else if (offline != null && navigationUri != OfflineWebView.Shell && args.WebErrorStatus is
+            (CoreWebView2WebErrorStatus.Disconnected or CoreWebView2WebErrorStatus.HostNameNotResolved or
+             CoreWebView2WebErrorStatus.CannotConnect or CoreWebView2WebErrorStatus.Timeout or
+             CoreWebView2WebErrorStatus.ConnectionAborted or CoreWebView2WebErrorStatus.ConnectionReset))
+            sender.Navigate(OfflineWebView.Shell);
         else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
             ShowError("暂时无法连接唱片行", "检查网络连接后再试一次。你的登录和音乐库仍会保留。");
     }

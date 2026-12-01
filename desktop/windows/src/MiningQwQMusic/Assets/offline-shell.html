@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>我的唱片架 · Mining唱片行</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="motion.css">
+  <link rel="stylesheet" href="refresh.css">
+  <script defer src="offline-shell.js"></script>
+</head>
+<body>
+  <!-- Offline subset of Sidebar, Library, SettingsView, TrackList and SeekBar.
+       The four stylesheets above are the site's own build inputs. -->
+  <div class="app">
+    <nav class="side" aria-label="主导航">
+      <a class="brand" href="/" aria-label="Mining唱片行"><span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name" aria-hidden="true"><span class="brand-big">Mining</span><span class="brand-small">唱片行</span></span>
+      </a>
+    </nav>
+    <main class="main">
+      <div class="page">
+        <header class="page-head shelf-head reveal">
+          <div class="detail-band" aria-hidden="true"></div>
+          <div class="shelf-intro">
+            <div class="kicker">唱片架 · Shelf</div>
+            <h1 class="page-title">我的唱片架</h1>
+            <div class="account-line"><span class="muted small">离线模式</span><a class="text-btn" href="/">返回唱片行</a></div>
+          </div>
+        </header>
+        <div id="connecting" class="state">
+          <span class="state-disc" aria-hidden="true"></span>
+          <p id="service-state" role="status">正在读取本机唱片…</p>
+          <button type="button" class="btn" id="reconnect">重试</button>
+        </div>
+        <p id="notice" class="help" role="status"></p>
+        <div id="library" hidden>
+          <div class="shelf-tabs" role="tablist" aria-label="本机唱片" style="--n:2;--at:0">
+            <button role="tab" aria-controls="library-panel" id="downloads" class="on" aria-selected="true"><span class="shelf-n">00</span><span class="shelf-l">下载管理</span></button>
+            <button role="tab" aria-controls="library-panel" id="cache" aria-selected="false"><span class="shelf-n">00</span><span class="shelf-l">缓存管理</span></button>
+          </div>
+          <div id="library-panel" role="tabpanel" aria-labelledby="downloads">
+            <div id="cache-settings" hidden>
+              <div class="form">
+                <div class="field"><span class="label">播放缓存</span>
+                  <div class="madmin-switch pref-switch"><span><b>自动缓存</b><small>在不计量网络上保留播放过的完整音源。</small></span>
+                    <button type="button" id="auto-cache" class="switch" role="switch" aria-checked="false" aria-label="自动缓存"><i></i></button>
+                  </div>
+                </div>
+                <form id="capacity-form" class="field">
+                  <label for="capacity" class="label">缓存上限（MiB）</label>
+                  <div><div class="field-inline"><input id="capacity" class="input" type="number" min="64" max="1024" required>
+                    <button class="btn">保存</button></div>
+                    <p class="help">缩小容量时会清理最久未播放的缓存。</p>
+                  </div>
+                </form>
+              </div>
+            </div>
+            <div class="shelf-bar">
+              <span class="mono faint" id="summary"></span>
+              <div id="clear-wrap" hidden><button type="button" class="text-btn" id="clear-cache">清空缓存</button></div>
+            </div>
+            <div id="rows" class="tracks with-covers no-album" role="list"></div>
+            <div id="empty-wrap" hidden><div class="state"><div class="state-disc" aria-hidden="true"></div><h3 id="empty-title"></h3><p id="empty-help" class="muted"></p></div></div>
+          </div>
+          <div id="player-wrap" hidden>
+            <section class="section" aria-label="播放控制">
+              <div class="section-head"><h2 id="playing-title"></h2><span class="muted" id="playing-artist"></span></div>
+              <div class="field-inline">
+                <button class="play-btn" id="toggle" aria-label="播放">
+                  <span class="pp pp-play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/></svg></span>
+                  <span class="pp pp-pause"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4.5" width="4" height="15"/><rect x="14" y="4.5" width="4" height="15"/></svg></span>
+                </button>
+                <span class="mono" id="elapsed">0:00</span>
+                <div class="bar" id="seek" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+                  <div class="bar-track"><div class="bar-fill"></div></div>
+                  <div class="bar-rail" aria-hidden="true"><div class="bar-thumb"></div></div>
+                </div>
+                <span class="mono" id="duration">0:00</span>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <audio id="audio" preload="metadata"></audio>
+  <template id="row">
+    <div class="track" role="listitem">
+      <span class="no"></span>
+      <span class="name"><span class="name-text"><span class="t"></span><span class="sub"></span></span></span>
+      <div class="row-actions"></div>
+      <span class="dur"><button type="button" class="text-btn" data-action="remove"></button></span>
+    </div>
+  </template>
+</body>
+</html>

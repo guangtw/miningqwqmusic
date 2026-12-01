@@ -260,33 +260,72 @@ test('switching tracks morphs the same record in place (only ever one record on 
   const stage = await openStage(page);
   await page.waitForTimeout(1500);
   await expect(stage).toHaveAttribute('data-dir', '1');
-  await wake(page, touch);
-  const gl = !(await stage.evaluate((el) => el.classList.contains('no-gl')));
-  // 换歌后的 1.4 秒里每一帧都看：画面上始终只画一张唱片，而且确实走了一次原地过渡
-  const watch = stage.locator('canvas.im-gl').evaluate(
-    (c) =>
-      new Promise<{ min: number; max: number; morphed: boolean }>((done) => {
-        const el = c as HTMLCanvasElement;
-        const out = { min: 9, max: 0, morphed: false };
+  // Arm before waking the controls: start the frame window on the actual Next press.
+  await stage.evaluate((el) => {
+    const stage = el as HTMLElement & { morphWatch?: Promise<{ min: number; max: number; morphed: boolean }> };
+    const canvas = stage.querySelector<HTMLCanvasElement>('canvas.im-gl')!;
+    stage.morphWatch = new Promise((done) => {
+      const arm = (event: PointerEvent) => {
+        if (!(event.target as Element).closest('.im-skip:last-child')) return;
+        stage.removeEventListener('pointerdown', arm, true);
+        const result = { min: 9, max: 0, morphed: false };
         const t0 = performance.now();
         const tick = () => {
-          const n = Number(el.dataset.discs ?? 0);
-          out.min = Math.min(out.min, n);
-          out.max = Math.max(out.max, n);
-          if (el.dataset.morph === 'on') out.morphed = true;
+          const n = Number(canvas.dataset.discs ?? 0);
+          result.min = Math.min(result.min, n);
+          result.max = Math.max(result.max, n);
+          result.morphed ||= canvas.dataset.morph === 'on';
           if (performance.now() - t0 < 1400) requestAnimationFrame(tick);
-          else done(out);
+          else done(result);
         };
         requestAnimationFrame(tick);
-      }),
-  );
-  await stage.getByRole('button', { name: '下一首' }).click();
-  if (gl) expect(await watch).toEqual({ min: 1, max: 1, morphed: true });
+      };
+      stage.addEventListener('pointerdown', arm, true);
+    });
+  });
+
+  // The mobile controls really go away after idle. Refresh their visible window
+  // just before touching the button instead of assuming a prior wake is recent.
+  const touchTransport = async (which: 'next' | 'prev') => {
+    const transport = stage.locator('.im-transport');
+    const control = transport.locator(which === 'next' ? '.im-skip:last-child' : '.im-skip:first-child');
+    const wakeArea = stage.locator('.im-hit');
+    const actualTap = async (target: typeof control, xRatio = .5, yRatio = .5) => {
+      const box = await target.boundingBox();
+      if (!box) throw Error('Missing stage control bounds');
+      await page.touchscreen.tap(box.x + box.width * xRatio, box.y + box.height * yRatio);
+    };
+    if (await stage.evaluate(el => el.classList.contains('ui'))) {
+      await actualTap(wakeArea, .035, .22);
+      await expect(stage).not.toHaveClass(/\bui\b/);
+    }
+    await actualTap(wakeArea, .035, .38);
+    await expect(stage).toHaveClass(/\bui\b/);
+    if (which === 'prev') {
+      // Prev has a separate restart-current-track branch after four seconds.
+      // Seek near the start through the actual slider so CPU load is irrelevant.
+      await actualTap(stage.getByRole('slider'), .015);
+    }
+    await actualTap(control);
+  };
+
+  if (touch) await touchTransport('next');
+  else {
+    await wake(page, false);
+    await stage.locator('.im-transport .im-skip:last-child').click();
+  }
   await expect(stage.locator('.im-meta .im-name')).toHaveText('晨光唱片');
   await expect(stage).toHaveAttribute('data-dir', '1');
-  // 「上一首」在放了 4 秒以上时是回到开头：刚换过来，马上点
-  await wake(page, touch);
-  await stage.getByRole('button', { name: '上一首' }).click();
+  if (!(await stage.evaluate((el) => el.classList.contains('no-gl')))) {
+    const result = await stage.evaluate((el) => (el as HTMLElement & { morphWatch?: Promise<unknown> }).morphWatch);
+    expect(result).toEqual({ min: 1, max: 1, morphed: true });
+  }
+  if (touch) await touchTransport('prev');
+  else {
+    await wake(page, false);
+    await stage.getByRole('slider').press('ArrowLeft');
+    await stage.locator('.im-transport .im-skip:first-child').click();
+  }
   await expect(stage.locator('.im-meta .im-name')).toHaveText('夜间列车');
   await expect(stage).toHaveAttribute('data-dir', '-1');
 });

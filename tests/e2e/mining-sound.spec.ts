@@ -909,3 +909,74 @@ function assertTimingAndMarkers(capture: Awaited<ReturnType<typeof captureOutput
     expect(Math.abs(hz - (firstHz + Math.floor(mediaTime) * 80))).toBeLessThan(22);
   }
 }
+test('member queue keeps its native song and cursor across overlapping resume notifications', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  await prepare(page, { quality: 'hires', sound: 'original', eq: false },
+    { clockMarkers: true, reportedLevel: 'exhigh', levelInferred: true });
+  await page.addInitScript(() => {
+    let active = false;
+    Reflect.set(window, 'MiningMemberQueue', { version: 1,
+      async start(data: { quality: string }) { active = true; Reflect.set(window, 'nativeQuality', data.quality); },
+      async take() {
+        if (!active) return { id: '' };
+        active = false;
+        await new Promise<void>(done => Reflect.set(window, 'releaseTake', done));
+        return { id: '202', index: 1, position: 3750, playing: false };
+      },
+      async stop() {},
+    });
+  });
+  await play(page);
+  await expectPlaying(page, /track-201\/ordinary-synthetic.wav$/);
+  await visibility(page, true);
+  expect(await page.evaluate(() => Reflect.get(window, 'nativeQuality'))).toBe('hires');
+  await visibility(page, false);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('mining-offline-ready'));
+    Reflect.get(window, 'releaseTake')();
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('cph.player.v2')!);
+    return saved.queue[saved.index].id;
+  })).toBe('202');
+  await expect(page.locator('footer.player [role="slider"][aria-label="播放进度"]')).toHaveAttribute('aria-valuenow', '3750');
+});
+
+test('released Harmony online bridge reveals Mining and restores its preference after the handshake', async ({ page, baseURL, isMobile }) => {
+  test.skip(lab || !isMobile);
+  await prepare(page, { quality: 'hires', sound: 'mining', eq: false }, { webAudio: true });
+  // Run the local candidate under the trusted document origin, with every API fixture intercepted.
+  await page.context().route('https://echo.miningqwq.cn/**', async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: new URL(url.pathname + url.search, baseURL).href }) });
+  });
+  await page.addInitScript(() => {
+    Reflect.set(window, 'miningArkPcm', true);
+    Reflect.set(window, 'recordStoreMedia', { ownsNativeAudio: () => false });
+  });
+  await page.goto('https://echo.miningqwq.cn/#/settings');
+  const mining = page.getByRole('radio', { name: /Mining 声场/ });
+  await expect(page.getByRole('radio', { name: /^Hi-Res/ })).toBeVisible();
+  await expect(mining).toHaveCount(0);
+  await page.evaluate(() => {
+    Reflect.set(window, 'MiningMemberQueue', { version: 1, wetCache: true,
+      async start(data: { mining?: boolean }) { Reflect.set(window, 'requestedMiningQueue', data.mining === true); },
+      async take() { return { id: '' }; }, async stop() {} });
+    window.dispatchEvent(new Event('mining-offline-ready'));
+  });
+  await expect(mining).toBeVisible();
+  await expect(mining).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('radio', { name: /^Hi-Res/ }).click();
+  await expect(mining).toHaveAttribute('aria-checked', 'false');
+  await mining.click();
+  await expect(mining).toHaveAttribute('aria-checked', 'true');
+  await page.evaluate(() => { location.hash = '/playlist/p1'; });
+  await page.getByRole('button', { name: '放上唱机' }).first().click();
+  await expect.poll(async () => {
+    const { activeBound, wetMix, rms } = await graphEvidence(page);
+    return activeBound && wetMix === 1 && rms > .001;
+  }).toBe(true);
+  await visibility(page, true);
+  expect(await page.evaluate(() => Reflect.get(window, 'requestedMiningQueue'))).toBe(true);
+  expect((await mediaState(page))?.paused).toBe(true);
+});

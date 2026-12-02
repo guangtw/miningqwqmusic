@@ -1,5 +1,5 @@
 import type { PlayQualityLevel } from '../api/types';
-import { defaultQuality, miningAvailable } from '../config/site';
+import { defaultQuality, miningAvailable, subscribeMiningAvailability } from '../config/site';
 import { readJSON, writeJSON } from './storage';
 
 export type Theme = 'paper' | 'night' | 'auto';
@@ -33,22 +33,31 @@ export function migrateSettings(raw: Partial<Settings>): Settings {
   const s: Settings = { ...defaults, ...raw };
   if (RETIRED_QUALITIES.includes(s.quality)) s.quality = 'hires';
   if (s.sound !== 'mining' && s.sound !== 'original') s.sound = 'original';
-  if (s.sound === 'mining' && (s.quality !== 'hires' || !miningAvailable)) s.sound = 'original';
+  if (s.sound === 'mining' && s.quality !== 'hires') s.sound = 'original';
   s.eq = s.eq === true;
   return s;
 }
 
-let current: Settings = migrateSettings(readJSON<Partial<Settings>>(KEY, {}));
+let preference = migrateSettings(readJSON<Partial<Settings>>(KEY, {}));
+const effectiveSettings = (): Settings => preference.sound === 'mining' && !miningAvailable
+  ? { ...preference, sound: 'original' } : preference;
+let current = effectiveSettings();
 const listeners = new Set<() => void>();
+
+subscribeMiningAvailability(() => {
+  if (current === preference) return;
+  current = effectiveSettings();
+  listeners.forEach(fn => fn());
+});
 
 export function getSettings(): Settings {
   return current;
 }
 
 export function updateSettings(patch: Partial<Settings>) {
-  current = { ...current, ...patch };
-  if (!miningAvailable && current.sound === 'mining') current.sound = 'original';
-  writeJSON(KEY, current);
+  preference = { ...preference, ...patch };
+  current = effectiveSettings();
+  writeJSON(KEY, preference);
   listeners.forEach((fn) => fn());
 }
 

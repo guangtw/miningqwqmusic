@@ -1,3 +1,4 @@
+import { memberBridge, type MemberCursor } from './memberBridge';
 import * as sound from './sound/engine';
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
@@ -479,6 +480,7 @@ function wire(el: HTMLAudioElement) {
       recentPushed = true;
       pushRecent(t);
     }
+    if (mobilePlayback && document.hidden) handoffMemberQueue();
   });
   on('ended', advanceOnEnd);
   on('error', () => {
@@ -524,57 +526,68 @@ function wire(el: HTMLAudioElement) {
     toast('这首歌加载失败，稍后再试。');
   });
 }
-interface MemberCursor { id: string; index: number; position: number; playing: boolean }
-interface MemberBridge {
-  version: number;
-  wetCache?: boolean;
-  start(data: object): Promise<void>;
-  take(): Promise<MemberCursor>;
-  stop(): Promise<void>;
-}
-function memberBridge() {
-  return (window as Window & { MiningMemberQueue?: MemberBridge }).MiningMemberQueue;
-}
 let handoffRevision = 0;
 let handedLoad = -1;
+let attemptedHiddenLoad = -1;
+let takingRevision = -1;
 async function restoreMemberQueue() {
   const bridge = memberBridge();
-  if (!bridge || bridge.version !== 1 || document.hidden || !get().queue.length) return;
+  if (!bridge || document.hidden || !get().queue.length) return;
+  // take() consumes the native cursor. A second notification must not take it twice.
+  if (takingRevision === handoffRevision) return;
   const revision = ++handoffRevision;
   const token = loadToken;
-  const cursor = await bridge.take();
+  takingRevision = revision;
+  let cursor: MemberCursor;
+  try {
+    cursor = await bridge.take();
+  } finally {
+    if (takingRevision === revision) takingRevision = -1;
+  }
   if (revision !== handoffRevision || token !== loadToken) return;
+  const wasHanded = handedLoad === token;
+  handedLoad = -1;
   if (!cursor.id) {
-    if (handedLoad === token && intendedPlaying && audio.paused) await softPlay();
+    if (wasHanded && intendedPlaying && audio.paused) await softPlay();
   } else {
     const q = get().queue;
     const index = q[cursor.index]?.id === cursor.id ? cursor.index : q.findIndex(t => t.id === cursor.id);
     if (index >= 0 && Number.isFinite(cursor.position))
       await resolveAndPlay(index, { startAt: cursor.position, autoplay: cursor.playing });
   }
-  handedLoad = -1;
 }
 function handoffMemberQueue(): boolean {
   const bridge = memberBridge();
   const s = get();
-  if (!bridge || bridge.version !== 1 || !loaded?.memberAllowed || loaded.offlinePick ||
+  if (attemptedHiddenLoad === loadToken || !bridge || !loaded?.memberAllowed || loaded.offlinePick ||
       !audible() || !intendedPlaying || remoteTarget || !canAutoAdvance() || s.mode === 'shuffle' ||
-      s.queue.length > 200 || getSettings().eq || (miningSelected() && !(bridge.wetCache === true && liveMiningSelected() && !loaded.mining)) || !s.level) return false;
+      s.queue.length > 200 || getSettings().eq || (miningSelected() && !(bridge.wetCache === true && liveMiningSelected() && !loaded.mining)) || !loaded.quality) return false;
   const revision = ++handoffRevision;
   const token = loadToken;
+  attemptedHiddenLoad = token;
   handedLoad = token;
+  cancelPreparation();
+  pendingEqStart = null;
   const position = audio.currentTime * 1000;
+  const starting = bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256), durationMs: Math.max(0, Math.round(t.durationMs || 0)) })),
+    index: s.index, position, repeat: s.mode, quality: s.level ?? loaded.quality, mode: s.unblockMode,
+    volume: s.muted ? 0 : s.volume, ...(bridge.wetCache === true && liveMiningSelected() ? { mining: true } : {}) });
+  // Dispatch native ownership first, so the page's pause cannot tear down the new session.
   audio.pause();
-  void bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256), durationMs: Math.max(0, Math.round(t.durationMs || 0)) })),
-    index: s.index, position, repeat: s.mode, quality: s.level, mode: s.unblockMode,
-    volume: s.muted ? 0 : s.volume, ...(bridge.wetCache === true && liveMiningSelected() ? { mining: true } : {}) }).catch(() => {
+  void starting.catch(() => {
     if (token !== loadToken || revision !== handoffRevision) return;
     handedLoad = -1;
-    if (intendedPlaying) void softPlay().catch(() => set({ playing: false }));
+    if (!intendedPlaying) return;
+    if (nativeBackground() && audio === eqAudio) {
+      void bypassEq('suspended')?.catch(() => set({ playing: false }));
+    } else void softPlay().catch(() => set({ playing: false }));
   });
   return true;
 }
-window.addEventListener('mining-offline-ready', () => { void restoreMemberQueue().catch(() => {}); });
+window.addEventListener('mining-offline-ready', () => {
+  if (mobilePlayback && document.hidden) handoffMemberQueue();
+  else void restoreMemberQueue().catch(() => {});
+});
 wire(audio);
 if (mobilePlayback) document.addEventListener('visibilitychange', () => {
   syncPosition();
@@ -584,6 +597,7 @@ if (mobilePlayback) document.addEventListener('visibilitychange', () => {
     gain = 1;
     applyVolume();
   }
+  if (!document.hidden) attemptedHiddenLoad = -1;
   if (memberBridge()) {
     if (!document.hidden) void restoreMemberQueue().catch(() => {});
     else if (handoffMemberQueue()) return;
@@ -1503,7 +1517,11 @@ export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original'
   const upgradeOfficial = mode === 'original' && !!loaded && !s.loading && !s.preview && s.resolvedVia === 'primary' && s.level === 'exhigh'
     && PLAY_QUALITY_LEVELS.indexOf(level) > PLAY_QUALITY_LEVELS.indexOf('exhigh');
   const previous = getSettings();
-  if (previous.quality === level && previous.sound === mode && !upgradeOfficial && !(mode === 'mining' && loaded?.local)) return;
+  if (previous.quality === level && previous.sound === mode && !upgradeOfficial && !(mode === 'mining' && loaded?.local)) {
+    // An explicit Hi-Res pick also supersedes a saved Mining choice awaiting the shell handshake.
+    updateSettings({ quality: level, sound: mode });
+    return;
+  }
   updateSettings({ quality: level, sound: mode, ...(upgradeOfficial ? { preferUnblock: true } : {}) });
   if (upgradeOfficial) stableSourceTrackId = null;
   if (!upgradeOfficial && mode === 'original' && previous.sound === 'mining' && loaded

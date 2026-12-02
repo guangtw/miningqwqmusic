@@ -2,6 +2,7 @@
 // 构建时可用 VITE_* 环境变量覆盖其中几项（见 .env.example）。
 import { PLAY_QUALITY_LABELS, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { DiscoverItemType, PlayQualityLevel } from '../api/types';
+import { memberBridge } from '../player/memberBridge';
 import { androidNativeCapabilities } from '../player/androidNative';
 import { isAndroid, isIOS } from '../lib/device';
 
@@ -294,8 +295,7 @@ export const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || i
   /OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
 export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '0' ||
   (process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' && !mobilePlayback);
-// Current released clients do not own a background DSP transport. An injected
-// UA/bridge flag cannot turn Web Audio into a native playback capability.
+// The picker becomes available when the installed shell has a compatible native background queue.
 export let miningAvailable = process.env.NODE_ENV !== 'production' &&
   process.env.NEXT_PUBLIC_MINING_LAB === '1';
 const miningListeners = new Set<() => void>();
@@ -305,12 +305,20 @@ export function subscribeMiningAvailability(listener: () => void) {
 }
 if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && typeof window !== 'undefined') {
   const discover = async () => {
-    if (!('MiningMemberQueue' in window) || !('MiningNativePlayback' in window)) return;
-    const caps = await androidNativeCapabilities();
-    if (!miningAvailable && caps.nativePlayback && caps.mining && caps.backgroundQueue) {
-      miningAvailable = true;
-      miningListeners.forEach(listener => listener());
+    if (miningAvailable || window !== window.top || window.location.origin !== 'https://echo.miningqwq.cn') return;
+    const queue = memberBridge();
+    if (!queue) return;
+    // Harmony 0.1.10 exposes its wet queue after the native port handshake, separately from Android.
+    const shell = window as Window & { miningArkPcm?: boolean; recordStoreMedia?: { ownsNativeAudio?(): boolean } };
+    const harmony = shell.miningArkPcm === true && typeof shell.recordStoreMedia?.ownsNativeAudio === 'function'
+      && queue.wetCache === true;
+    if (!harmony) {
+      const caps = await androidNativeCapabilities();
+      if (!caps.nativePlayback || !caps.mining || !caps.backgroundQueue || queue !== memberBridge()) return;
     }
+    if (miningAvailable) return;
+    miningAvailable = true;
+    miningListeners.forEach(listener => listener());
   };
   window.addEventListener('mining-offline-ready', discover);
   void discover();

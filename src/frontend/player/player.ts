@@ -272,6 +272,7 @@ authStore.subscribe(() => {
   const key = authorizationKey();
   if (key === lastAuthorization) return;
   lastAuthorization = key;
+  if (memberBridge()) { ++handoffRevision; void memberBridge()?.stop().catch(() => {}); }
   if (!pendingLoad && loaded?.publicMining) {
     // Entitlement changes can affect the pending variant even if today's active file is public.
     if (preparation) void prepareSelection();
@@ -522,6 +523,56 @@ function wire(el: HTMLAudioElement) {
     toast('这首歌加载失败，稍后再试。');
   });
 }
+interface MemberCursor { id: string; index: number; position: number; playing: boolean }
+interface MemberBridge {
+  version: number;
+  start(data: object): Promise<void>;
+  take(): Promise<MemberCursor>;
+  stop(): Promise<void>;
+}
+function memberBridge() {
+  return (window as Window & { MiningMemberQueue?: MemberBridge }).MiningMemberQueue;
+}
+let handoffRevision = 0;
+let handedLoad = -1;
+async function restoreMemberQueue() {
+  const bridge = memberBridge();
+  if (!bridge || bridge.version !== 1 || document.hidden) return;
+  const revision = ++handoffRevision;
+  const token = loadToken;
+  const cursor = await bridge.take();
+  if (revision !== handoffRevision || token !== loadToken) return;
+  if (!cursor.id) {
+    if (handedLoad === token && intendedPlaying && audio.paused) await softPlay();
+  } else {
+    const q = get().queue;
+    const index = q[cursor.index]?.id === cursor.id ? cursor.index : q.findIndex(t => t.id === cursor.id);
+    if (index >= 0 && Number.isFinite(cursor.position))
+      await resolveAndPlay(index, { startAt: cursor.position, autoplay: cursor.playing });
+  }
+  handedLoad = -1;
+}
+function handoffMemberQueue(): boolean {
+  const bridge = memberBridge();
+  const s = get();
+  if (!bridge || bridge.version !== 1 || !loaded?.liveAllowed || loaded.local ||
+      !audible() || !intendedPlaying || remoteTarget || !canAutoAdvance() || s.mode === 'shuffle' ||
+      s.queue.length > 200 || getSettings().eq || miningSelected() || !s.level) return false;
+  const revision = ++handoffRevision;
+  const token = loadToken;
+  handedLoad = token;
+  const position = audio.currentTime * 1000;
+  audio.pause();
+  void bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256) })),
+    index: s.index, position, repeat: s.mode, quality: s.level, mode: s.unblockMode,
+    volume: s.muted ? 0 : s.volume }).catch(() => {
+    if (token !== loadToken || revision !== handoffRevision) return;
+    handedLoad = -1;
+    if (intendedPlaying) void softPlay().catch(() => set({ playing: false }));
+  });
+  return true;
+}
+window.addEventListener('mining-offline-ready', () => { void restoreMemberQueue().catch(() => {}); });
 wire(audio);
 if (mobilePlayback) document.addEventListener('visibilitychange', () => {
   syncPosition();
@@ -530,6 +581,10 @@ if (mobilePlayback) document.addEventListener('visibilitychange', () => {
     ++fadeId;
     gain = 1;
     applyVolume();
+  }
+  if (memberBridge()) {
+    if (!document.hidden) void restoreMemberQueue().catch(() => {});
+    else if (handoffMemberQueue()) return;
   }
   if (!nativeBackground()) return;
   ++backgroundGeneration;

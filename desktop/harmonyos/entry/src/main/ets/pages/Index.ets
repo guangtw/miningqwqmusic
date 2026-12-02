@@ -193,7 +193,7 @@ struct MusicSurface {
     this.session = new SystemSession(context, this.controller, this.cold);
     if (this.site === OFFLINE_ORIGIN && this.files && this.service) {
       this.media = new OfflineMedia(this.site, this.files);
-      this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect);
+      this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect, this.session.member);
     }
     if (!this.site) this.library = new LocalLibrary(context, this.controller, this.session, this.configure);
     this.registerBack(() => {
@@ -238,14 +238,14 @@ struct MusicSurface {
     this.current?.release();
     if (this.session) this.session.nativePlayback = true;
     const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration, buffering) => {
-      this.session?.update(playing, position, duration, buffering);
+      if (!this.session?.member.active()) this.session?.update(playing, position, duration, buffering);
     }, () => {
       this.current = undefined;
       if (this.session) {
         this.session.activePlayer = undefined;
         this.session.nativePlayback = false;
       }
-      this.session?.update(false, 0, 0);
+      if (!this.session?.member.active()) this.session?.update(false, 0, 0);
     }, local ? {} : info.headers, local?.file);
     this.current = player;
     if (this.session) this.session.activePlayer = player;

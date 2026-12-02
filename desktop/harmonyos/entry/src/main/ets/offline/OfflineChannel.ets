@@ -1,3 +1,4 @@
+import { MemberQueue, QueueRequest } from '../player/MemberQueue';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { OfflineMedia } from './OfflineMedia';
@@ -52,6 +53,10 @@ function receiver(label: string, origin: string, cold: boolean): string {
       request('capabilities').then(caps => {
         if (caps?.version !== 1) return;
         Object.defineProperty(window, 'MiningOffline', {configurable: true, value: Object.freeze({version: 1, request})});
+        if (!${cold}) Object.defineProperty(window, 'MiningMemberQueue', {configurable: true, value: Object.freeze({
+          version: 1, start: data => request('member-start', data), take: () => request('member-take'),
+          stop: () => request('member-stop')
+        })});
         if (${cold}) Object.defineProperty(window, 'harmonyOfflineSite', {configurable: true,
           value: Object.freeze({reconnect: () => request('return-to-site')})});
         window.dispatchEvent(new Event('mining-offline-ready'));
@@ -62,6 +67,7 @@ function receiver(label: string, origin: string, cold: boolean): string {
 }
 
 export class OfflineChannel {
+  private member: MemberQueue;
   private port?: webview.WebMessagePort;
   private generation: number = 0;
   private controller: webview.WebviewController;
@@ -71,7 +77,8 @@ export class OfflineChannel {
   private reconnect: () => void;
 
   constructor(controller: webview.WebviewController, service: OfflineService, media: OfflineMedia,
-    cold: boolean, reconnect: () => void) {
+    cold: boolean, reconnect: () => void, member: MemberQueue) {
+    this.member = member;
     this.controller = controller;
     this.service = service;
     this.media = media;
@@ -105,7 +112,15 @@ export class OfflineChannel {
       let returnToSite = false;
       active++;
       try {
-        if (this.cold && message.command === 'return-to-site') {
+        if (!this.cold && message.command === 'member-start') {
+          await this.member.start(message.payload as QueueRequest);
+          reply.data = new OfflineAck();
+        } else if (!this.cold && message.command === 'member-take') {
+          reply.data = this.member.take();
+        } else if (!this.cold && message.command === 'member-stop') {
+          this.member.take();
+          reply.data = new OfflineAck();
+        } else if (this.cold && message.command === 'return-to-site') {
           returnToSite = true;
           reply.data = new OfflineAck();
         } else {

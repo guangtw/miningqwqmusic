@@ -312,6 +312,25 @@ test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', 
       wallMs: Math.round(wallMs), mediaMs: Math.round(mediaMs), pcm: pcm.markers, nextPcm: nextPcm.markers }) });
 });
 
+test('installed Harmony hands the ordinary member queue to native playback and resumes the selected song', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  await prepare(page, { quality: 'exhigh', sound: 'original', eq: false }, { webAudio: true, clockMarkers: true, reportedLevel: 'exhigh' });
+  await page.addInitScript(() => {
+    Reflect.set(window, 'MiningMemberQueue', { version: 1,
+      async start(data: { tracks: { id: string }[] }) { Reflect.set(window, 'handedTracks', data.tracks.map(t => t.id)); },
+      async take() { return { index: 1, id: '202', position: 3000, playing: true }; },
+      async stop() {} });
+  });
+  await play(page);
+  await expectPlaying(page, /track-201\/ordinary-synthetic.wav$/);
+  await visibility(page, true);
+  expect(await page.evaluate(() => Reflect.get(window, 'handedTracks'))).toEqual(['201', '202']);
+  expect((await mediaState(page))?.paused).toBe(true);
+  await visibility(page, false);
+  await expectPlaying(page, /track-202\/ordinary-synthetic.wav$/);
+  expect((await mediaState(page))!.time).toBeGreaterThanOrEqual(3);
+});
+
 test('background before the play promise settles keeps the ordinary decoder audible', async ({ page, isMobile }) => {
   test.skip(!isMobile);
   await prepare(page, { quality: 'exhigh', sound: 'original', eq: false }, { webAudio: true });

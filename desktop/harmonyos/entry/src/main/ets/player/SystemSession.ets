@@ -1,3 +1,4 @@
+import { MemberQueue } from './MemberQueue';
 import type { NativeAudio } from './NativeAudio';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
@@ -30,12 +31,17 @@ export class SystemSession {
   private closed: boolean = false;
   nativePlayback: boolean = false;
   activePlayer?: NativeAudio;
-  ownsNativeAudio(): boolean { return this.nativePlayback && !!this.activePlayer; }
+  ownsNativeAudio(): boolean { return this.member.active() || (this.nativePlayback && !!this.activePlayer); }
   private playbackRevision: number = 0;
 
+  member: MemberQueue;
+  memberTitle(title: string): void {
+    this.metadataChanged(JSON.stringify({ title: title, artist: '', album: '', cover: '', lyric: '' }));
+  }
   private packaged: boolean;
 
   constructor(context: common.UIAbilityContext, controller: webview.WebviewController, packaged: boolean = false) {
+    this.member = new MemberQueue(this);
     this.packaged = packaged;
     this.context = context;
     this.controller = controller;
@@ -47,6 +53,7 @@ export class SystemSession {
 
   private command(action: string, time: number = 0): void {
     // System play, pause and seek must reach the output even while ArkWeb sleeps.
+    if (this.member.active()) { this.member.command(action, time); return; }
     const player = this.activePlayer;
     if (player && this.nativePlayback) {
       if (action === 'play') { player.play(); return; }
@@ -173,7 +180,7 @@ export class SystemSession {
   }
 
   webPlayback(playing: boolean, position: number, duration: number): void {
-    if (this.nativePlayback || typeof playing !== 'boolean' || !Number.isFinite(position) || !Number.isFinite(duration)) return;
+    if (this.member.active() || this.nativePlayback || typeof playing !== 'boolean' || !Number.isFinite(position) || !Number.isFinite(duration)) return;
     this.update(playing, position, duration);
   }
 
@@ -207,6 +214,7 @@ export class SystemSession {
   }
 
   close(): void {
+    this.member.take();
     this.closed = true;
     this.generation++;
     this.replaceCover();

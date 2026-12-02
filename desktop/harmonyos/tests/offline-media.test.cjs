@@ -149,7 +149,7 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
 test('system keys reach the active native player while ArkWeb is asleep', async () => {
   const calls = [];
   const { SystemSession } = loadEts('player/SystemSession.ets', {
-    '@kit.AbilityKit': {}, '@kit.AVSessionKit': {}, '@kit.BackgroundTasksKit': {},
+    './MemberQueue': { MemberQueue: class { active() { return false; } } }, '@kit.AbilityKit': {}, '@kit.AVSessionKit': {}, '@kit.BackgroundTasksKit': {},
     '@kit.ArkWeb': {}, '@kit.ImageKit': {}, '@kit.MediaKit': {}, '@kit.NetworkKit': {}
   });
   const controller = { async runJavaScript(command) { calls.push(command); } };

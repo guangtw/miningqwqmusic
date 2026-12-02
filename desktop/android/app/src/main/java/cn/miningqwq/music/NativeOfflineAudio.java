@@ -246,14 +246,23 @@ final class NativeOfflineAudio {
     }
 
     static String grantEndpoint(String trackId, String kind, String quality, String mode) throws IOException {
-        if (!trackId.matches("[1-9][0-9]{0,19}") || !LEVELS.contains(quality)
-                || !("auto".equals(mode) || "force_on".equals(mode) || "force_off".equals(mode))) {
-            throw new OfflineException("unsupported_source");
-        }
+        validateSelection(trackId, quality, mode);
         boolean cache = "cache".equals(kind);
         if (!cache && !"download".equals(kind)) throw new OfflineException("unsupported_source");
         return NavigationPolicy.ORIGIN + "/api/music/track/" + trackId + (cache ? "/play-url" : "/download-url")
                 + "?level=" + quality + "&offline=v1" + (cache ? "&unblockMode=" + mode : "");
+    }
+
+    static String playbackEndpoint(String trackId, String quality, String mode) throws IOException {
+        validateSelection(trackId, quality, mode);
+        return NavigationPolicy.ORIGIN + "/api/music/track/" + trackId + "/play-url?level=" + quality + "&unblockMode=" + mode;
+    }
+
+    private static void validateSelection(String trackId, String quality, String mode) throws IOException {
+        if (trackId == null || !trackId.matches("[1-9][0-9]{0,19}") || !LEVELS.contains(quality)
+                || !("auto".equals(mode) || "force_on".equals(mode) || "force_off".equals(mode))) {
+            throw new OfflineException("unsupported_source");
+        }
     }
 
     // This is the session cookie used by the existing site's /auth/session permission probe.

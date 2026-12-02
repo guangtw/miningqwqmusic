@@ -22,7 +22,7 @@ for (const encoded of JSON.parse(bank)['48000']) {
 }
 const kernels = path.join(dir, 'kernels.bin');
 await writeFile(kernels, Buffer.concat(packed));
-execFileSync('javac', ['-d', dir, path.join(root, 'desktop/android/app/src/debug/java/cn/miningqwq/music/FrozenStage.java'),
+execFileSync('javac', ['-d', dir, path.join(root, 'desktop/android/app/src/main/java/cn/miningqwq/music/FrozenStage.java'),
   path.join(root, 'docs/mining-spatial/mobile/StageProbe.java')]);
 
 const rate = 48000, frames = rate * 10 + 73;

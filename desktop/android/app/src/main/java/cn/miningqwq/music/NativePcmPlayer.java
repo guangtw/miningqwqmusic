@@ -67,7 +67,7 @@ public final class NativePcmPlayer implements AutoCloseable {
         Source chosen = source; StageFactory stage = factory;
         worker.execute(() -> run(chosen, stage, ticket, position));
     }
-    public void pause(boolean value) {
+    public synchronized void pause(boolean value) {
         paused = value;
         if (value) {
             AudioTrack track = currentTrack;
@@ -147,8 +147,10 @@ public final class NativePcmPlayer implements AutoCloseable {
                                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                             .setBufferSizeInBytes(Math.max(min, 8192)).setTransferMode(AudioTrack.MODE_STREAM).build();
                     if (track.getState() != AudioTrack.STATE_INITIALIZED) throw new IOException("AudioTrack initialization failed");
-                    if (!active(ticket)) return;
-                    currentTrack = track;
+                    synchronized (this) {
+                        if (!active(ticket)) return;
+                        currentTrack = track;
+                    }
                     if (stageFactory != null && !pcm.supportsMining()) route(ticket, "dry-format-fallback");
                 }
                 if (slot < 0) continue;
@@ -229,16 +231,20 @@ public final class NativePcmPlayer implements AutoCloseable {
             extractor.release();
         }
     }
-    private void update(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) {
+    private synchronized void update(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) {
         if (active(ticket)) cursor = pcm.positionMs(start, head.update(track.getPlaybackHeadPosition()), written);
     }
     private boolean ready(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) throws InterruptedException {
-        update(track, ticket, start, written, pcm, head);
-        if (paused) {
+        synchronized (this) {
+            if (!active(ticket)) return false;
+            update(track, ticket, start, written, pcm, head);
+            if (!paused) {
+                if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) track.play();
+                return true;
+            }
             if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) track.pause();
-            Thread.sleep(10); return false;
         }
-        if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) track.play();
-        return true;
+        Thread.sleep(10);
+        return false;
     }
 }

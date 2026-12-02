@@ -1,12 +1,34 @@
 package cn.miningqwq.music;
 
 import org.junit.Test;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import static org.junit.Assert.*;
 
 public class NativeQueueTest {
     private NativeQueue.Track track(String id) { return new NativeQueue.Track(id, "sample", 10000); }
+    @Test public void sharedNavigationCases() throws Exception {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                getClass().getResourceAsStream("/navigation.csv"), StandardCharsets.UTF_8))) {
+            reader.readLine();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] c = line.split(",");
+                NativeQueue queue = new NativeQueue();
+                queue.replace(Arrays.asList(track("11"), track("12")), Integer.parseInt(c[2]));
+                boolean active;
+                if (c[0].equals("previous")) {
+                    active = queue.restartOnPrevious(Long.parseLong(c[3])) || queue.previous();
+                } else {
+                    active = queue.advance(c[1], c[0].equals("ended"));
+                }
+                assertEquals(line, c[4], active ? Integer.toString(queue.index()) : "stop");
+            }
+        }
+    }
     @Test public void replacementAndStopInvalidateOldCallbacks() {
         NativeQueue q = new NativeQueue();
         long first = q.replace(Collections.singletonList(track("1")), 0);

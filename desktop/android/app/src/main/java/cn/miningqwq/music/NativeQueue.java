@@ -29,8 +29,13 @@ final class NativeQueue {
     long stop() { tracks = Collections.emptyList(); index = -1; paused = false; return ++generation; }
     long seek() { if (index < 0) throw new IllegalStateException("No track"); return ++generation; }
     boolean next() { return move(index + 1); }
-    boolean first() { return move(0); }
-    boolean previous() { return move(index - 1); }
+    boolean advance(String repeat, boolean natural) {
+        if (natural && repeat.equals("one")) return current() != null;
+        if (next()) return true;
+        return (!natural || repeat.equals("loop")) && move(0);
+    }
+    boolean restartOnPrevious(long positionMs) { return positionMs > 4000; }
+    boolean previous() { return move(index == 0 ? tracks.size() - 1 : index - 1); }
     private boolean move(int selected) {
         if (index < 0 || selected < 0 || selected >= tracks.size()) return false;
         index = selected; ++generation; return true;

@@ -1,3 +1,4 @@
+import { SystemSession } from '../player/SystemSession';
 import { UIAbility } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
@@ -17,6 +18,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('musicWindowInsets', JSON.stringify(pixels));
     } catch { console.warn('无法更新窗口安全区'); }
   };
+
+  onDestroy(): void { SystemSession.releaseAbility(this.context); }
 
   onForeground(): void { this.updateInsets(); }
 

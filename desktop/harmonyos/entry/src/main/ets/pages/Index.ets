@@ -1,3 +1,4 @@
+import { MemberRender } from '../player/MemberRender';
 import { common } from '@kit.AbilityKit';
 import { url } from '@kit.ArkTS';
 import { window } from '@kit.ArkUI';
@@ -190,8 +191,9 @@ struct MusicSurface {
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
-    this.session = new SystemSession(context, this.controller, this.cold);
+    this.session = SystemSession.forSurface(context, this.controller, this.site === OFFLINE_ORIGIN, this.cold);
     if (this.site === OFFLINE_ORIGIN && this.files && this.service) {
+      if (!this.cold) this.session.member.renderer = new MemberRender(context, this.files);
       this.media = new OfflineMedia(this.site, this.files);
       this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect, this.session.member);
     }
@@ -217,7 +219,8 @@ struct MusicSurface {
     this.channel?.reset();
     this.current?.release();
     this.library?.close();
-    this.session?.close();
+    this.session?.detach(this.controller);
+    this.session = undefined;
   }
 
   private registerPlayer(): void {

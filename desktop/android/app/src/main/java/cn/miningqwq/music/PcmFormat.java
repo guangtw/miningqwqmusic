@@ -33,10 +33,12 @@ final class PcmFormat {
     static final class HeadCounter {
         private long previous, wraps;
         private long firstMiningFrameEnd = Long.MAX_VALUE;
+        boolean playedMining;
         void expectMining(long endFrame) { firstMiningFrameEnd = endFrame; }
         boolean reachedMining(long playedFrames) {
             if (playedFrames < firstMiningFrameEnd) return false;
             firstMiningFrameEnd = Long.MAX_VALUE;
+            playedMining = true;
             return true;
         }
         long update(int raw) {

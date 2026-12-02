@@ -29,6 +29,15 @@
     Object.defineProperty(window, 'MiningNativePlayback', {
       value: Object.freeze({ version: 1, capabilities: () => transfer({ type: 'native-playback-capabilities' }) }),
     });
+    const queue = (action, data = {}) => transfer({ ...data, type: 'native-queue', action });
+    // Release builds reject this request. Only a bound native transport exposes the handoff.
+    void queue('state').then(() => {
+      Object.defineProperty(window, 'MiningMemberQueue', { value: Object.freeze({
+        version: 1, wetCache: true, start: data => queue('member-start', data),
+        take: () => queue('member-take'), stop: () => queue('member-take'),
+      }) });
+      window.dispatchEvent(new Event('mining-offline-ready'));
+    }).catch(() => {});
     Object.defineProperty(window, 'MiningOffline', {
       value: Object.freeze({
         version: 1,

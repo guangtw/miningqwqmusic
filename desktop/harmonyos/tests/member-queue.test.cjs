@@ -17,6 +17,7 @@ function rig() {
     cancel() {}
   }
   const deps = {
+    '@kit.CoreFileKit': { fileIo: require('node:fs') },
     '@kit.ArkWeb': {webview: {WebCookieManager:{fetchCookieSync: () => cookie}}},
     '../offline/OfflineTransfer': { OfflineTransfer: Transfer, validOfflineQuality: v => v === 'exhigh', OFFLINE_ORIGIN: 'https://fixture.invalid' },
     './LocalEvents': {LocalEvents: class {constructor(call){this.call=call;}}},
@@ -29,7 +30,7 @@ function rig() {
   const src=fs.readFileSync(path.join(__dirname,'../entry/src/main/ets/player/MemberQueue.ets'),'utf8');
   vm.runInNewContext(transformSync(src,{format:'cjs',loader:'ts'}).code,ctx);
   const queue=new ctx.module.exports.MemberQueue({update(){},memberTitle(){}});
-  const start=()=>queue.start({tracks:[{id:'11',title:'A'},{id:'12',title:'B'}],index:0,position:1200,quality:'exhigh',mode:'auto',volume:0.4,repeat:'order'});
+  const start=(extra={})=>queue.start({tracks:[{id:'11',title:'A'},{id:'12',title:'B'}],index:0,position:1200,quality:'exhigh',mode:'auto',volume:0.4,repeat:'order',...extra});
   return {queue,players,start,resolutions,pending,delay(){delay=true;},revoke(){cookie='';}};
 }
 test('native queue resolves and advances without a page, system controls and returning cursor',async()=>{
@@ -50,4 +51,66 @@ test('late resolution and revoked account cannot reopen output',async()=>{
   assert.deepEqual(h.players.map(p=>p.url),['https://fixture.invalid/12']);
   h.revoke();h.queue.command('play',0);assert.equal(h.queue.active(),false);
   assert.ok(h.players[0].released);
+});
+
+test('wet preparation keeps original playing; only an advancing wet player can confirm the file', async () => {
+  const h = rig();
+  let finish, confirmed = 0, cancelled = 0;
+  h.queue.renderer = {cancel() {}, async prepare() {
+    await new Promise(resolve => { finish = resolve; });
+    return {file:{fd:-1}, confirm(){confirmed++;}, cancel(){cancelled++;}, async recheck(){return true;}};
+  }};
+  await h.start({mining:true});
+  assert.equal(h.players.length, 1);
+  h.players[0].events.call('position', 2);
+  finish();
+  await new Promise(setImmediate);
+  assert.ok(h.players[0].released);
+  assert.equal(h.players[1].position, 2);
+  h.players[0].events.call('ended', true);
+  assert.equal(h.resolutions.length, 1);
+  h.players[1].events.call('playing', true);
+  h.players[1].events.call('position', 2.2);
+  await new Promise(setImmediate);
+  assert.equal(confirmed, 1);
+  h.queue.take();
+  assert.equal(cancelled, 1);
+});
+
+test('a denied cache recheck releases wet output and resolves ordinary playback afresh', async () => {
+  const h = rig();
+  h.queue.renderer = { ordinaryOutput(){}, cancel(){}, async prepare() {
+    return { file:{fd:-1}, cancel(){}, confirm(){assert.fail('revoked output was published');},
+      async recheck(){return false;} };
+  }};
+  await h.start({mining:true});
+  await new Promise(setImmediate);
+  h.players[1].events.call('playing', true);
+  h.players[1].events.call('position', 2);
+  await new Promise(setImmediate);
+  assert.ok(h.players[1].released);
+  assert.deepEqual(h.resolutions, ['11', '11']);
+  assert.ok(h.players[2].playing);
+  h.queue.take();
+});
+
+test('removing and recreating the trusted web surface retains the native session until ability teardown', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/SystemSession.ets'), 'utf8');
+  let stops = 0;
+  const commands = [];
+  class Member { active(){return true;} command(action){commands.push(action);} take(){stops++;} }
+  const ctx = {module:{exports:{}}, require:k => k === './MemberQueue' ? {MemberQueue:Member} : {}};
+  vm.runInNewContext(transformSync(source, {format:'cjs', loader:'ts'}).code, ctx);
+  const { SystemSession } = ctx.module.exports;
+  const ability = {}, old = {}, next = {};
+  const session = SystemSession.forSurface(ability, old, true, false);
+  session.detach(old);
+  session.command('nexttrack', 0);
+  assert.deepEqual(commands, ['nexttrack']);
+  assert.equal(stops, 0);
+  assert.equal(SystemSession.forSurface(ability, next, true, false), session);
+  session.detach(old);
+  assert.equal(stops, 0);
+  SystemSession.releaseAbility(ability);
+  assert.equal(stops, 1);
 });

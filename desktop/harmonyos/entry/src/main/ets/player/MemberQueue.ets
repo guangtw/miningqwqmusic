@@ -1,3 +1,6 @@
+import { fileIo as fs } from '@kit.CoreFileKit';
+import type { MemberRender } from './MemberRender';
+import type { PreparedWet } from '../offline/OfflineStore';
 import { webview } from '@kit.ArkWeb';
 import { OfflineTransfer, OFFLINE_ORIGIN, validOfflineQuality } from '../offline/OfflineTransfer';
 import { LocalEvents } from './LocalEvents';
@@ -13,6 +16,7 @@ export interface QueueRequest {
   mode: string;
   volume: number;
   repeat: string;
+  mining?: boolean;
 }
 export class QueuePosition {
   id: string = '';
@@ -28,6 +32,10 @@ function memberCookie(): string {
 
 // This transport owns the decoder, cursor and resolution generation while the page is asleep.
 export class MemberQueue {
+  renderer?: MemberRender;
+  private wet?: PreparedWet;
+  private ordinaryOnly: boolean = false;
+  private outputRevision: number = 0;
   private session: SystemSession;
   private request?: QueueRequest;
   private transfer?: OfflineTransfer;
@@ -58,6 +66,10 @@ export class MemberQueue {
 
   private clearPlayer(): void {
     ++this.serial;
+    ++this.outputRevision;
+    this.renderer?.cancel();
+    this.wet?.cancel();
+    this.wet = undefined;
     this.transfer?.cancel();
     this.transfer = undefined;
     this.player?.release();
@@ -83,6 +95,7 @@ export class MemberQueue {
     const q = this.request;
     if (!q) return;
     this.clearPlayer();
+    this.ordinaryOnly = q.mining !== true;
     const token = this.serial;
     const track = q.tracks[index];
     this.cursor.index = index;
@@ -103,23 +116,89 @@ export class MemberQueue {
 
   private async open(transfer: OfflineTransfer, q: QueueRequest, track: QueueTrack, token: number): Promise<void> {
     if (memberCookie() !== this.cookie) throw new Error('interrupted');
-    const address = await transfer.resolveMemberPlayback(track.id, q.quality, q.mode);
+    const address = await transfer.resolveMemberPlayback(track.id, q.quality, q.mode, q.mining === true && !!this.renderer);
     if (token !== this.serial) return;
     if (memberCookie() !== this.cookie) throw new Error('interrupted');
+    this.playSource(address, token, q);
+    if (!this.renderer || q.mining !== true) return;
+    const valid = (): boolean => token === this.serial && this.sessionMatches();
+    this.prepareWet(address, track, q, transfer, token, valid).catch(() => {});
+  }
+
+  private async prepareWet(address: string, track: QueueTrack, q: QueueRequest, transfer: OfflineTransfer,
+    token: number, valid: () => boolean): Promise<void> {
+    if (!this.renderer) return;
+    const wet = await this.renderer.prepare(track.id, transfer, this.cookie, q.quality, q.mode, valid).catch(() => undefined);
+    if (!wet) { if (token === this.serial) this.ordinaryOnly = true; return; }
+    if (!valid() || !this.cursor.playing || q.volume <= 0) { fs.closeSync(wet.file); wet.cancel(); return; }
+    this.wet = wet;
+    this.playSource(address, token, q, wet);
+  }
+
+  private async resumeOrdinary(q: QueueRequest, token: number): Promise<void> {
+    if (token !== this.serial) return;
+    this.ordinaryOnly = true;
+    const revision = ++this.outputRevision;
+    this.wet?.cancel();
+    this.wet = undefined;
+    this.player?.release();
+    this.player = undefined;
+    if (!this.sessionMatches()) { this.take(); return; }
+    const fresh = new OfflineTransfer(OFFLINE_ORIGIN);
+    this.transfer = fresh;
+    try {
+      const address = await fresh.resolveMemberPlayback(this.cursor.id, q.quality, q.mode);
+      if (token !== this.serial || revision !== this.outputRevision) return;
+      if (!this.sessionMatches()) { this.take(); return; }
+      this.playSource(address, token, q);
+    } catch {
+      if (token === this.serial && revision === this.outputRevision) this.take();
+    }
+  }
+
+  private playSource(address: string, token: number, q: QueueRequest, wet?: PreparedWet): void {
+    const revision = ++this.outputRevision;
+    this.player?.release();
+    let confirmed = false;
+    let started = false;
+    const switchPosition = this.cursor.position;
     const events = new LocalEvents((event, value) => {
-      if (token !== this.serial) return;
+      if (token !== this.serial || revision !== this.outputRevision) return;
       if (Date.now() - this.checkedSessionAt >= 1000) {
         this.checkedSessionAt = Date.now();
         if (!this.sessionMatches()) { this.take(); return; }
       }
-      if (event === 'position') this.cursor.position = Math.max(0, Number(value) * 1000);
+      if (event === 'position') {
+        const position = Math.max(0, Number(value) * 1000);
+        if (!wet && started && !confirmed && this.ordinaryOnly && q.volume > 0 && position > switchPosition + 50) {
+          this.renderer?.ordinaryOutput(this.cursor.id);
+          confirmed = true;
+        }
+        if (wet && started && !confirmed && this.cursor.playing && q.volume > 0 && position > Math.max(switchPosition + 50, 350)) {
+          confirmed = true;
+          const finalize = async (): Promise<void> => {
+            if (wet.recheck && !await wet.recheck()) throw new Error('unsupported_source');
+            if (token === this.serial && revision === this.outputRevision) wet.confirm();
+          };
+          finalize().catch(() => {
+            if (token === this.serial && revision === this.outputRevision) {
+              this.renderer?.ordinaryOutput(this.cursor.id);
+              this.resumeOrdinary(q, token);
+            }
+          });
+        }
+        this.cursor.position = position;
+      }
+      if (event === 'error' && wet) {
+        this.resumeOrdinary(q, token); return;
+      }
       if (event === 'error') { this.cursor.playing = false; this.session.update(false, this.cursor.position, 0); }
-      if (event === 'playing') this.cursor.playing = value === true;
+      if (event === 'playing') { this.cursor.playing = value === true; started = value === true; }
       if (event === 'ended') this.advance(true);
     });
     this.player = new NativeAudio(events, address, false, (playing, pos, duration, buffering) => {
-      if (token === this.serial) this.session.update(playing, pos, duration, buffering);
-    }, () => {});
+      if (token === this.serial && revision === this.outputRevision) this.session.update(playing, pos, duration, buffering);
+    }, () => {}, {}, wet?.file);
     this.player.setVolume(q.volume);
     if (this.cursor.position > 0) this.player.seek(this.cursor.position / 1000);
     if (this.cursor.playing) this.player.play();

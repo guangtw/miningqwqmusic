@@ -29,6 +29,7 @@ final class NativeQueue {
     long stop() { tracks = Collections.emptyList(); index = -1; paused = false; return ++generation; }
     long seek() { if (index < 0) throw new IllegalStateException("No track"); return ++generation; }
     boolean next() { return move(index + 1); }
+    boolean first() { return move(0); }
     boolean previous() { return move(index - 1); }
     private boolean move(int selected) {
         if (index < 0 || selected < 0 || selected >= tracks.size()) return false;

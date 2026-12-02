@@ -42,4 +42,30 @@ public class WetTrackCacheTest {
         }
         assertNull(store.open("201",1,grant)); assertTrue(download.exists());
     }
+
+    @Test public void outputWorkerSnapshotsPcmAndRechecksBeforePublishing() throws Exception {
+        File root = tmp.newFolder();
+        WetTrackCache cache = new WetTrackCache(root);
+        Grant grant = new Grant();
+        PlayedPcmCapture capture = new PlayedPcmCapture(cache.begin("41", 1, grant), () -> true);
+        float[] reusable = {.25f, -.25f};
+        capture.append(reusable, reusable.length);
+        reusable[0] = 0;
+        capture.finish();
+        capture.abort(); // decoder teardown after successful EOS
+        capture.writer.join(3000);
+        assertFalse(capture.writer.isAlive());
+        try (RandomAccessFile file = new WetTrackCache(root).reopen("41", grant, 60000)) {
+            assertNotNull(file);
+            file.seek(116);
+            assertEquals(.25f, Float.intBitsToFloat(Integer.reverseBytes(file.readInt())), 0);
+        }
+        PlayedPcmCapture revoked = new PlayedPcmCapture(cache.begin("41", 1, grant), () -> false);
+        revoked.append(reusable, 2);
+        revoked.finish();
+        revoked.writer.join(3000);
+        assertFalse(revoked.writer.isAlive());
+        assertNull(cache.reopen("41", grant, 60000));
+        assertEquals(0, root.list().length);
+    }
 }

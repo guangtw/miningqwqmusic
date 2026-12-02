@@ -25,6 +25,7 @@ interface ResolverData {
   trackId: string;
   url?: string;
   authorizationScope?: string;
+  authorizationVersion?: number;
   sourceTrackId?: string;
   access?: string;
   preview?: boolean;
@@ -108,6 +109,8 @@ function sourceFromReply(text: string, kind: string, trackId: string, expected?:
 // One instance owns one job. Only the fresh server-resolved URL can reach the media
 // transport. Its isolated session never receives account cookies or web headers.
 export class OfflineTransfer {
+  memberCache?: OfflineSource;
+  authorizationVersion: number = -1;
   private cancelled: boolean = false;
   private active?: rcp.Session;
   private authorized?: OfflineSource;
@@ -209,11 +212,11 @@ export class OfflineTransfer {
   }
 
   // Streaming grants are transient. A successful member lookup never grants a cache or download.
-  async resolveMemberPlayback(trackId: string, quality: string, mode: string): Promise<string> {
+  async resolveMemberPlayback(trackId: string, quality: string, mode: string, forCache: boolean = false): Promise<string> {
     this.checkActive();
     if (!/^[1-9][0-9]{0,19}$/.test(trackId) || !validOfflineQuality(quality) ||
       !['auto', 'force_on', 'force_off'].includes(mode)) throw new Error('unsupported_source');
-    const address = OFFLINE_ORIGIN + '/api/music/track/' + trackId + '/play-url?level=' + quality + '&unblockMode=' + mode;
+    const address = OFFLINE_ORIGIN + '/api/music/track/' + trackId + '/play-url?level=' + quality + '&unblockMode=' + mode + (forCache ? '&offline=v1' : '');
     const text = await this.metadata(address);
     this.checkActive();
     let reply: ResolverReply;
@@ -228,6 +231,12 @@ export class OfflineTransfer {
     }
     const mediaUrl = data.url.replace(/^http:\/\//, 'https://');
     validateMediaAddress(mediaUrl);
+    if (forCache && Number.isSafeInteger(data.authorizationVersion) && data.authorizationVersion !== undefined) {
+      try {
+        const descriptor = sourceFromReply(text, 'cache', trackId);
+        if (descriptor.url === mediaUrl) { this.memberCache = descriptor; this.authorizationVersion = data.authorizationVersion; }
+      } catch { /* Only the streaming permission was granted. */ }
+    }
     return mediaUrl;
   }
 

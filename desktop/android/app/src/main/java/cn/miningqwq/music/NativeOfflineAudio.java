@@ -67,6 +67,74 @@ final class NativeOfflineAudio {
     private final DownloadManager downloads;
     private final SharedPreferences index;
     private final File directory;
+    // Activity and Service share the same serial index worker and rendition owner.
+    private static WetTrackCache wetCache;
+    private static final Map<Object, String> selections = Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    Object selectWet(String id) {
+        synchronized (selections) {
+            selections.values().removeIf(id::equals);
+            Object ticket = new Object();
+            selections.put(ticket, id);
+            return ticket;
+        }
+    }
+    boolean isWetSelection(String id, Object ticket) { return id.equals(selections.get(ticket)) && cacheEnabled(); }
+    void discardWet(String id, Object selection) throws IOException {
+        onCacheWorker(() -> {
+            if (isWetSelection(id, selection)) wet().invalidate(id);
+            return null;
+        });
+    }
+    boolean preparePublication(String id, Object selection) throws IOException {
+        return onCacheWorker(() -> {
+            if (!isWetSelection(id, selection)) return false;
+            invalidateTrackCache(id);
+            return isWetSelection(id, selection);
+        });
+    }
+    void ordinaryOutput(String id) {
+        selections.values().removeIf(id::equals);
+        worker.execute(() -> {
+            try { wet().invalidate(id); } catch (IOException ignored) { /* A cache is optional. */ }
+        });
+    }
+    private WetTrackCache wet() throws IOException {
+        if (wetCache == null) {
+            wetCache = new WetTrackCache(new File(directory, "wet"));
+            wetCache.expire(CACHE_TTL);
+        }
+        return wetCache;
+    }
+    private interface CacheWork<T> { T run() throws Exception; }
+    private static <T> T onCacheWorker(CacheWork<T> operation) throws IOException {
+        try { return worker.submit(operation::run).get(); }
+        catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); throw new IOException(cancelled); }
+        catch (java.util.concurrent.ExecutionException failed) { throw new IOException(failed.getCause()); }
+    }
+
+    java.io.RandomAccessFile reopenProcessed(String id, WetTrackCache.Grant grant) throws IOException {
+        return onCacheWorker(() -> cacheEnabled() ? wet().reopen(id, grant, CACHE_TTL) : null);
+    }
+
+    // Only decode a private original whose bytes matched the freshly reissued descriptor.
+    java.io.RandomAccessFile checkedInput(String id, String quality, String md5) throws IOException {
+        return onCacheWorker(() -> {
+            if (!cacheEnabled() || !unmeteredNetwork()) return null;
+            JSONObject selected = find(new JSONObject().put("trackId", id).put("quality", quality).put("md5", md5));
+            if (!selected.has("id")) return null;
+            return new java.io.RandomAccessFile(file(selected.getString("id")), "r");
+        });
+    }
+
+    WetTrackCache.Write beginProcessed(String id, long frames, WetTrackCache.Grant grant) throws IOException {
+        return onCacheWorker(() -> {
+            if (!cacheEnabled() || !unmeteredNetwork() || frames <= 0 || frames > 33554400 || !grant.valid()) return null;
+            long bytes = 156 + frames * 8;
+            if (bytes > cacheBudget() || directory.getUsableSpace() < bytes + 8 * MIB) return null;
+            if (!trimCache(bytes)) return null;
+            return wet().begin(id, frames, grant);
+        });
+    }
     // All queue/index mutations across Activity instances run on the same worker.
     private static final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private static final ThreadPoolExecutor authorizers = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
@@ -207,17 +275,23 @@ final class NativeOfflineAudio {
                 long budget = request.getLong("maxBytes");
                 if (budget < 64 * MIB || budget > 1024 * MIB) throw new OfflineException("invalid_request");
                 boolean enabled = request.getBoolean("enabled");
+                if (!enabled || budget < cacheBudget()) { selections.clear(); wet().clear(); }
                 if (!index.edit().putBoolean("enabled", enabled)
                         .putLong("budget", budget).commit()) throw new IOException("settings");
                 if (!enabled) cancelCacheGrants(null);
                 applyCacheSettings();
                 return settings();
             case "offline-clear-cache":
+                selections.clear();
+                wet().clear();
                 cancelCacheGrants(null);
                 for (JSONObject row : rows()) if ("cache".equals(row.optString("kind"))) erase(row);
                 return new JSONObject();
             case "offline-invalidate":
-                invalidateTrackCache(request.getString("trackId"));
+                String trackId = request.getString("trackId");
+                selections.values().removeIf(trackId::equals);
+                if (trackId.matches("[1-9][0-9]{0,19}")) wet().invalidate(trackId);
+                invalidateTrackCache(trackId);
                 return new JSONObject();
             default:
                 throw new OfflineException("invalid_request");
@@ -316,7 +390,11 @@ final class NativeOfflineAudio {
         }
         // Authorization is asynchronous. A newer played version supersedes all
         // earlier cache grants for this track, irrespective of requested quality.
-        if ("cache".equals(kind)) cancelCacheGrants(trackId);
+        if ("cache".equals(kind)) {
+            selections.values().removeIf(trackId::equals);
+            wet().invalidate(trackId);
+            cancelCacheGrants(trackId);
+        }
         if (authorizing.size() >= 4) throw new OfflineException("queue_full");
         for (JSONObject row : authorizing.values()) {
             if (matchesRequest(row, trackId, kind, quality)) throw new OfflineException("queue_full");
@@ -766,7 +844,7 @@ final class NativeOfflineAudio {
 
     private boolean trimCache(long additional) throws JSONException, IOException {
         List<JSONObject> cache = new ArrayList<>();
-        long total = additional;
+        long total = additional + wet().reservedBytes();
         for (JSONObject row : rows()) {
             if (!"cache".equals(row.optString("kind"))) continue;
             refresh(row);

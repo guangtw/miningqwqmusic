@@ -55,13 +55,25 @@ public final class PlaybackService extends Service {
     private NativeOfflineAudio playbackCache;
     private AudioManager audio;
     private AudioFocusRequest focus;
-    private boolean heldFocus, resumeOnGain, mining;
+    private String repeat = "order";
+    private float nativeVolume = 1;
+    private long initialPosition;
+    private boolean advance(boolean natural) {
+        if (natural && repeat.equals("one")) return queue.current() != null;
+        if (queue.next()) return true;
+        return repeat.equals("loop") && queue.first();
+    }
+    private boolean heldFocus, resumeOnGain, mining, ordinaryRecorded;
     private String lastError = "";
     private long previousHead = -1, lastHeadAdvance;
     private String quality, mode, route = "dry", nativeStatus = "idle";
     private final Runnable nativeTick = new Runnable() {
         @Override public void run() {
             if (queue.current() == null) return;
+            if (!mining && !ordinaryRecorded && pcm.hasOutput()) {
+                ordinaryRecorded = true;
+                playbackCache.ordinaryOutput(queue.current().id);
+            }
             publishNative();
             if (!queue.paused()) handler.postDelayed(this, 500);
         }
@@ -75,6 +87,7 @@ public final class PlaybackService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         playbackCache = new NativeOfflineAudio(this);
+        sources = (id, level, unblock) -> new MemberPlaybackSource(id, level, unblock, mining ? playbackCache : null);
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -88,7 +101,7 @@ public final class PlaybackService extends Service {
                 publishNative();
             }
             @Override public void onEnded() {
-                if (queue.next()) startSelected();
+                if (advance(true)) startSelected();
                 else stopNative();
             }
             @Override public void onError(String reason) { lastError = reason; stopNative(); }
@@ -219,8 +232,14 @@ public final class PlaybackService extends Service {
 
     JSONObject nativeRequest(JSONObject request) throws JSONException, IOException {
         String action = request.getString("action");
-        if ("replace".equals(action)) {
-            if (queue.generation() != request.getLong("generation")) throw new IllegalStateException("Stale queue");
+        if ("member-take".equals(action)) {
+            JSONObject cursor = nativeSnapshot().put("playing", queue.current() != null && !queue.paused());
+            if (queue.current() != null) stopNative();
+            return cursor;
+        }
+        boolean handoff = "member-start".equals(action);
+        if (handoff || "replace".equals(action)) {
+            if (!handoff && queue.generation() != request.getLong("generation")) throw new IllegalStateException("Stale queue");
             JSONArray tracks = request.getJSONArray("tracks");
             int selected = request.getInt("index");
             if (tracks.length() == 0 || tracks.length() > NativeQueue.MAX_TRACKS
@@ -233,7 +252,14 @@ public final class PlaybackService extends Service {
                 NativeOfflineAudio.playbackEndpoint(entry.id, nextQuality, nextMode);
                 items.add(entry);
             }
+            long position = handoff ? request.getLong("position") : 0;
+            double volume = handoff ? request.getDouble("volume") : 1;
+            String playbackMode = handoff ? request.getString("repeat") : "order";
+            if (position < 0 || position > 86400000 || !Double.isFinite(volume) || volume < 0 || volume > 1 ||
+                    !("loop".equals(playbackMode) || "one".equals(playbackMode) || "order".equals(playbackMode)))
+                throw new IllegalArgumentException("Invalid playback state");
             if (!gainFocus()) throw new IOException("Audio focus unavailable");
+            initialPosition = position; nativeVolume = (float)volume; repeat = playbackMode;
             lastError = "";
             quality = nextQuality;
             mode = nextMode;
@@ -270,7 +296,7 @@ public final class PlaybackService extends Service {
         if (item == null) return;
         switch (action) {
             case "stop": stopNative(); return;
-            case "next": if (queue.next()) startSelected(); return;
+            case "next": if (advance(false)) startSelected(); return;
             case "previous": if (queue.previous()) startSelected(); return;
             case "seek":
                 queue.seek();
@@ -293,12 +319,14 @@ public final class PlaybackService extends Service {
     }
 
     private void startSelected() {
+        ordinaryRecorded = false;
         resumeOnGain = false;
         queue.pause(false);
         resetClock();
         try {
             pcm.start(sources.member(queue.current().id, quality, mode),
-                    mining ? () -> StageAssets.load(getAssets()) : null);
+                    mining ? () -> StageAssets.load(getAssets()) : null, initialPosition, nativeVolume);
+            initialPosition = 0;
         } catch (IOException invalid) {
             stopNative();
             return;

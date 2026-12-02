@@ -1,3 +1,4 @@
+import { WetTrackCache, WetGrant, WetWrite } from './WetTrackCache';
 import { fileIo as fs, hash, statfs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { media } from '@kit.MediaKit';
@@ -136,11 +137,21 @@ async function validDuration(path: string, expected: number, bytes: number): Pro
   }
 }
 
+export interface PreparedWet {
+  file: fs.File;
+  confirm: () => void;
+  cancel: () => void;
+  recheck?: () => Promise<boolean>;
+}
+export type RenderToFile = (input: number, size: number, out: number, limit: number) => Promise<number>;
 export class OfflineStore {
   // An ability can be recreated before the old surface receives aboutToDisappear.
   // Only the latest owner of this filesDir may write the index or partials.
   private static owners: Map<string, OfflineStore> = new Map<string, OfflineStore>();
   private root: string;
+  private wet: WetTrackCache;
+  private preparing: Map<string, number> = new Map();
+  private renderSequence: number = 0;
   private indexFile: string;
   private index: Index = { version: 1, cacheEnabled: false, maxCacheBytes: 512 * MIB, rows: [] };
   private committed: string = '';
@@ -156,6 +167,7 @@ export class OfflineStore {
     this.root = filesDir + '/offline-v1';
     this.indexFile = this.root + '/index.json';
     OfflineStore.owners.get(this.root)?.close();
+    this.wet = new WetTrackCache(this.root + '/wet');
     try {
       for (const kind of ['cache', 'download']) {
         const directory = this.root + '/' + kind;
@@ -323,7 +335,7 @@ export class OfflineStore {
   private cacheEvictions(rows: Stored[], extraBytes: number, disabling: boolean): Stored[] {
     const cache = rows.filter((row: Stored) => row.entry.kind === 'cache');
     const discard: Stored[] = [];
-    let total = extraBytes;
+    let total = extraBytes + this.wet.reservedBytes();
     const ordered = cache.sort((a: Stored, b: Stored) => a.entry.lastUsedAt - b.entry.lastUsedAt);
     for (const row of ordered) {
       if (expired(row) || row.entry.status === 'failed' || (disabling && active(row.entry))) discard.push(row);
@@ -353,16 +365,102 @@ export class OfflineStore {
   setCache(enabled: boolean, maxBytes: number): OfflineCapabilities {
     if (typeof enabled !== 'boolean' || !Number.isSafeInteger(maxBytes) ||
       maxBytes < 64 * MIB || maxBytes > 1024 * MIB) throw new Error('invalid_request');
+    if (!enabled || maxBytes < this.index.maxCacheBytes) { this.preparing.clear(); this.wet.clear(); }
     this.index.cacheEnabled = enabled;
     this.index.maxCacheBytes = maxBytes;
     this.updateRows(this.cacheEvictions(this.index.rows, 0, !enabled), undefined, true);
     return this.capabilities();
   }
 
-  clearCache(): void { this.updateRows(this.index.rows.filter((r: Stored) => r.entry.kind === 'cache')); }
+  clearCache(): void { this.preparing.clear(); this.wet.clear(); this.updateRows(this.index.rows.filter((r: Stored) => r.entry.kind === 'cache')); }
 
+  ordinaryOutput(trackId: string): void {
+    if (this.closed) return;
+    this.preparing.delete(trackId);
+    if (/^[1-9][0-9]{0,19}$/.test(trackId)) this.wet.invalidate(trackId);
+  }
   invalidate(trackId: string): void {
+    this.ordinaryOutput(trackId);
     this.updateRows(this.index.rows.filter((r: Stored) => r.entry.trackId === trackId && r.entry.kind === 'cache'));
+  }
+
+  // This entry is native-only. The caller supplies a fresh member lookup and the matching local source identity.
+  async prepareWet(track: string, source: OfflineIdentity, grant: WetGrant, render: RenderToFile, fetchInput?: (write: (chunk: ArrayBuffer) => void) => Promise<void>): Promise<PreparedWet | undefined> {
+    if (this.closed || !this.index.cacheEnabled || !grant.valid()) return undefined;
+    const token = ++this.renderSequence;
+    this.preparing.set(track, token);
+    const valid = (): boolean => this.preparing.get(track) === token && !this.closed && this.index.cacheEnabled && grant.valid();
+    const lease: WetGrant = { identity: grant.identity, valid: valid };
+    let w: WetWrite | undefined;
+    let opened: fs.File | undefined;
+    let handed = false;
+    const cancel = (): void => {
+      if (this.preparing.get(track) === token) this.preparing.delete(track);
+      if (w) this.wet.abort(w);
+    };
+    try {
+      opened = await this.wet.reopen(track, lease);
+      if (!opened) {
+        const row = this.find(track, source.level, undefined, source.md5);
+        let input: OfflineFile | undefined;
+        if (row && row.bytes === source.bytes && await this.verifyReady(row.id)) input = this.openReady(row.id);
+        if (!valid()) { if (input) fs.closeSync(input.file); return undefined; }
+        const limit = Math.min(33554400, Math.ceil((source.durationMs + 100) * 48) + 912);
+        const scratch = this.root + '/wet/' + track + '-wet-' + util.generateRandomUUID() + '.scratch';
+        const sourcePath = this.root + '/wet/' + track + '-wet-' + util.generateRandomUUID() + '.scratch';
+        let raw: fs.File | undefined;
+        try {
+          const bytes = limit * 8 + 156;
+          if (bytes > this.index.maxCacheBytes || statfs.getFreeSizeSync(this.root) < bytes * 2 + (input ? 0 : source.bytes) + 8 * MIB) return undefined;
+          if (!input) {
+            if (!fetchInput) return undefined;
+            const temp = fs.openSync(sourcePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE);
+            input = { file: temp, bytes: source.bytes, mime: source.mime };
+            let written = 0;
+            const md5 = hash.createHash('md5');
+            await fetchInput((chunk: ArrayBuffer) => {
+              if (!valid() || written + chunk.byteLength > source.bytes || fs.writeSync(temp.fd, chunk) !== chunk.byteLength)
+                throw new Error('interrupted');
+              md5.update(chunk);
+              written += chunk.byteLength;
+            });
+            if (!valid() || written !== source.bytes || md5.digest() !== source.md5 ||
+              await hash.hash(sourcePath, 'md5') !== source.md5 || !valid()) return undefined;
+          }
+          raw = fs.openSync(scratch, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE);
+          const frames = await render(input.file.fd, input.bytes, raw.fd, limit);
+          if (!valid() || !Number.isSafeInteger(frames) || frames <= 15840 + 912 || frames > limit ||
+            Math.abs((frames - 912) / 48 - source.durationMs) > 100 || fs.statSync(raw.fd).size !== frames * 8) return undefined;
+          const remaining = this.index.rows.filter((r: Stored) => r.entry.kind === 'cache' && r.entry.trackId !== track);
+          const reserved = remaining.reduce((sum: number, r: Stored) => sum + r.entry.bytes, this.wet.reservedBytes());
+          if (reserved + frames * 8 + 156 > this.index.maxCacheBytes) return undefined;
+          w = this.wet.begin(track, frames, lease);
+          for (let at = 0; at < frames * 8; ) {
+            const buf = new ArrayBuffer(Math.min(262144, frames * 8 - at));
+            if (!valid() || await fs.read(raw.fd, buf, { offset: at }) !== buf.byteLength) throw new Error('interrupted');
+            this.wet.append(w, new Float32Array(buf));
+            at += buf.byteLength;
+          }
+          opened = await this.wet.seal(w);
+        } finally {
+          if (input) fs.closeSync(input.file);
+          discardFile(sourcePath);
+          if (raw) fs.closeSync(raw);
+          discardFile(scratch);
+        }
+      }
+      if (!opened || !valid()) return undefined;
+      const confirm = (): void => {
+        if (!valid()) throw new Error('interrupted');
+        this.updateRows(this.index.rows.filter((r: Stored) => r.entry.kind === 'cache' && r.entry.trackId === track));
+        if (w) { this.wet.publish(w); w = undefined; }
+      };
+      handed = true;
+      const prepared: PreparedWet = { file: opened, confirm: confirm, cancel: cancel };
+      return prepared;
+    } finally {
+      if (!handed) { if (opened) fs.closeSync(opened); cancel(); }
+    }
   }
 
   remove(id: string): void {
@@ -390,6 +488,10 @@ export class OfflineStore {
     if (!validAudio(spec) || !/^[a-f0-9]{32}$/.test(spec.md5)) throw new Error('unsupported_source');
     const cache = spec.kind === 'cache';
     if (cache && (!this.index.cacheEnabled || spec.bytes > this.index.maxCacheBytes)) return undefined;
+    if (cache && /^[1-9][0-9]{0,19}$/.test(spec.trackId)) {
+      this.preparing.delete(spec.trackId);
+      this.wet.invalidate(spec.trackId);
+    }
     const previous = this.index.rows.find((r: Stored) => r.entry.kind === spec.kind &&
       r.entry.trackId === spec.trackId && r.entry.quality === spec.quality);
     const sameTrackCache = cache ? this.index.rows.filter((r: Stored) => r.entry.kind === 'cache' &&
@@ -438,6 +540,8 @@ export class OfflineStore {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.preparing.clear();
+    this.wet.cancelWrites();
     if (OfflineStore.owners.get(this.root) === this) OfflineStore.owners.delete(this.root);
     this.attempts.clear();
     this.writers.forEach((writer: Writer) => { try { fs.closeSync(writer.file); } catch {} });

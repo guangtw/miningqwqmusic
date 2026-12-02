@@ -23,7 +23,31 @@ export class SystemSession {
   private background: boolean = false;
   private work: Promise<void> = Promise.resolve();
   private context: common.UIAbilityContext;
-  private controller: webview.WebviewController;
+  private controller?: webview.WebviewController;
+  // Keep the active queue with its ability when ArkUI destroys the Web component.
+  private static retained: Map<common.UIAbilityContext, SystemSession> = new Map();
+  static forSurface(context: common.UIAbilityContext, controller: webview.WebviewController,
+    trusted: boolean, packaged: boolean): SystemSession {
+    const previous = SystemSession.retained.get(context);
+    if (previous && trusted && !packaged && previous.member.active()) {
+      previous.controller = controller;
+      return previous;
+    }
+    SystemSession.releaseAbility(context);
+    const next = new SystemSession(context, controller, packaged);
+    if (trusted && !packaged) SystemSession.retained.set(context, next);
+    return next;
+  }
+  static releaseAbility(context: common.UIAbilityContext): void {
+    SystemSession.retained.get(context)?.close();
+  }
+  detach(controller: webview.WebviewController): void {
+    if (controller !== this.controller) return;
+    this.controller = undefined;
+    this.activePlayer = undefined;
+    this.nativePlayback = false;
+    if (!this.member.active() || SystemSession.retained.get(this.context) !== this) this.close();
+  }
   private track?: TrackInfo;
   private cover?: image.PixelMap;
   private duration: number = 0;
@@ -60,7 +84,7 @@ export class SystemSession {
       if (action === 'pause') { player.pause(); return; }
       if (action === 'seekto') { player.seek(time / 1000); return; }
     }
-    this.controller.runJavaScript(`window.echoMusicCommand?.('${action}', ${time / 1000})`)
+    this.controller?.runJavaScript(`window.echoMusicCommand?.('${action}', ${time / 1000})`)
       .catch(() => console.warn('网页暂时无法接收播控操作'));
   }
 
@@ -214,6 +238,9 @@ export class SystemSession {
   }
 
   close(): void {
+    if (this.closed) return;
+    if (SystemSession.retained.get(this.context) === this) SystemSession.retained.delete(this.context);
+    this.controller = undefined;
     this.member.take();
     this.closed = true;
     this.generation++;

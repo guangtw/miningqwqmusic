@@ -16,3 +16,6 @@ local.properties
 .env
 .env.*
 .cxx/
+
+/entry/src/main/resources/rawfile/mining_kernels.bin
+/entry/src/main/resources/rawfile/mining_kernels_notice.txt

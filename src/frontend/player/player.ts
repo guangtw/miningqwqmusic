@@ -197,6 +197,7 @@ let loaded: {
   publicMining?: boolean;
   offlinePick?: boolean;
   liveAllowed?: boolean;
+  memberAllowed?: boolean;
   prepareAfterOriginal?: boolean;
   quality?: PlayQualityLevel;
   awaitingVolume?: boolean;
@@ -526,6 +527,7 @@ function wire(el: HTMLAudioElement) {
 interface MemberCursor { id: string; index: number; position: number; playing: boolean }
 interface MemberBridge {
   version: number;
+  wetCache?: boolean;
   start(data: object): Promise<void>;
   take(): Promise<MemberCursor>;
   stop(): Promise<void>;
@@ -537,7 +539,7 @@ let handoffRevision = 0;
 let handedLoad = -1;
 async function restoreMemberQueue() {
   const bridge = memberBridge();
-  if (!bridge || bridge.version !== 1 || document.hidden) return;
+  if (!bridge || bridge.version !== 1 || document.hidden || !get().queue.length) return;
   const revision = ++handoffRevision;
   const token = loadToken;
   const cursor = await bridge.take();
@@ -555,17 +557,17 @@ async function restoreMemberQueue() {
 function handoffMemberQueue(): boolean {
   const bridge = memberBridge();
   const s = get();
-  if (!bridge || bridge.version !== 1 || !loaded?.liveAllowed || loaded.local ||
+  if (!bridge || bridge.version !== 1 || !loaded?.memberAllowed || loaded.offlinePick ||
       !audible() || !intendedPlaying || remoteTarget || !canAutoAdvance() || s.mode === 'shuffle' ||
-      s.queue.length > 200 || getSettings().eq || miningSelected() || !s.level) return false;
+      s.queue.length > 200 || getSettings().eq || (miningSelected() && !(bridge.wetCache === true && liveMiningSelected() && !loaded.mining)) || !s.level) return false;
   const revision = ++handoffRevision;
   const token = loadToken;
   handedLoad = token;
   const position = audio.currentTime * 1000;
   audio.pause();
-  void bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256) })),
+  void bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256), durationMs: Math.max(0, Math.round(t.durationMs || 0)) })),
     index: s.index, position, repeat: s.mode, quality: s.level, mode: s.unblockMode,
-    volume: s.muted ? 0 : s.volume }).catch(() => {
+    volume: s.muted ? 0 : s.volume, ...(bridge.wetCache === true && liveMiningSelected() ? { mining: true } : {}) }).catch(() => {
     if (token !== loadToken || revision !== handoffRevision) return;
     handedLoad = -1;
     if (intendedPlaying) void softPlay().catch(() => set({ playing: false }));
@@ -794,6 +796,8 @@ async function resolveAndPlay(
     pendingLoad = null;
     loaded = { id: track.id, mining, offlinePick: !!opts.offlineEntry || !!opts.forceOriginal, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: mining || local ? Infinity : expiryOf(src), local,
       prepareAfterOriginal: spatial && !nativeBackground(),
+      memberAllowed: src.trackId === track.id && src.authorizationScope === 'authorized' && src.preview === false &&
+        !src.restrictionReason && !!src.access && (src.resolvedVia === 'primary' || src.resolvedVia === 'unblock'),
       liveAllowed: !local && src.trackId === track.id && src.authorizationScope === 'authorized' &&
         src.preview === false && !src.restrictionReason && !!src.access &&
         (src.resolvedVia === 'primary' || src.resolvedVia === 'unblock'),

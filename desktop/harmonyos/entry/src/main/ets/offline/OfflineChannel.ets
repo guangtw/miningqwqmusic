@@ -54,7 +54,7 @@ function receiver(label: string, origin: string, cold: boolean): string {
         if (caps?.version !== 1) return;
         Object.defineProperty(window, 'MiningOffline', {configurable: true, value: Object.freeze({version: 1, request})});
         if (!${cold}) Object.defineProperty(window, 'MiningMemberQueue', {configurable: true, value: Object.freeze({
-          version: 1, start: data => request('member-start', data), take: () => request('member-take'),
+          version: 1, wetCache: true, start: data => request('member-start', data), take: () => request('member-take'),
           stop: () => request('member-stop')
         })});
         if (${cold}) Object.defineProperty(window, 'harmonyOfflineSite', {configurable: true,

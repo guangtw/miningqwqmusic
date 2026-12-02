@@ -48,14 +48,19 @@ public final class NativePcmPlayer implements AutoCloseable {
     private volatile long cursor;
     private volatile boolean hasOutput;
     private volatile AudioTrack currentTrack;
+    private float volume = 1;
     private Source source;
     private StageFactory factory;
 
     public NativePcmPlayer(Listener listener) { this.listener = listener; }
     public synchronized void start(Source source, StageFactory mining) {
+        start(source, mining, 0, 1);
+    }
+    synchronized void start(Source source, StageFactory mining, long position, float volume) {
         if (closed || source == null) throw new IllegalStateException("Player closed or no source");
+        this.volume = volume;
         this.source = source; this.factory = mining; paused = false;
-        launch(0);
+        launch(position);
     }
     public synchronized void seek(long positionMs) {
         if (closed || source == null) return;
@@ -96,10 +101,16 @@ public final class NativePcmPlayer implements AutoCloseable {
         AudioTrack track = null;
         Future<FrozenStage> pending = null;
         PcmFormat.HeadCounter head = new PcmFormat.HeadCounter();
+        MemberPlaybackSource member = source instanceof MemberPlaybackSource ? (MemberPlaybackSource)source : null;
+        final StageFactory requestedStage = stageFactory;
+        PlayedPcmCapture capture = null;
+        long nextAccountCheck = 0;
         try {
             if (!active(ticket)) return;
             source.open(extractor);
             if (!active(ticket)) return;
+            boolean replay = member != null && member.isReplay();
+            if (replay) { stageFactory = null; head.expectMining(1); }
             int selected = -1;
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
@@ -108,6 +119,8 @@ public final class NativePcmPlayer implements AutoCloseable {
             if (selected < 0) throw new IOException("No audio track");
             extractor.selectTrack(selected);
             MediaFormat format = extractor.getTrackFormat(selected);
+            long expectedFrames = format.containsKey(MediaFormat.KEY_DURATION)
+                    ? Math.round(format.getLong(MediaFormat.KEY_DURATION) * .048) + FrozenStage.LATENCY : 0;
             if (startMs > 0) extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
             codec.configure(format, null, null, 0); codec.start();
@@ -120,6 +133,10 @@ public final class NativePcmPlayer implements AutoCloseable {
             long written = 0;
             route(ticket, "dry");
             while (active(ticket) && !outputEnd) {
+                if (replay && android.os.SystemClock.elapsedRealtime() >= nextAccountCheck) {
+                    if (!member.authorizedNow()) throw new IOException("Playback authorization changed");
+                    nextAccountCheck = android.os.SystemClock.elapsedRealtime() + 1000;
+                }
                 if (track != null && !ready(track, ticket, startMs, written, pcm, head)) continue;
                 if (track == null && paused) { Thread.sleep(10); continue; }
                 if (!inputEnd) {
@@ -152,7 +169,14 @@ public final class NativePcmPlayer implements AutoCloseable {
                     if (track.getState() != AudioTrack.STATE_INITIALIZED) throw new IOException("AudioTrack initialization failed");
                     synchronized (this) {
                         if (!active(ticket)) return;
+                        track.setVolume(volume);
                         currentTrack = track;
+                    }
+                    if (member != null && startMs == 0 && volume > 0 && stageFactory != null && pcm.supportsMining() && expectedFrames > 0) {
+                        try {
+                            WetTrackCache.Write writer = member.beginCapture(expectedFrames);
+                            if (writer != null) capture = new PlayedPcmCapture(writer, member::mayPublish);
+                        } catch (IOException | RuntimeException ignored) { /* Continue streaming. */ }
                     }
                     if (stageFactory != null && !pcm.supportsMining()) route(ticket, "dry-format-fallback");
                 }
@@ -200,6 +224,7 @@ public final class NativePcmPlayer implements AutoCloseable {
                                 submitted = true; pending = loader.submit(stageFactory::create);
                             }
                         }
+                        if (capture != null && writing.done()) capture.append(block, samples);
                     }
                 } finally { codec.releaseOutputBuffer(slot, false); }
             }
@@ -216,6 +241,7 @@ public final class NativePcmPlayer implements AutoCloseable {
                     if (n == 0) { Thread.sleep(5); continue; }
                     written += framesWritten;
                 }
+                if (capture != null && writing.done()) capture.append(block, frames * 2);
                 tail -= frames;
             }
             while (active(ticket) && track != null && head.update(track.getPlaybackHeadPosition()) < written) {
@@ -223,11 +249,22 @@ public final class NativePcmPlayer implements AutoCloseable {
             }
             if (active(ticket)) {
                 if (track != null) update(track, ticket, startMs, written, pcm, head);
+                if (capture != null && stage != null && head.playedMining && written == expectedFrames && member.inputComplete())
+                    capture.finish();
                 if (listener != null) post(ticket, listener::onEnded);
             }
         } catch (Exception error) {
+            if (active(ticket) && member != null && member.isReplay() && member.authorizedNow()) {
+                try {
+                    Source fallback = member.streamFallback();
+                    long resume = Math.max(startMs, cursor);
+                    worker.execute(() -> run(fallback, requestedStage, ticket, resume));
+                    return;
+                } catch (IOException | RuntimeException unavailable) { /* Report the original failure. */ }
+            }
             if (active(ticket) && listener != null) post(ticket, () -> listener.onError(error.getClass().getSimpleName()));
         } finally {
+            if (capture != null) capture.abort();
             if (pending != null) pending.cancel(true);
             if (currentTrack == track) currentTrack = null;
             if (track != null) { try { track.pause(); track.flush(); } catch (IllegalStateException ignored) {} track.release(); }

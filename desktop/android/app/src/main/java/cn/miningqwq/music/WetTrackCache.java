@@ -70,6 +70,41 @@ final class WetTrackCache {
         return w;
     }
 
+    synchronized void clear() throws IOException {
+        for (Write w : pending.values().toArray(new Write[0])) w.close();
+        File[] files = directory.listFiles((dir, name) -> name.matches("[1-9][0-9]{0,19}\\.wav"));
+        if (files == null) throw new IOException("Unreadable cache");
+        for (File file : files) Files.deleteIfExists(file.toPath());
+    }
+    synchronized void expire(long maxAge) throws IOException {
+        File[] files = directory.listFiles((dir, name) -> name.matches("[1-9][0-9]{0,19}\\.wav"));
+        if (files == null) throw new IOException("Unreadable cache");
+        long now = System.currentTimeMillis();
+        for (File file : files) {
+            long age = now - file.lastModified();
+            if (age >= maxAge || age < 0) Files.deleteIfExists(file.toPath());
+        }
+    }
+    synchronized long reservedBytes() throws IOException {
+        long bytes = 0;
+        File[] files = directory.listFiles((dir, name) -> name.endsWith(".wav"));
+        if (files == null) throw new IOException("Unreadable cache");
+        for (File file : files) bytes += file.length();
+        for (Write w : pending.values()) bytes += HEADER + w.frames * 8 + TRAILER;
+        return bytes;
+    }
+    synchronized RandomAccessFile reopen(String track, Grant grant, long maxAge) throws IOException {
+        File file = slot(track);
+        if (!file.isFile()) return null;
+        long age = System.currentTimeMillis() - file.lastModified();
+        if (age < 0 || age >= maxAge || !grant.valid()) { invalidate(track); return null; }
+        long payload = file.length() - HEADER - TRAILER;
+        RandomAccessFile opened = payload >= 8 && payload % 8 == 0 && payload / 8 <= 33554400
+                ? verified(file, payload / 8, grant) : null;
+        if (opened == null && grant.valid()) Files.deleteIfExists(file.toPath());
+        return opened;
+    }
+
     synchronized RandomAccessFile open(String track, long frames, Grant grant) throws IOException {
         File file = slot(track);
         if (!grant.valid()) { invalidate(track); return null; }

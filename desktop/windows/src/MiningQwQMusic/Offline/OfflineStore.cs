@@ -13,6 +13,8 @@ internal sealed class OfflineStore : IDisposable
 
     private readonly object gate = new();
     private readonly Dictionary<string, Job> jobs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> cacheRequests = new(StringComparer.Ordinal);
+    private long nextCacheRequest;
     private readonly OfflineFiles files;
     private readonly FileStream ownership;
     private readonly Func<string, CancellationToken, Task<long>> durationProbe;
@@ -33,12 +35,19 @@ internal sealed class OfflineStore : IDisposable
         {
             index = files.ReadIndex();
             var next = Copy();
+            foreach (var group in index.Rows.Values.Where(Cache).GroupBy(row => row.Entry.TrackId))
+            {
+                var ordered = group.OrderByDescending(row => row.Entry.CreatedAt).ToArray();
+                var latest = ordered[0];
+                var ambiguous = ordered.Length > 1 && ordered[1].Entry.CreatedAt == latest.Entry.CreatedAt;
+                foreach (var row in ordered) if (ambiguous || row != latest) next.Rows.Remove(row.Entry.Id);
+            }
             foreach (var (id, row) in index.Rows)
             {
                 // The fresh authenticated resolver is needed to retry; source credentials never survive a restart.
-                if (Active(row)) next.Rows[id] = Failed(row, "interrupted");
+                if (Active(row) && next.Rows.ContainsKey(id)) next.Rows[id] = Failed(row, "interrupted");
             }
-            if (next.Rows.Any(pair => !Equals(pair.Value, index.Rows[pair.Key]))) Commit(next);
+            if (next.Rows.Count != index.Rows.Count || next.Rows.Any(pair => !Equals(pair.Value, index.Rows[pair.Key]))) Commit(next);
             Refresh();
             files.CleanOrphans(index);
         }
@@ -128,20 +137,35 @@ internal sealed class OfflineStore : IDisposable
 
     internal bool CanStartCache() => Capabilities().CacheEnabled && Eligible(true);
 
-    internal OfflineEntry? Start(OfflineRequest request, OfflineAsset asset)
+    internal long BeginCache(string trackId)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var token = ++nextCacheRequest;
+            cacheRequests[trackId] = token;
+            return token;
+        }
+    }
+
+    internal OfflineEntry? Start(OfflineRequest request, OfflineAsset asset, long? cacheRequest = null)
     {
         OfflineFiles.CheckSource(request, asset);
         bool cache = request.Kind == "cache";
         lock (gate)
         {
             Refresh();
+            if (cache && (!cacheRequest.HasValue || !cacheRequests.TryGetValue(request.TrackId, out var current) || current != cacheRequest))
+                throw new InvalidOperationException("interrupted");
+            if (cache) cacheRequests.Remove(request.TrackId);
             if (cache && (!index.CacheEnabled || asset.Bytes > index.MaxCacheBytes || !Eligible(true))) return null;
+            var sameTrack = cache ? index.Rows.Values.Where(row => Cache(row) && row.Entry.TrackId == request.TrackId).ToArray() : Array.Empty<StoredAudio>();
             var existing = index.Rows.Values.FirstOrDefault(row => row.Entry.Kind == request.Kind &&
                 row.Entry.TrackId == request.TrackId && row.Entry.Quality == request.Quality);
             if (existing != null && existing.Entry.Status != "failed" &&
-                (!cache || string.Equals(existing.Md5, asset.Md5, StringComparison.OrdinalIgnoreCase)))
+                (!cache || (sameTrack.Length == 1 && string.Equals(existing.Md5, asset.Md5, StringComparison.OrdinalIgnoreCase))))
                 return existing.Entry;
-            int pending = index.Rows.Values.Count(row => row != existing && Cache(row) == cache && Active(row));
+            int pending = index.Rows.Values.Count(row => row != existing && !sameTrack.Contains(row) && Cache(row) == cache && Active(row));
             if (pending >= (cache ? 1 : 3)) throw new InvalidOperationException("queue_full");
             if (!files.SpaceAvailable(asset.Bytes)) throw new InvalidOperationException("space_low");
 
@@ -151,7 +175,8 @@ internal sealed class OfflineStore : IDisposable
                 asset.DurationMs, request.Quality, asset.Level, asset.Mime, asset.Bytes, 0, "queued", null, now, now);
             var stored = new StoredAudio(entry, asset.Md5.ToLowerInvariant(), 0);
             var next = Copy();
-            if (existing != null) next.Rows.Remove(existing.Entry.Id);
+            if (cache) foreach (var old in sameTrack) next.Rows.Remove(old.Entry.Id);
+            else if (existing != null) next.Rows.Remove(existing.Entry.Id);
             next.Rows.Add(id, stored);
             Commit(next);
             var job = new Job();
@@ -292,6 +317,7 @@ internal sealed class OfflineStore : IDisposable
         {
             Refresh();
             var next = Copy() with { CacheEnabled = enabled, MaxCacheBytes = maxBytes };
+            if (!enabled) cacheRequests.Clear();
             foreach (var (id, row) in index.Rows)
                 if (Cache(row) && row.Entry.Status != "ready" && (!enabled || row.Entry.Bytes > maxBytes)) next.Rows.Remove(id);
             TrimCache(next, 0);
@@ -300,16 +326,20 @@ internal sealed class OfflineStore : IDisposable
         }
     }
 
-    internal void ClearCache() => RemoveWhere(Cache);
+    internal void ClearCache() { lock (gate) { cacheRequests.Clear(); RemoveWhere(Cache); } }
     internal void Invalidate(string trackId)
     {
         if (!OfflineFiles.ValidTrack(trackId)) throw new InvalidOperationException("invalid_request");
-        RemoveWhere(row => Cache(row) && row.Entry.TrackId == trackId);
+        lock (gate) { cacheRequests.Remove(trackId); RemoveWhere(row => Cache(row) && row.Entry.TrackId == trackId); }
     }
     internal void Remove(string id)
     {
         if (!OfflineFiles.ValidId(id)) throw new InvalidOperationException("invalid_request");
-        RemoveWhere(row => row.Entry.Id == id);
+        lock (gate)
+        {
+            if (index.Rows.TryGetValue(id, out var row) && Cache(row)) cacheRequests.Remove(row.Entry.TrackId);
+            RemoveWhere(row => row.Entry.Id == id);
+        }
     }
     private void RemoveWhere(Func<StoredAudio, bool> predicate)
     {

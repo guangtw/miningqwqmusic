@@ -223,6 +223,23 @@ export class OfflineStore {
     const previous = this.index.rows;
     this.index.rows = previous.filter((r: Stored) => !expired(r));
     let changed = previous.length !== this.index.rows.length;
+    // Legacy versions kept a row per quality. The newest request is the only
+    // possible current slot; if it did not finish, none of the older files is
+    // safe to expose. Downloads have their own independent lifetime.
+    const latest = new Map<string, Stored>();
+    const ambiguous = new Set<string>();
+    for (const row of this.index.rows) {
+      if (row.entry.kind !== 'cache') continue;
+      const old = latest.get(row.entry.trackId);
+      if (!old || row.entry.createdAt > old.entry.createdAt) {
+        latest.set(row.entry.trackId, row);
+        ambiguous.delete(row.entry.trackId);
+      } else if (row.entry.createdAt === old.entry.createdAt) ambiguous.add(row.entry.trackId);
+    }
+    const beforeMerge = this.index.rows.length;
+    this.index.rows = this.index.rows.filter((row: Stored) => row.entry.kind !== 'cache' ||
+      (latest.get(row.entry.trackId) === row && !ambiguous.has(row.entry.trackId)));
+    changed = changed || beforeMerge !== this.index.rows.length;
     for (const row of this.index.rows) {
       const entry = row.entry;
       if (active(entry)) {
@@ -375,14 +392,17 @@ export class OfflineStore {
     if (cache && (!this.index.cacheEnabled || spec.bytes > this.index.maxCacheBytes)) return undefined;
     const previous = this.index.rows.find((r: Stored) => r.entry.kind === spec.kind &&
       r.entry.trackId === spec.trackId && r.entry.quality === spec.quality);
+    const sameTrackCache = cache ? this.index.rows.filter((r: Stored) => r.entry.kind === 'cache' &&
+      r.entry.trackId === spec.trackId) : [];
     // Keep manually saved copies until explicit deletion. Only cache follows a new current source.
     if (previous && !expired(previous) && previous.entry.status !== 'failed' &&
-      (!cache || previous.md5 === spec.md5)) return snapshot(previous.entry);
-    const others = this.index.rows.filter((row: Stored) => row !== previous);
+      (!cache || (previous.md5 === spec.md5 && sameTrackCache.length === 1))) return snapshot(previous.entry);
+    const others = this.index.rows.filter((row: Stored) => cache ? !sameTrackCache.includes(row) : row !== previous);
     const pending = others.filter((row: Stored) => row.entry.kind === spec.kind && active(row.entry));
     if (pending.length >= (cache ? 1 : 3)) throw new Error('queue_full');
     const removed = cache ? this.cacheEvictions(others, spec.bytes, false) : others.filter(expired);
-    if (previous) removed.push(previous);
+    if (cache) removed.push(...sameTrackCache);
+    else if (previous) removed.push(previous);
     const excluded = new Set<Stored>(removed);
     const reserved = others.reduce((n: number, row: Stored) => n +
       (!excluded.has(row) && active(row.entry) ? Math.max(0, row.entry.bytes - row.entry.writtenBytes) : 0), 0);

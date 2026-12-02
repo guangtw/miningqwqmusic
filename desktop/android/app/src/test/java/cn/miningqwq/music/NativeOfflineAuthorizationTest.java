@@ -7,10 +7,30 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Arrays;
 
 import static org.junit.Assert.*;
 
 public class NativeOfflineAuthorizationTest {
+    @Test public void legacyCacheMergeKeepsNewestAndNeverDeletesDownloads() throws Exception {
+        JSONObject old = new JSONObject().put("id", "old").put("trackId", "12").put("kind", "cache").put("createdAt", 1);
+        JSONObject latest = new JSONObject().put("id", "latest").put("trackId", "12").put("kind", "cache").put("createdAt", 2);
+        JSONObject download = new JSONObject().put("id", "download").put("trackId", "12").put("kind", "download").put("createdAt", 3);
+        assertEquals(Collections.singletonList(old), NativeOfflineAudio.legacyCacheDuplicates(Arrays.asList(old, latest, download)));
+        old.put("createdAt", 2);
+        assertEquals(Arrays.asList(old, latest), NativeOfflineAudio.legacyCacheDuplicates(Arrays.asList(old, latest, download)));
+    }
+    @Test public void supersedingCacheCancelsAllQualitiesButNotDownloadsOrOtherTracks() throws Exception {
+        Map<String, JSONObject> grants = new HashMap<>();
+        grants.put("old", new JSONObject().put("trackId", "12").put("kind", "cache").put("quality", "lossless"));
+        grants.put("otherQuality", new JSONObject().put("trackId", "12").put("kind", "cache").put("quality", "exhigh"));
+        grants.put("download", new JSONObject().put("trackId", "12").put("kind", "download"));
+        grants.put("otherTrack", new JSONObject().put("trackId", "13").put("kind", "cache"));
+        NativeOfflineAudio.cancelCacheGrants(grants, "12");
+        assertEquals(2, grants.size());
+        assertTrue(grants.containsKey("download"));
+        assertTrue(grants.containsKey("otherTrack"));
+    }
     private static final String OLD = "https://old.music.126.net/fixture.wav";
     private static final String NEW = "https://fresh.music.126.net/fixture.wav";
 

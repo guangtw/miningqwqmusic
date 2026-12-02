@@ -76,7 +76,7 @@ final class NativeOfflineAudio {
     private static final Map<String, JSONObject> authorizing = new HashMap<>();
     private final Set<JSONObject> ownedGrants = new HashSet<>();
     private final Map<String, Long> checkedFiles = new HashMap<>();
-    private boolean observing, stopped;
+    private boolean observing, stopped, storageReady;
     private ScheduledFuture<?> nextCheck;
 
     NativeOfflineAudio(Context context) {
@@ -100,6 +100,9 @@ final class NativeOfflineAudio {
         worker.execute(() -> {
             stopped = false;
             observing = true;
+            storageReady = false;
+            try { mergeLegacyCache(); storageReady = true; }
+            catch (IOException | SecurityException | IllegalStateException ignored) { return; }
             // A process exit can land between persisting a smaller budget and trimming files.
             try { applyCacheSettings(); }
             catch (IOException | JSONException | IllegalStateException | SecurityException ignored) {}
@@ -139,6 +142,30 @@ final class NativeOfflineAudio {
         }
     }
 
+    private void mergeLegacyCache() throws IOException {
+        for (JSONObject row : legacyCacheDuplicates(rows())) erase(row);
+    }
+
+    static List<JSONObject> legacyCacheDuplicates(List<JSONObject> all) {
+        Map<String, JSONObject> newest = new HashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        for (JSONObject row : all) {
+            if (!"cache".equals(row.optString("kind"))) continue;
+            String track = row.optString("trackId");
+            JSONObject old = newest.get(track);
+            if (old == null || row.optLong("createdAt") > old.optLong("createdAt")) {
+                newest.put(track, row);
+                ambiguous.remove(track);
+            } else if (row.optLong("createdAt") == old.optLong("createdAt")) ambiguous.add(track);
+        }
+        List<JSONObject> discard = new ArrayList<>();
+        for (JSONObject row : all) {
+            if ("cache".equals(row.optString("kind")) && (ambiguous.contains(row.optString("trackId")) ||
+                    newest.get(row.optString("trackId")) != row)) discard.add(row);
+        }
+        return discard;
+    }
+
     private static boolean isPending(JSONObject row) {
         String state = row.optString("status");
         return "queued".equals(state) || "transferring".equals(state);
@@ -149,6 +176,7 @@ final class NativeOfflineAudio {
     void dispatch(JSONObject message, Reply reply) {
         worker.execute(() -> {
             try {
+                if (!storageReady) throw new IOException("storage_unavailable");
                 if ("offline-start".equals(message.optString("type"))) authorizeStart(message, reply);
                 else reply.send(run(message), null);
             } catch (OfflineException error) {
@@ -209,7 +237,11 @@ final class NativeOfflineAudio {
     private long cacheBudget() { return index.getLong("budget", 512 * MIB); }
 
     private void cancelCacheGrants(String trackId) {
-        authorizing.values().removeIf(row -> "cache".equals(row.optString("kind"))
+        cancelCacheGrants(authorizing, trackId);
+    }
+
+    static void cancelCacheGrants(Map<String, JSONObject> grants, String trackId) {
+        grants.values().removeIf(row -> "cache".equals(row.optString("kind"))
                 && (trackId == null || trackId.equals(row.optString("trackId"))));
     }
 
@@ -260,6 +292,9 @@ final class NativeOfflineAudio {
             reply.send(new JSONObject(), null);
             return;
         }
+        // Authorization is asynchronous. A newer played version supersedes all
+        // earlier cache grants for this track, irrespective of requested quality.
+        if ("cache".equals(kind)) cancelCacheGrants(trackId);
         if (authorizing.size() >= 4) throw new OfflineException("queue_full");
         for (JSONObject row : authorizing.values()) {
             if (matchesRequest(row, trackId, kind, quality)) throw new OfflineException("queue_full");
@@ -419,6 +454,19 @@ final class NativeOfflineAudio {
         long duration = source.getLong("durationMs");
         String url = source.getString("url");
         if (cache && (!cacheEnabled() || !unmeteredNetwork())) return new JSONObject();
+
+        if (cache) {
+            JSONObject reusable = null;
+            for (JSONObject row : rows()) {
+                if (!"cache".equals(row.optString("kind")) || !trackId.equals(row.optString("trackId"))) continue;
+                refresh(row);
+                if (reusable == null && quality.equals(row.optString("quality")) &&
+                        md5.equals(row.optString("md5")) && !"failed".equals(row.optString("status")) && !expired(row)) {
+                    reusable = row;
+                } else erase(row);
+            }
+            if (reusable != null) return publicRow(reusable);
+        }
 
         int pending = 0;
         JSONObject retry = null;

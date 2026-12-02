@@ -21,12 +21,61 @@ internal static class Program
         await QueueAndVerification();
         await TransferLifecycle();
         await CacheBudget();
+        await CacheSingleSlot();
         await SourceBoundaries();
     }
 
     private static void Check(bool condition, string explanation)
     {
         if (!condition) throw new Exception(explanation);
+    }
+
+    private static async Task CacheSingleSlot()
+    {
+        using var s = new Session();
+        await s.Command("set-cache", new { enabled = true, maxBytes = 64L * 1024 * 1024 });
+        var download = String(await s.Start("download", "141"), "id");
+        await s.AwaitStatus(download, "ready");
+        var first = String(await s.Start("cache", "141"), "id");
+        await s.AwaitStatus(first, "ready");
+        using var playing = s.Store.OpenRead(first, out _)!;
+        var second = String(await s.Start("cache", "141", "exhigh"), "id");
+        await s.AwaitStatus(second, "ready");
+        Check(playing.ReadByte() >= 0, "Open playback handle must remain readable");
+        s.Restart();
+        var rows = (await s.Command("list")).GetProperty("entries").EnumerateArray().Select(row => String(row, "id")).ToHashSet();
+        Check(rows.SetEquals(new[] { download, second }), "Cache slot or manual download did not survive correctly");
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Protocol = new OfflineProtocol(s.Store, async (request, ct) => {
+            if (request.Quality == "lossless") { entered.SetResult(); await release.Task; }
+            return await s.Source.ResolveAsync(request, ct);
+        }, _ => "unused");
+        var old = s.Start("cache", "142");
+        await entered.Task;
+        var newer = String(await s.Start("cache", "142", "exhigh"), "id");
+        await s.AwaitStatus(newer, "ready");
+        release.SetResult();
+        await Reject(async () => await old, "Superseded authorization must not start");
+        Check(s.Store.List().Entries.Count(row => row.TrackId == "142" && row.Kind == "cache") == 1, "Late authorization published");
+
+        s.Store.Dispose();
+        var indexPath = Path.Combine(s.DirectoryPath, "index-v1.json");
+        var index = JsonNode.Parse(File.ReadAllText(indexPath))!.AsObject();
+        var indexRows = index["Rows"]!.AsObject();
+        var legacy = indexRows[second]!.DeepClone();
+        var duplicate = Guid.NewGuid().ToString("D");
+        legacy["Entry"]!["Id"] = duplicate;
+        legacy["Entry"]!["Quality"] = "hires";
+        legacy["Entry"]!["CreatedAt"] = legacy["Entry"]!["CreatedAt"]!.GetValue<long>() + 1;
+        indexRows[duplicate] = legacy;
+        File.Copy(Path.Combine(s.DirectoryPath, second + ".media"), Path.Combine(s.DirectoryPath, duplicate + ".media"));
+        File.WriteAllText(indexPath, index.ToJsonString());
+        s.Restart();
+        rows = s.Store.List().Entries.Select(row => row.Id).ToHashSet();
+        Check(rows.Contains(duplicate) && !rows.Contains(second) && rows.Contains(download), "Legacy cache merge or download preservation failed");
+        Check(!File.Exists(Path.Combine(s.DirectoryPath, second + ".media")), "Legacy cache file was not cleaned");
     }
 
     private static string String(JsonElement row, string key) => row.GetProperty(key).GetString()!;

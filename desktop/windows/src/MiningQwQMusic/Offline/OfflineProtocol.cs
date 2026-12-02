@@ -31,9 +31,10 @@ internal sealed class OfflineProtocol(OfflineStore store, Func<OfflineRequest, C
             case "start":
                 var request = ParseStart(payload);
                 if (request.Kind == "cache" && !store.CanStartCache()) return new JsonObject();
+                long? cacheRequest = request.Kind == "cache" ? store.BeginCache(request.TrackId) : null;
                 var asset = await resolve(request, token);
                 token.ThrowIfCancellationRequested();
-                return (object?)store.Start(request, asset) ?? new JsonObject();
+                return (object?)store.Start(request, asset, cacheRequest) ?? new JsonObject();
             default: throw new InvalidOperationException("unsupported_client");
         }
     }

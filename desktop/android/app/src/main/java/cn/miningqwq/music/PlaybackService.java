@@ -48,6 +48,9 @@ public final class PlaybackService extends Service {
     private boolean foreground, starting;
     private int state;
     private final NativeQueue queue = new NativeQueue();
+    interface Sources { NativePcmPlayer.Source member(String id, String quality, String mode) throws IOException; }
+    Sources sources = MemberPlaybackSource::new;
+    MediaSession.Token sessionToken() { return session.getSessionToken(); }
     private NativePcmPlayer pcm;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -287,7 +290,7 @@ public final class PlaybackService extends Service {
         queue.pause(false);
         resetClock();
         try {
-            pcm.start(new MemberPlaybackSource(queue.current().id, quality, mode),
+            pcm.start(sources.member(queue.current().id, quality, mode),
                     mining ? () -> StageAssets.load(getAssets()) : null);
         } catch (IOException invalid) {
             stopNative();

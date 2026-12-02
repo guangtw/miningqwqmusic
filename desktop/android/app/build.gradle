@@ -42,6 +42,7 @@ android {
     }
     buildTypes {
         debug {
+            if (project.hasProperty('nativeQueueValidation')) applicationIdSuffix '.queuevalidation'
             buildConfigField 'boolean', 'INTERNAL_NATIVE_QUEUE', project.hasProperty('nativeQueueValidation') ? 'true' : 'false'
         }
         release {

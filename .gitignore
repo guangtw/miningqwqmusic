@@ -29,3 +29,11 @@ test-results
 
 # 本机私有：定稿题库含答案，不进 Git
 /.local/
+
+# Developer output and local release bundles
+/*.log
+/.VSCodeCounter/
+/tmp/
+/release-*.tar.gz
+/src.zip
+/$null

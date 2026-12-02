@@ -39,7 +39,9 @@ beforeEach(() => {
   vi.resetModules();
   localStorage.clear();
 });
-afterEach(() => {
+afterEach(async () => {
+  // Dispose delayed conversation refreshes before another test replaces fetch.
+  (await import('@/src/frontend/lib/messages')).resetMessages();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();

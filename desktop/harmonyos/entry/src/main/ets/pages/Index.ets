@@ -241,10 +241,14 @@ struct MusicSurface {
       this.session?.update(playing, position, duration);
     }, () => {
       this.current = undefined;
-      if (this.session) this.session.nativePlayback = false;
+      if (this.session) {
+        this.session.activePlayer = undefined;
+        this.session.nativePlayback = false;
+      }
       this.session?.update(false, 0, 0);
     }, local ? {} : info.headers, local?.file);
     this.current = player;
+    if (this.session) this.session.activePlayer = player;
     return player;
   }
 

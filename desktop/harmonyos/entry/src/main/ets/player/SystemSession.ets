@@ -1,3 +1,4 @@
+import type { NativeAudio } from './NativeAudio';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
@@ -28,6 +29,8 @@ export class SystemSession {
   private generation: number = 0;
   private closed: boolean = false;
   nativePlayback: boolean = false;
+  activePlayer?: NativeAudio;
+  private playbackRevision: number = 0;
 
   private packaged: boolean;
 
@@ -42,6 +45,13 @@ export class SystemSession {
   }
 
   private command(action: string, time: number = 0): void {
+    // System play, pause and seek must reach the output even while ArkWeb sleeps.
+    const player = this.activePlayer;
+    if (player && this.nativePlayback) {
+      if (action === 'play') { player.play(); return; }
+      if (action === 'pause') { player.pause(); return; }
+      if (action === 'seekto') { player.seek(time / 1000); return; }
+    }
     this.controller.runJavaScript(`window.echoMusicCommand?.('${action}', ${time / 1000})`)
       .catch(() => console.warn('网页暂时无法接收播控操作'));
   }
@@ -168,7 +178,10 @@ export class SystemSession {
 
   update(playing: boolean, position: number, duration: number): void {
     if (this.closed) return;
+    const revision = ++this.playbackRevision;
+    const measuredAt = Date.now();
     this.enqueue(async () => {
+      if (revision !== this.playbackRevision || this.closed) return;
       if (!playing) await this.stopBackground();
       if (!playing && !this.session) return;
       const session = await this.connect();
@@ -183,9 +196,10 @@ export class SystemSession {
           console.warn('系统未授予本次后台播放任务');
         }
       }
+      if (revision !== this.playbackRevision || this.closed) return;
       await session.setAVPlaybackState({
         state: playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
-        speed: 1, position: { elapsedTime: Math.max(0, position), updateTime: Date.now() }
+        speed: playing ? 1 : 0, position: { elapsedTime: Math.max(0, position), updateTime: measuredAt }
       });
     });
   }

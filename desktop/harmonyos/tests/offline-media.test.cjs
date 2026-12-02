@@ -138,6 +138,27 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   assert.deepEqual(closed, [17, 18]);
 });
 
+test('system keys reach the active native player while ArkWeb is asleep', async () => {
+  const calls = [];
+  const { SystemSession } = loadEts('player/SystemSession.ets', {
+    '@kit.AbilityKit': {}, '@kit.AVSessionKit': {}, '@kit.BackgroundTasksKit': {},
+    '@kit.ArkWeb': {}, '@kit.ImageKit': {}, '@kit.MediaKit': {}, '@kit.NetworkKit': {}
+  });
+  const controller = { async runJavaScript(command) { calls.push(command); } };
+  const session = new SystemSession({}, controller);
+  session.activePlayer = {
+    play() { calls.push('play'); }, pause() { calls.push('pause'); }, seek(seconds) { calls.push(seconds); }
+  };
+  session.nativePlayback = true;
+  session.command('pause');
+  session.command('seekto', 4250);
+  session.command('play');
+  assert.deepEqual(calls, ['pause', 4.25, 'play']);
+  session.activePlayer = undefined;
+  session.command('pause');
+  assert.match(calls.at(-1), /echoMusicCommand/);
+});
+
 function pcm(seconds) {
   const rate = 48000;
   const data = Buffer.alloc(44 + seconds * rate * 2);

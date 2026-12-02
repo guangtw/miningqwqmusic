@@ -625,6 +625,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       // Preserve the legacy fallback while distinguishing it from actual source evidence.
       level: evidencedLevel ?? inferredLevel,
       ...(offline ? { offline } : {}),
+      ...(candidate.catalogLevel && asIdString(data.id) === trackId && !preview ? { catalogFileMatch: true as const } : {}),
       ...(inferredLevel ? { levelInferred: true as const } : {}),
       access: data.access,
       bitrate,

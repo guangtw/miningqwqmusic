@@ -41,6 +41,7 @@ export const INSTALL_CONTROLS = `(() => {
       const audio = Reflect.construct(target, args);
       const milliseconds = value => Number.isFinite(value) ? Math.max(0, Math.round(value * 1000)) : 0;
       const playing = () => !audio.paused && !audio.ended;
+      let reportedMs = -1;
       audio.addEventListener('play', () => { if (playing()) activeAudio = audio; });
       const sync = event => {
         if (event.type === 'playing' && playing()) activeAudio = audio;
@@ -50,11 +51,14 @@ export const INSTALL_CONTROLS = `(() => {
               activeAudio?.getAttribute('src') || !audio.getAttribute('src')) return;
           activeAudio = audio;
         }
-        publish();
-        window.recordStoreMedia?.webPlayback(playing(),
-          milliseconds(audio.currentTime), milliseconds(audio.duration));
+        const position = milliseconds(audio.currentTime);
+        if (event.type === 'timeupdate') {
+          if (!playing() || Math.abs(position - reportedMs) < 500) return;
+        } else publish();
+        reportedMs = position;
+        window.recordStoreMedia?.webPlayback(playing(), position, milliseconds(audio.duration));
       };
-      for (const event of ['playing', 'pause', 'seeked', 'ended', 'durationchange']) audio.addEventListener(event, sync);
+      for (const event of ['playing', 'pause', 'seeked', 'ended', 'durationchange', 'timeupdate']) audio.addEventListener(event, sync);
       return audio;
     }
   });

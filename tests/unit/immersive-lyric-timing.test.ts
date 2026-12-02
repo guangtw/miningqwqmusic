@@ -22,28 +22,31 @@ describe('3D lyric material', () => {
     const uniforms = line.mesh.material.uniforms;
     const sample = (timeMs: number) => {
       line.setLyricTime(timeMs, true);
-      return [uniforms.uProgress.value, uniforms.uSinging.value, uniforms.uLineActive.value];
+      return [uniforms.uProgress.value, uniforms.uSinging.value, uniforms.uTranslationProgress.value];
     };
-    expect(sample(1050)).toEqual([0.5, 1, 1]);
-    expect(sample(1150)).toEqual([1, 0, 1]);
-    expect(sample(1500)).toEqual([1, 0, 1]);
-    expect(sample(2600)).toEqual([2, 1, 1]);
-    expect(sample(2600)).toEqual([2, 1, 1]);
-    expect(sample(4100)).toEqual([5, 0, 1]);
-    expect(sample(4000)).toEqual([3.5, 1, 1]);
-    expect(sample(900)).toEqual([0, 0, 1]);
+    expect(sample(1050)).toEqual([0.5, 1, 0.2]);
+    expect(sample(1150)).toEqual([1, 0, 0.4]);
+    expect(sample(1500)).toEqual([1, 0, 0.4]);
+    expect(sample(2600)).toEqual([2, 1, 0.8]);
+    expect(sample(2600)).toEqual([2, 1, 0.8]);
+    expect(sample(4100)).toEqual([5, 0, 2]);
+    expect(sample(4000)).toEqual([3.5, 1, 1.4]);
+    expect(sample(900)).toEqual([0, 0, 0]);
+    line.setLyricTime(2600, false);
+    expect(uniforms.uTranslationProgress.value).toBe(0);
     line.dispose();
   });
 
   it('lights an active LRC line as a whole and keeps the upcoming line dim', () => {
-    const line = new LyricLine3D([run], 2);
+    const line = new LyricLine3D([run, { ...run, text: '译文' }], 2);
     const uniforms = line.mesh.material.uniforms;
     line.setLyricTime(1200, true);
     expect(uniforms.uProgress.value).toBe(5);
+    expect(uniforms.uTranslationProgress.value).toBe(2);
     expect(uniforms.uSinging.value).toBe(0);
     line.setLyricTime(1100, false);
     expect(uniforms.uProgress.value).toBe(0);
-    expect(uniforms.uLineActive.value).toBe(0);
+    expect(uniforms.uTranslationProgress.value).toBe(0);
     line.dispose();
   });
 });

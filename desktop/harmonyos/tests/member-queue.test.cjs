@@ -413,3 +413,40 @@ test('independent EQ on an ordinary track opens the EQ-only stream and reports i
   assert.deepEqual(h.routes, ['eq']);
   h.queue.take();
 });
+
+test('Harmony system lyrics follow the measured cursor, pause, backward seek and next track', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/SystemSession.ets'), 'utf8');
+  const deviceInfo = { sdkApiVersion: 21 };
+  const kits = {
+    './MemberQueue': { MemberQueue: class { active() { return true; } } },
+    '@kit.BasicServicesKit': { deviceInfo },
+    '@kit.AVSessionKit': { avSession: { PlaybackState: {} } },
+  };
+  const ctx = { module: { exports: {} }, require: k => kits[k] || {}, setTimeout, clearTimeout };
+  vm.runInNewContext(transformSync(source, { format: 'cjs', loader: 'ts' }).code, ctx);
+  const session = new ctx.module.exports.SystemSession({}, {});
+  const card = [];
+  session.session = { async setAVPlaybackState() {}, async setAVMetadata(data) { card.push(data); } };
+  session.memberTrack({ id: '1', title: 'A', artist: 'Artist' });
+  const lrc = '[01:52.45]Earlier\n[01:55.88]Chorus\n[01:59.80]Later';
+  session.memberLyrics(lrc);
+  const at = async (ms, playing = true) => { session.update(playing, ms, 325266); await session.work; };
+  await at(116000);
+  assert.equal(card.at(-1).lyric, lrc);
+  assert.equal(card.at(-1).singleLyricText, 'Chorus');
+  const count = card.length;
+  await at(116100, false);
+  assert.equal(card.length, count, 'pausing within the same line keeps the displayed metadata');
+  await at(120113);
+  assert.equal(card.at(-1).singleLyricText, 'Later');
+  await at(112451);
+  assert.equal(card.at(-1).singleLyricText, 'Earlier');
+  session.memberTrack({ id: '2', title: 'A', artist: 'Artist' }); // Same display name, different recording.
+  await at(4100);
+  assert.equal(card.at(-1).singleLyricText, '');
+  deviceInfo.sdkApiVersion = 12;
+  session.memberLyrics('[00:03.00]New track');
+  await at(4300);
+  assert.equal(card.at(-1).lyric, '[00:03.00]New track');
+  assert.equal(card.at(-1).singleLyricText, undefined);
+});

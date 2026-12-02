@@ -81,6 +81,8 @@ export type PlaySource = {
   bitrate?: number;
   restrictionReason?: string;
   resolvedVia?: "primary" | "unblock" | "grace";
+  /** The resolver named this track and the official CDN file length uniquely matches a catalog edition. */
+  catalogFileMatch?: true;
   authorizationScope?: "guest" | "authorized";
   authorizationVersion?: number;
   expiresAt?: string;

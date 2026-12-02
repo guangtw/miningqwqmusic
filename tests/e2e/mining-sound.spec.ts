@@ -1025,6 +1025,22 @@ for (const shell of ['Harmony', 'Android'] as const) {
         { webAudio: true, queueLength: 754, seconds: 130 },
       );
       await serveTrustedCandidate(page, baseURL);
+      // Keep the public cue times around 1:56 in 水星记, with synthetic text and PCM.
+      const lyricLines = [
+        ...Array.from({ length: 28 }, (_, i) => ({ timeMs: 3200 * i, text: '前段 ' + i })),
+        { timeMs: 115880, text: '甲乙丙', words: [
+          { text: '甲', startMs: 115880, endMs: 116570 },
+          { text: '乙', startMs: 116570, endMs: 117150 },
+          { text: '丙', startMs: 117150, endMs: 118520 },
+        ] },
+        { timeMs: 119800, text: '归来', words: [
+          { text: '归', startMs: 119800, endMs: 125000 }, { text: '来', startMs: 125000, endMs: 128000 },
+        ] },
+        { timeMs: 129000, text: '尾声' },
+      ];
+      await page.route('**/api/music/track/201/lyric', route => route.fulfill({
+        json: { code: 0, data: { trackId: '201', lines: lyricLines } },
+      }));
       if (shell === 'Android') {
         // Exercise the shipped shell bridge, including its capability handshake and route notifications.
         await page.addInitScript({
@@ -1074,6 +1090,8 @@ for (const shell of ['Harmony', 'Android'] as const) {
       await expect(chip).toHaveAttribute('aria-label', /Mining/, { timeout: 15000 });
       await page.evaluate(() => Reflect.get(window, 'systemActions').get('seekto')({ seekTime: 116 }));
       await expect.poll(async () => (await mediaState(page))?.time).toBeGreaterThanOrEqual(116);
+      const currentLine = page.locator('.nowplaying .lyric-line.active');
+      await expect(currentLine).toHaveText('甲乙丙');
       await visibility(page, true);
       const request = await page.evaluate(() => Reflect.get(window, 'deviceRequest'));
       expect(request).toMatchObject({ index: 0, mining: true, eq: true });
@@ -1102,6 +1120,14 @@ for (const shell of ['Harmony', 'Android'] as const) {
       await visibility(page, false);
       await expect.poll(async () => (await mediaState(page))?.time).toBeGreaterThanOrEqual(120.113);
       await expect(chip).toHaveAttribute('aria-label', /Mining/);
+      await expect(currentLine).toHaveText('归来');
+      await expect(currentLine.locator(':scope > span').first()).toBeInViewport();
+      await expect.poll(() => currentLine.locator(':scope > span').first().evaluate(el =>
+        parseFloat((el as HTMLElement).style.getPropertyValue('--p')))).toBeGreaterThan(1);
+      if (shell === 'Android') {
+        expect(request.cardLyrics?.trackId).toBe('201');
+        expect(request.cardLyrics.lines).toEqual(lyricLines.map(({ timeMs, text }) => ({ timeMs, text })));
+      }
       expect((await graphEvidence(page)).activeBound).toBe(true);
     },
   );

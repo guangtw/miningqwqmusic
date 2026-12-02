@@ -118,10 +118,27 @@ describe("NeteaseLikeAdapter mapping", () => {
         { id: 1365221826, url: cdn, level: "jymaster" }] });
     });
     await expect(adapter.getPlaySource("1365221826", { level: "hires", unblockMode: "force_on" }))
-      .resolves.toMatchObject({ url: cdn, access: "vip", level: "lossless", bitrate: 811779, preview: false });
+      .resolves.toMatchObject({ url: cdn, access: "vip", level: "lossless", bitrate: 811779, preview: false, resolvedVia: "unblock", catalogFileMatch: true });
     const first = new URL(String(fetchMock.mock.calls[0][0]));
     expect([first.pathname, first.searchParams.get("source")]).toEqual(["/song/url/match", "byfuns"]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [undefined, "https://m801.music.126.net/full", 28051793],
+    [108485, "https://cdn.test/full", 28051793],
+    [108485, "https://m801.music.126.net/full", 28051800],
+  ])("withholds catalog lyric timing without a matching ID, official host and measured size", async (id, url, bytes) => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns"] });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD") return headResponse(Number(bytes));
+      if (new URL(String(input)).pathname === "/song/detail") return jsonResponse({ songs: [
+        { id: 108485, dt: 276447, fee: 1, sq: { size: 28051793, br: 811779 } }] });
+      return jsonResponse({ data: [{ id, url }] });
+    });
+    const actual = await adapter.getPlaySource("108485", { level: "lossless", unblockMode: "force_on" });
+    expect(actual.url).toBe(url);
+    expect(actual.catalogFileMatch).toBeUndefined();
   });
 
   it("discards a mismatched ID and tries the other authorized source before the official preview", async () => {

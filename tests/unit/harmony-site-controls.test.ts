@@ -35,10 +35,16 @@ it('ignores late events from old detached audio after the replacement starts', (
   wet.dispatchEvent(new Event('playing'));
   expect(webPlayback).toHaveBeenLastCalledWith(true, 41000, 180000);
   webPlayback.mockClear();
-  for (const event of ['pause', 'playing', 'seeked', 'ended', 'durationchange']) {
+  for (const event of ['pause', 'playing', 'seeked', 'ended', 'durationchange', 'timeupdate']) {
     direct.dispatchEvent(new Event(event));
   }
   expect(webPlayback).not.toHaveBeenCalled();
+  wet.currentTime = 41.15;
+  wet.dispatchEvent(new Event('timeupdate'));
+  expect(webPlayback).not.toHaveBeenCalled();
+  wet.currentTime = 41.65;
+  wet.dispatchEvent(new Event('timeupdate'));
+  expect(webPlayback).toHaveBeenLastCalledWith(true, 41650, 180000);
   wet.currentTime = 0;
   wet.dispatchEvent(new Event('seeked'));
   expect(webPlayback).toHaveBeenLastCalledWith(true, 0, 180000);

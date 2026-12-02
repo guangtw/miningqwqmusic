@@ -62,7 +62,7 @@ final class MemberPlaybackSource implements NativePcmPlayer.Source {
             resolver.setRequestProperty("Accept", "application/json");
             if (resolver.getResponseCode() != 200) throw new IOException("Playback lookup failed");
             try (InputStream input = resolver.getInputStream()) {
-                JSONObject response = new JSONObject(readJson(input));
+                JSONObject response = new JSONObject(readJson(input, 128 * 1024));
                 String media = verify(response, id);
                 JSONObject data = response.getJSONObject("data");
                 playbackLevel = data.optBoolean("levelInferred") ? "" : data.optString("level", "");
@@ -132,7 +132,7 @@ final class MemberPlaybackSource implements NativePcmPlayer.Source {
                 lookup.setRequestProperty("Cookie", cookie);
                 if (lookup.getResponseCode() != 200) return false;
                 try (InputStream in = lookup.getInputStream()) {
-                    JSONObject response = new JSONObject(readJson(in));
+                    JSONObject response = new JSONObject(readJson(in, 128 * 1024));
                     verify(response, id);
                     JSONObject data = response.getJSONObject("data");
                     JSONObject fresh = NativeOfflineAudio.verifiedDescriptor(response, data.getJSONObject("offline"), id, true);
@@ -158,6 +158,19 @@ final class MemberPlaybackSource implements NativePcmPlayer.Source {
         return address;
     }
 
+    static NativeLyricTimeline loadLyrics(String id) throws IOException, JSONException {
+        // Queue entries have already passed playbackEndpoint's track ID validation.
+        String url = NavigationPolicy.ORIGIN + "/api/music/track/" + id + "/lyric";
+        HttpsURLConnection request = connect(url);
+        try {
+            request.setRequestProperty("Accept", "application/json");
+            if (request.getResponseCode() != 200) return NativeLyricTimeline.EMPTY;
+            try (InputStream in = request.getInputStream()) {
+                return NativeLyricTimeline.fromResponse(new JSONObject(readJson(in, 1024 * 1024)), id);
+            }
+        } finally { request.disconnect(); }
+    }
+
     private static HttpsURLConnection connect(String address) throws IOException {
         HttpsURLConnection c = (HttpsURLConnection) new URL(address).openConnection();
         c.setUseCaches(false);
@@ -166,11 +179,11 @@ final class MemberPlaybackSource implements NativePcmPlayer.Source {
         c.setReadTimeout(10000);
         return c;
     }
-    private static String readJson(InputStream input) throws IOException {
+    private static String readJson(InputStream input, int limit) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] block = new byte[4096];
         for (int n; (n = input.read(block)) != -1;) {
-            if (output.size() + n > 128 * 1024) throw new IOException("Playback response too large");
+            if (output.size() + n > limit) throw new IOException("Playback response too large");
             output.write(block, 0, n);
         }
         return output.toString(StandardCharsets.UTF_8.name());

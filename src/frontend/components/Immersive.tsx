@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { coverOf } from '../api/types';
 import type { StageInput, ImmersiveStage } from '../immersive/stage';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { sized } from '../lib/artwork';
 import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { activeLineIndex, isUnsynced, type DisplayLine } from '../lib/lrc';
+import { useFrame } from '../lib/motion';
 import { DEFAULT_TINT, peekTint, tintOf } from '../lib/palette';
 import { motionEnabled, updateSettings } from '../lib/settings';
 import { useStore } from '../lib/store';
@@ -14,6 +15,7 @@ import { uiStore } from '../player/ui';
 import { HeartButton } from './HeartButton';
 import { HeartNote } from './HeartNote';
 import { Icon } from './Icon';
+import { LyricText, paintLyricProgress } from './LyricText';
 import { toggleNowPlaying } from './PlayerBar';
 import { QualityMenu } from './QualityMenu';
 import { SeekBar } from './SeekBar';
@@ -217,7 +219,6 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
   if (!track) return null;
   const artists = track.artists.map((artist) => artist.name).join(' / ');
   const excerpt = gl === 'off' && !unsynced;
-  const shown = lines.slice(Math.max(active, 0), Math.max(active, 0) + 2);
   // 前奏和纯音乐时场景里浮着 3D 的歌名，左上角的落款先让开，免得重复
   const titleInScene = gl === 'on' && !unsynced && (lines.length === 0 || active < 0);
   return (
@@ -244,9 +245,10 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
       <section className={`im-lyrics${unsynced ? ' im-plain' : ''}`} aria-label="歌词" aria-live="off" tabIndex={unsynced ? 0 : undefined}>
         {lines.length === 0 ? (
           <p>{hasLyric ? '暂无歌词' : '正在找歌词…'}</p>
+        ) : excerpt ? (
+          <FallbackLyrics lines={lines} open={open} />
         ) : (
-          (excerpt ? shown : lines).map((line, index) => {
-            const i = excerpt ? Math.max(active, 0) + index : index;
+          lines.map((line, i) => {
             return (
               <p key={i} aria-current={i === active ? 'true' : undefined}>
                 {line.text}
@@ -302,4 +304,29 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
       </div>
     </section>
   );
+}
+
+/** 无 WebGL 的可见歌词也读取解码器时间。只有换行才需要重新渲染。 */
+function FallbackLyrics({ lines, open }: { lines: DisplayLine[]; open: boolean }) {
+  const pausedAt = useStore(playerStore, s => s.playing ? null : s.position);
+  const [index, setIndex] = useState(-1);
+  const row = useRef<HTMLParagraphElement>(null);
+  const sync = useCallback(() => {
+    if (!open) return;
+    const timeMs = pausedAt ?? audioTime();
+    const next = activeLineIndex(lines, timeMs);
+    if (next !== index) setIndex(next);
+    else paintLyricProgress(row.current, lines[index], lines[index + 1]?.timeMs, timeMs);
+  }, [open, pausedAt, lines, index]);
+  useFrame(sync, open && pausedAt === null);
+  useLayoutEffect(sync, [sync]);
+  const first = Math.max(index, 0);
+  return lines.slice(first, first + 2).map((line, offset) => {
+    const current = first + offset === index;
+    return (
+      <p key={first + offset} ref={current ? row : undefined} aria-current={current || undefined} className={line.words?.length ? 'timed' : undefined}>
+        <LyricText line={line} nextMs={lines[first + offset + 1]?.timeMs} />
+      </p>
+    );
+  });
 }

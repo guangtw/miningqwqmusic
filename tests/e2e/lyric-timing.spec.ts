@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openImmersive, stubPlayback } from './playback-fixture';
 
 declare global {
-  interface Window { lyricShaderSamples: number[]; lyricMedia?: HTMLMediaElement }
+  interface Window { lyricShaderSamples: { original: number[]; translation: number[] }; lyricMedia?: HTMLMediaElement }
 }
 
 const line = {
@@ -25,7 +25,7 @@ const translatedLines = [{ timeMs: 1000, text: 'First verse' }, { timeMs: 11000,
 
 test.use({ serviceWorkers: 'block' });
 
-async function setup(page: Page, replacement = false) {
+async function setup(page: Page, source: 'primary' | 'replacement' | 'catalog-match' = 'primary') {
   await page.addInitScript(() => {
     // The player fades out before the native pause. Observe the WAV element through its real play method.
     const play = HTMLMediaElement.prototype.play;
@@ -39,7 +39,8 @@ async function setup(page: Page, replacement = false) {
     const id = new URL(route.request().url()).pathname.split('/')[4];
     return route.fulfill({ json: { code: 0, data: {
       trackId: id, url: '/test-audio.wav', ttlSeconds: 600, access: 'free',
-      preview: false, resolvedVia: replacement ? 'unblock' : 'primary',
+      preview: false, resolvedVia: source === 'primary' ? 'primary' : 'unblock',
+      ...(source === 'catalog-match' ? { catalogFileMatch: true } : {}),
     } } });
   });
   await page.route('**/api/music/track/*/lyric', (route) => {
@@ -93,6 +94,8 @@ test('classic lyrics hold through rests and follow both seeks on unequal repeate
   const hold = await scrub(slider, 6200);
   await expect.poll(async () => (await percentages(active))[1]).toBeCloseTo((hold - 4200) / 40, 0);
   await expect(active.locator('small')).toHaveText('First verse');
+  await expect.poll(() => active.locator('small span').evaluate(el =>
+    parseFloat(getComputedStyle(el).getPropertyValue('--p')))).toBeCloseTo((1 + (hold - 4200) / 4000) * 100 / 3, 0);
   const later = await scrub(slider, 13000);
   await expect(active.locator('small')).toHaveText('Reprise');
   await expect.poll(async () => (await percentages(active))[0]).toBeCloseTo((later - 11000) / 40, 0);
@@ -120,8 +123,55 @@ test('classic lyrics hold through rests and follow both seeks on unequal repeate
   await expect(active.locator(':scope > span')).toHaveCSS('--p', '100%');
 });
 
+// Read the composited glyph pixels. A moving CSS variable alone cannot prove the highlight is visible.
+async function glyphPixels(page: Page, glyph: Locator) {
+  const rect = await glyph.boundingBox();
+  if (!rect) throw Error('Missing lyric glyph');
+  const png = await page.screenshot({ clip: rect, scale: 'css' });
+  return page.evaluate(async data => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + data;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    return Array.from(ctx.getImageData(0, 0, image.width, image.height).data);
+  }, png.toString('base64'));
+}
+
+test('the ordinary player visibly paints the current word on a catalog-matched fallback recording', async ({ page }) => {
+  await setup(page, 'catalog-match');
+  const transport = await openClassic(page);
+  const slider = transport.getByRole('slider', { name: '播放进度' });
+  const row = page.locator('.lyric-line.active');
+  const words = row.locator(':scope > span');
+  await scrub(slider, 3200);
+  await expect.poll(() => percentages(row)).toEqual([100, 0, 0]);
+  await expect(words.nth(1)).toBeInViewport();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // Let the row settle before comparing the same screen coordinates at two paused cursors.
+  await page.waitForTimeout(750);
+  const before = await glyphPixels(page, words.nth(1));
+  const control = await glyphPixels(page, words.nth(0));
+  await scrub(slider, 8500);
+  await expect.poll(() => percentages(row)).toEqual([100, 100, 0]);
+  const after = await glyphPixels(page, words.nth(1));
+  const unchanged = await glyphPixels(page, words.nth(0));
+  const changedPixels = (a: number[], b: number[]) => {
+    expect(b.length).toEqual(a.length);
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.max(...[0, 1, 2].map(channel => Math.abs(a[i + channel] - b[i + channel]))) > 18) count++;
+    }
+    return count;
+  };
+  expect(changedPixels(before, after)).toBeGreaterThan(8 + changedPixels(control, unchanged));
+});
+
 test('a replacement audio source keeps lyrics at line level', async ({ page }) => {
-  await setup(page, true);
+  await setup(page, 'replacement');
   const transport = await openClassic(page);
   await scrub(transport.getByRole('slider', { name: '播放进度' }), 6200);
   const active = page.locator('.lyric-line.active');
@@ -129,6 +179,13 @@ test('a replacement audio source keeps lyrics at line level', async ({ page }) =
   await expect(active.locator(':scope > span')).toHaveCount(1);
   await expect(active.locator(':scope > span')).toHaveCSS('--p', '100%');
   await expect(active.locator('small')).toHaveText('First verse');
+  const indicator = active.locator('.lyric-time');
+  await expect(indicator).toBeVisible();
+  const at = await scrub(transport.getByRole('slider', { name: '播放进度' }), 4000);
+  await expect.poll(() => indicator.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue('--p'))))
+    .toBeCloseTo((at - 1000) / 100, 0);
+  await scrub(transport.getByRole('slider', { name: '播放进度' }), 13000);
+  await expect(active.locator('.lyric-time')).toHaveCount(0); // The final line has no known closing timestamp.
 });
 
 test('immersive text stays readable and seeks to the correct refrain without WebGL', async ({ page }) => {
@@ -146,12 +203,16 @@ test('immersive text stays readable and seeks to the correct refrain without Web
   await stage.getByRole('button', { name: '暂停' }).click();
   await expect.poll(() => page.evaluate(() => window.lyricMedia?.paused)).toBe(true);
   const current = stage.getByRole('region', { name: '歌词' }).locator('[aria-current=true]');
-  await scrub(stage.getByRole('slider'), 13000);
+  const at = await scrub(stage.getByRole('slider'), 13000);
+  await expect.poll(() => percentages(current)).toEqual([Number(((at - 11000) / 40).toFixed(1)), 0, 0]);
   await expect(current).toContainText('快慢停');
   await expect(current.locator('small')).toHaveText('Reprise');
   await expect(current).toBeInViewport();
   await scrub(stage.getByRole('slider'), 3000);
   await expect(current.locator('small')).toHaveText('First verse');
+  await expect.poll(() => percentages(current)).toEqual([100, 0, 0]);
+  await expect.poll(() => current.locator('small span').evaluate(el =>
+    parseFloat(getComputedStyle(el).getPropertyValue('--p')))).toBeCloseTo(100 / 3, 0);
   await stage.getByRole('button', { name: '下一首' }).click();
   await expect(current).toHaveText('逐行开始');
 });
@@ -160,22 +221,23 @@ test('the 3D shader receives sung glyph positions from the audio timeline', asyn
   await page.setViewportSize(isMobile ? { width: 390, height: 640 } : { width: 922, height: 620 });
   // Observe the uniforms actually sent to WebGL. The adjacent line also draws, with progress 0.
   await page.addInitScript(() => {
-    const samples: number[] = [];
-    window.lyricShaderSamples = samples;
+    const samples = window.lyricShaderSamples = { original: [] as number[], translation: [] as number[] };
     if (!window.WebGL2RenderingContext) return;
     const proto = WebGL2RenderingContext.prototype;
-    const progress = new WeakSet<WebGLUniformLocation>();
+    const progress = new WeakMap<WebGLUniformLocation, number[]>();
     const locate = proto.getUniformLocation;
     proto.getUniformLocation = function (program, name) {
       const location = locate.call(this, program, name);
-      if (location && name === 'uProgress') progress.add(location);
+      if (location && name === 'uProgress') progress.set(location, samples.original);
+      if (location && name === 'uTranslationProgress') progress.set(location, samples.translation);
       return location;
     };
     const write = proto.uniform1f;
     proto.uniform1f = function (location, value) {
-      if (location && progress.has(location)) {
-        if (samples.length === 128) samples.shift();
-        samples.push(value);
+      const values = location && progress.get(location);
+      if (values) {
+        if (values.length === 128) values.shift();
+        values.push(value);
       }
       write.call(this, location, value);
     };
@@ -193,10 +255,14 @@ test('the 3D shader receives sung glyph positions from the audio timeline', asyn
   await expect.poll(() => page.evaluate(() => window.lyricMedia?.paused)).toBe(true);
   const slider = stage.getByRole('slider');
   for (const t of [3300, 6200, 9500, 6300]) {
-    await page.evaluate(() => { window.lyricShaderSamples.length = 0; });
+    await page.evaluate(() => {
+      window.lyricShaderSamples.original.length = 0;
+      window.lyricShaderSamples.translation.length = 0;
+    });
     const ms = await scrub(slider, t);
     const expected = t < 4200 ? 1 : t < 8200 ? 1 + (ms - 4200) / 4000 : 2 + (ms - 9000) / 800;
     await expect.poll(() => page.evaluate((want) =>
-      window.lyricShaderSamples.some((v) => Math.abs(v - want) < 0.015), expected)).toBe(true);
+      window.lyricShaderSamples.original.some((v) => Math.abs(v - want) < 0.015) &&
+      window.lyricShaderSamples.translation.some((v) => Math.abs(v - want * 11 / 3) < 0.06), expected)).toBe(true);
   }
 });

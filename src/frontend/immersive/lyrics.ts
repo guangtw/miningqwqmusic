@@ -15,7 +15,7 @@ uniform float uTime;
 uniform float uEnterAt;
 uniform float uExitAt;
 uniform float uProgress;
-uniform float uLineActive;
+uniform float uTranslationProgress;
 uniform float uSinging;
 uniform float uCurve;
 uniform float uBeat;
@@ -37,9 +37,8 @@ float inCubic(float t) { return t * t * t; }
 void main() {
   float i = aIdx.x;
   float sub = aIdx.y;
-  // 副行没有独立的演唱时间，随整句点亮。
-  float p = uProgress - i;
-  float sung = sub > 0.5 ? uLineActive : clamp(p, 0.0, 1.0);
+  float p = (sub > 0.5 ? uTranslationProgress : uProgress) - i;
+  float sung = clamp(p, 0.0, 1.0);
   float dist = p - 0.5;
   float crest = exp(-dist * dist * 2.2) * uSinging * (1.0 - sub);
 
@@ -161,6 +160,7 @@ export class LyricLine3D {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   readonly uniforms: Record<string, THREE.IUniform>;
   private readonly count: number;
+  private readonly translationCount: number;
   private readonly cues: { word: NonNullable<LyricLine['words']>[number]; firstGlyph: number; glyphCount: number }[];
   readonly width: number;
   readonly height: number;
@@ -275,6 +275,7 @@ export class LyricLine3D {
     geo.setAttribute('aIdx', new THREE.InstancedBufferAttribute(idx, 2));
     geo.instanceCount = n;
     this.count = splitGraphemes(runs[0].text).length;
+    this.translationCount = splitGraphemes(runs[1]?.text ?? '').length;
     let firstGlyph = 0;
     this.cues = (runs[0].words ?? []).map((word) => {
       const glyphCount = splitGraphemes(word.text).length;
@@ -289,7 +290,7 @@ export class LyricLine3D {
       uEnterAt: { value: 0 },
       uExitAt: { value: -1 },
       uProgress: { value: 0 },
-      uLineActive: { value: 0 },
+      uTranslationProgress: { value: 0 },
       uSinging: { value: 0 },
       uCurve: { value: 0.32 },
       uBeat: { value: 0 },
@@ -320,7 +321,7 @@ export class LyricLine3D {
 
   setLyricTime(timeMs: number, active: boolean) {
     const u = this.uniforms;
-    u.uLineActive.value = active ? 1 : 0;
+    u.uTranslationProgress.value = 0;
     u.uProgress.value = active ? this.count : 0;
     u.uSinging.value = 0;
     if (!active) return;
@@ -331,6 +332,7 @@ export class LyricLine3D {
       u.uSinging.value = timeMs >= word.startMs ? 1 : 0;
       break;
     }
+    if (this.count) u.uTranslationProgress.value = this.translationCount * u.uProgress.value / this.count;
   }
 
   dispose() {

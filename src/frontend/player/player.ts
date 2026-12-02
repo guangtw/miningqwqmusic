@@ -46,6 +46,7 @@ export interface PlayerState {
   /** 本次请求的策略与实际命中的链路分开提供给展示层。 */
   unblockMode: PlayUnblockMode;
   resolvedVia: PlaySource['resolvedVia'] | null;
+  catalogFileMatch: boolean;
   access: PlaySource['access'] | null;
   /** 展示层可据此提供“放的歌不对？”入口；播放器不自动弹提示。 */
   canSwitchToStableSource: boolean;
@@ -70,7 +71,7 @@ export const playerStore = createStore<PlayerState>({
   activeMiningEq: null, nativeEq: null, nativeLevel: null,
   level: null,
   unblockMode: 'auto',
-  resolvedVia: null,
+  resolvedVia: null, catalogFileMatch: false,
   access: null,
   canSwitchToStableSource: false,
 });
@@ -875,13 +876,13 @@ async function resolveAndPlay(
     renewedOnce = false;
     recentPushed = false;
     set({ index, position: pendingLoad.position, duration: track.durationMs, lyric: null, preview: false, level: null,
-      resolvedVia: null, access: null, canSwitchToStableSource: false });
+      resolvedVia: null, catalogFileMatch: false, access: null, canSwitchToStableSource: false });
     updateMediaSession(track);
   }
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
   set({ loading: true, unblockMode, canSwitchToStableSource: false,
-    activeMiningEq: null, nativeEq: null, nativeLevel: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
+    activeMiningEq: null, nativeEq: null, nativeLevel: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, catalogFileMatch: false, preview: false } : {}) });
 
   try {
     // Coalesce same-tick changes before starting either request.
@@ -958,7 +959,8 @@ async function resolveAndPlay(
       set({ position: at });
     }
     const sourceLevel = src.levelInferred ? null : src.level ?? null;
-    set({ preview: src.preview, level: sourceLevel, resolvedVia: src.resolvedVia ?? null, access: src.access ?? null });
+    set({ preview: src.preview, level: sourceLevel, resolvedVia: src.resolvedVia ?? null,
+      catalogFileMatch: src.catalogFileMatch === true && src.trackId === track.id, access: src.access ?? null });
     trace?.('source-selected', at);
     const qualityNotice = `${track.id}:${requestedQuality}:${sourceLevel ?? 'unknown'}`;
     if (fresh && src.preview) toast(src.restrictionReason && /[一-鿿]/.test(src.restrictionReason)
@@ -1281,7 +1283,7 @@ function unload(keepSourceChoice = false) {
     lastQualityNotice = '';
     stableSourceTrackId = null;
   }
-  set({ playing: false, loading: false, mining: 'idle', activeMiningEq: null, nativeEq: null, nativeLevel: null, level: null, resolvedVia: null, access: null,
+  set({ playing: false, loading: false, mining: 'idle', activeMiningEq: null, nativeEq: null, nativeLevel: null, level: null, resolvedVia: null, catalogFileMatch: false, access: null,
     canSwitchToStableSource: false, unblockMode: keepSourceChoice ? get().unblockMode : 'auto' });
 }
 
@@ -1452,7 +1454,7 @@ async function prepareSelection(pending?: PendingMining) {
     intendedPlaying = play;
     if (play) recordOutput();
     set({ position, duration: source.durationMs, mining: 'ready', activeMiningEq: eq, level: null,
-      preview: false, resolvedVia: null, access: null, playing: play && !audio.paused, loading: false, canSwitchToStableSource: false });
+      preview: false, resolvedVia: null, catalogFileMatch: false, access: null, playing: play && !audio.paused, loading: false, canSwitchToStableSource: false });
   } catch (e) {
     if (preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
       const message = (signal.reason?.message ?? (e as Error).message) || '本曲的 Mining 云端音频暂不可用。';

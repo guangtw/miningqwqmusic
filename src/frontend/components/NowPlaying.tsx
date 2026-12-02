@@ -6,7 +6,7 @@ import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
 import { useBakedArt } from '../lib/bakedArt';
-import { activeLineIndex, canUseWordTiming, displayLines, isUnsynced, splitCredits, wordProgress } from '../lib/lrc';
+import { activeLineIndex, canUseWordTiming, displayLines, isUnsynced, splitCredits } from '../lib/lrc';
 import { tweenScroll, useFrame, useMedia } from '../lib/motion';
 import { heartStore, startHeartbeat, stopHeartbeat } from '../lib/heartMode';
 import { getSettings, motionEnabled, subscribeSettings, updateSettings } from '../lib/settings';
@@ -22,6 +22,7 @@ import { HeartButton } from './HeartButton';
 import { HeartNote } from './HeartNote';
 import { Immersive } from './Immersive';
 import { Icon } from './Icon';
+import { LyricText, paintLyricProgress } from './LyricText';
 import { LinerNotes } from './LinerNotes';
 import { toggleNowPlaying } from './PlayerBar';
 import { PopMenu } from './PopMenu';
@@ -180,15 +181,7 @@ export function NowPlaying() {
     const t = playing ? audioTime() : position;
     const i = unsynced ? -1 : activeLineIndex(lines, t);
     setActive(i);
-    const words = lines[i]?.words;
-    const row = listRef.current?.children[i];
-    if (!words || !row) return;
-    for (let w = 0; w < words.length; w++) {
-      const el = row.children[w] as HTMLElement | undefined;
-      if (!el) break;
-      const fill = `${(wordProgress(words[w], t) * 100).toFixed(1)}%`;
-      if (el.style.getPropertyValue('--p') !== fill) el.style.setProperty('--p', fill);
-    }
+    paintLyricProgress(listRef.current?.children[i], lines[i], lines[i + 1]?.timeMs, t);
   };
   useFrame(syncLyric, open && playing && !immersive && view === 'lyrics');
   useEffect(syncLyric, [open, immersive, view, playing, position, lines, unsynced]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -491,20 +484,20 @@ const LyricLines = memo(function LyricLines({
             if (!unsynced) on.seekTo(l.timeMs, false);
           }}
         >
-          {l.words?.length ? l.words.map((word, j) => <span key={j}>{word.text}</span>) : <span>{l.text}</span>}
-          {i === armed && (
-            <button
-              className="lyric-go"
-              aria-label={`从这句开始放（${formatTime(l.timeMs)}）`}
-              onClick={(e) => {
-                e.stopPropagation();
-                on.seekTo(l.timeMs, true);
-              }}
-            >
-              <Icon name="play" size={14} />
-            </button>
-          )}
-          {l.translation && <small>{l.translation}</small>}
+          <LyricText line={l} nextMs={lines[i + 1]?.timeMs}>
+            {i === armed && (
+              <button
+                className="lyric-go"
+                aria-label={`从这句开始放（${formatTime(l.timeMs)}）`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  on.seekTo(l.timeMs, true);
+                }}
+              >
+                <Icon name="play" size={14} />
+              </button>
+            )}
+          </LyricText>
         </div>
       ))}
     </>

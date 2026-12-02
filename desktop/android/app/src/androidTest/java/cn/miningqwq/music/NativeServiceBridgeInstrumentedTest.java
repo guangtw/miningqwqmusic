@@ -137,6 +137,13 @@ public class NativeServiceBridgeInstrumentedTest {
                 }
                 extractor.setDataSource((id.equals("101") ? first : second).getPath());
             });
+            instrumentation.runOnMainSync(() -> service.get().lyrics = id -> {
+                JSONArray lines = new JSONArray()
+                        .put(new JSONObject().put("timeMs", 0).put("text", id + " intro"))
+                        .put(new JSONObject().put("timeMs", 1500).put("text", id + " verse"));
+                return NativeLyricTimeline.fromResponse(new JSONObject().put("code", 0)
+                        .put("data", new JSONObject().put("trackId", id).put("lines", lines)), id);
+            });
             MediaController controller = new MediaController(context, service.get().sessionToken());
             JSONArray tracks = new JSONArray();
             for (String id : new String[]{"101", "102"})
@@ -152,6 +159,9 @@ public class NativeServiceBridgeInstrumentedTest {
             release.countDown();
             until("first track playback head did not move", () -> controller.getPlaybackState().getPosition() > 1700);
             assertEquals("mining", awaitRoute());
+            until("card lyric did not follow the seek", () -> "101 verse".equals(
+                    controller.getMetadata().getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)));
+
             instrumentation.runOnMainSync(() -> {
                 web.loadUrl("about:blank");
                 activity.moveTaskToBack(true);
@@ -167,6 +177,7 @@ public class NativeServiceBridgeInstrumentedTest {
             until("no natural next track without web page", () -> {
                 MediaMetadata metadata = controller.getMetadata();
                 return metadata != null && "102".equals(metadata.getString(MediaMetadata.METADATA_KEY_TITLE))
+                        && "102 intro".equals(metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE))
                         && controller.getPlaybackState().getPosition() > 150;
             });
             assertEquals("stale decoder was reopened", 3, opens.get());
@@ -180,6 +191,7 @@ public class NativeServiceBridgeInstrumentedTest {
                             .put("generation", snapshot.getLong("generation")));
                 } catch (Exception e) { throw new AssertionError(e); }
                 service.get().sources = MemberPlaybackSource::new;
+                service.get().lyrics = MemberPlaybackSource::loadLyrics;
             });
             context.unbindService(connection);
             first.delete(); second.delete();

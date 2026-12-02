@@ -22,6 +22,7 @@ class WebResponse {
 }
 
 const kits = {
+  '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: 21 } },
   '@kit.ArkTS': { util: { generateRandomUUID: crypto.randomUUID } },
   '@kit.CoreFileKit': { fileIo: {
     readSync(fd, buffer, options) {

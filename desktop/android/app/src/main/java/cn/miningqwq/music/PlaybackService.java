@@ -26,6 +26,9 @@ import org.json.JSONException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /** Foreground service for WebView controls or a service-owned member playback queue. */
 public final class PlaybackService extends Service {
@@ -53,6 +56,12 @@ public final class PlaybackService extends Service {
     private final NativeQueue queue = new NativeQueue();
     interface Sources { NativePcmPlayer.Source member(String id, String quality, String mode) throws IOException; }
     Sources sources = MemberPlaybackSource::new;
+    interface Lyrics { NativeLyricTimeline load(String id) throws IOException, JSONException; }
+    Lyrics lyrics = MemberPlaybackSource::loadLyrics;
+    private final ExecutorService lyricWorker = Executors.newSingleThreadExecutor();
+    private Future<?> lyricRequest;
+    private long lyricSelection;
+    private NativeLyricTimeline timeline = NativeLyricTimeline.EMPTY;
     MediaSession.Token sessionToken() { return session.getSessionToken(); }
     private NativePcmPlayer pcm;
     private NativeOfflineAudio playbackCache;
@@ -295,7 +304,7 @@ public final class PlaybackService extends Service {
             eq = request.optBoolean("eq");
             queue.replace(items, selected);
             queue.restoreHistory(history);
-            startSelected();
+            startSelected(NativeLyricTimeline.fromTrack(request.optJSONObject("cardLyrics"), queue.current().id));
         } else if (!"state".equals(action)) {
             if (!queue.accepts(request.getLong("generation"))) throw new IllegalStateException("Stale transport");
             nativeCommand(action, request.optLong("position"));
@@ -350,7 +359,11 @@ public final class PlaybackService extends Service {
         nativeTick.run();
     }
 
-    private void startSelected() {
+    private void startSelected() { startSelected(NativeLyricTimeline.EMPTY); }
+
+    private void startSelected(NativeLyricTimeline seed) {
+        clearLyrics();
+        timeline = seed;
         completed = false;
         reportedRoute = "";
         ordinaryRecorded = false;
@@ -365,17 +378,38 @@ public final class PlaybackService extends Service {
             stopNative();
             return;
         }
+        if (timeline == NativeLyricTimeline.EMPTY) loadLyrics(queue.current().id);
         handler.removeCallbacks(nativeTick);
         nativeTick.run();
+    }
+
+    private void clearLyrics() {
+        lyricSelection++;
+        if (lyricRequest != null) lyricRequest.cancel(true);
+        lyricRequest = null;
+        timeline = NativeLyricTimeline.EMPTY;
+    }
+
+    private void loadLyrics(String id) {
+        long selection = lyricSelection;
+        lyricRequest = lyricWorker.submit(() -> {
+            try {
+                NativeLyricTimeline loaded = lyrics.load(id);
+                handler.post(() -> {
+                    if (selection != lyricSelection) return;
+                    timeline = loaded;
+                    publishNative();
+                });
+            } catch (IOException | JSONException ignored) { /* Lyrics are optional for playback. */ }
+        });
     }
 
     private JSONObject nativeSnapshot() throws JSONException {
         NativeQueue.Track item = queue.current();
         long position = pcm.positionMs();
-        boolean same = item != null && track != null && item.id.equals(track.optString("id"));
         return new JSONObject().put("artist", item == null ? "" : item.artist)
                 .put("album", item == null ? "" : item.album).put("cover", item == null ? "" : item.cover)
-                .put("lyric", same ? track.optString("lyric") : "").put("generation", queue.generation()).put("index", queue.index())
+                .put("lyric", timeline.at(position)).put("generation", queue.generation()).put("index", queue.index())
                 .put("id", item == null ? "" : item.id).put("title", item == null ? "" : item.title)
                 .put("duration", item == null ? 0 : item.durationMs).put("position", position).put("route", route)
                 .put("error", lastError).put("status", item == null ? "idle" : queue.paused() ? "paused" : nativeStatus);
@@ -400,6 +434,7 @@ public final class PlaybackService extends Service {
     }
 
     private void stopNative() {
+        clearLyrics();
         handler.removeCallbacks(nativeTick);
         pcm.stop();
         queue.stop();
@@ -451,6 +486,8 @@ public final class PlaybackService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return binder; }
     @Override public void onDestroy() {
+        clearLyrics();
+        lyricWorker.shutdownNow();
         handler.removeCallbacksAndMessages(null);
         pcm.close();
         if (heldFocus) audio.abandonAudioFocusRequest(focus);

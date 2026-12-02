@@ -1,5 +1,5 @@
 import { MemberQueue, QueueTrack } from './MemberQueue';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import type { NativeAudio } from './NativeAudio';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
@@ -17,6 +17,8 @@ interface TrackInfo {
   cover: string;
   lyric: string;
 }
+
+interface CardLine { at: number; text: string; }
 
 export class SystemSession {
   private session?: avSession.AVSession;
@@ -51,8 +53,13 @@ export class SystemSession {
     if (!this.member.active() || SystemSession.retained.get(this.context) !== this) this.close();
   }
   private track?: TrackInfo;
+  private memberTrackId: string = '';
   private cover?: image.PixelMap;
   private duration: number = 0;
+  private position: number = 0;
+  private lyricSource: string = '';
+  private lyricLines: CardLine[] = [];
+  private published?: avSession.AVMetadata;
   private generation: number = 0;
   private closed: boolean = false;
   nativePlayback: boolean = false;
@@ -63,8 +70,9 @@ export class SystemSession {
   member: MemberQueue;
   memberTrack(track: QueueTrack): boolean {
     const previous = this.track;
-    const same = previous?.title === track.title && (!track.artist || previous.artist === track.artist)
+    const same = (!this.memberTrackId || this.memberTrackId === track.id) && previous?.title === track.title && (!track.artist || previous.artist === track.artist)
       && (!track.album || previous.album === track.album);
+    this.memberTrackId = track.id;
     this.applyMetadata({ title: track.title, artist: track.artist || (same ? previous?.artist : '') || '',
       album: track.album || (same ? previous?.album : '') || '',
       cover: track.cover || (same ? previous?.cover : '') || '', lyric: same ? previous?.lyric || '' : '' });
@@ -152,6 +160,37 @@ export class SystemSession {
     finally { this.background = false; }
   }
 
+  private currentLyric(lrc: string): string {
+    if (lrc !== this.lyricSource) {
+      this.lyricSource = lrc;
+      const lines: CardLine[] = [];
+      const offset = Number(/^\s*\[offset:([+-]?\d+)\]\s*$/im.exec(lrc)?.[1] ?? 0);
+      for (const row of lrc.split(/\r?\n/)) {
+        const matched = /^((?:\[\d+:\d{2}(?:\.\d{1,3})?\])+)(.+)$/.exec(row.trim());
+        if (!matched) continue;
+        const text = matched[2].trim();
+        if (!text) continue;
+        const stamps = /\[(\d+):(\d{2})(?:\.(\d{1,3}))?\]/g;
+        let stamp = stamps.exec(matched[1]);
+        while (stamp) {
+          const at = (Number(stamp[1]) * 60 + Number(stamp[2])) * 1000 + Number((stamp[3] ?? '').padEnd(3, '0')) - offset;
+          lines.push({ at: Math.max(0, at), text });
+          stamp = stamps.exec(matched[1]);
+        }
+      }
+      lines.sort((a: CardLine, b: CardLine) => a.at - b.at);
+      this.lyricLines = lines.length > 1 && lines[lines.length - 1].at === 0 ? [] : lines;
+    }
+    let lo = 0;
+    let hi = this.lyricLines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.lyricLines[mid].at <= this.position) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 ? this.lyricLines[lo - 1].text : '';
+  }
+
   private async publish(): Promise<void> {
     const t = this.track;
     if (!t || !this.session || this.closed) return;
@@ -159,8 +198,13 @@ export class SystemSession {
       assetId: JSON.stringify([t.title, t.artist, t.album]), title: t.title, artist: t.artist,
       album: t.album, duration: this.duration, lyric: t.lyric
     };
+    if (deviceInfo.sdkApiVersion >= 17) data.singleLyricText = this.currentLyric(t.lyric);
     if (this.cover) data.mediaImage = this.cover;
+    const last = this.published;
+    if (last && last.assetId === data.assetId && last.duration === data.duration && last.lyric === data.lyric &&
+      last.singleLyricText === data.singleLyricText && last.mediaImage === data.mediaImage) return;
     await this.session.setAVMetadata(data);
+    this.published = data;
   }
 
   private replaceCover(next?: image.PixelMap): void {
@@ -175,6 +219,7 @@ export class SystemSession {
     try { next = JSON.parse(json) as TrackInfo; } catch { return; }
     if (!next || typeof next.title !== 'string' || !next.title || typeof next.cover !== 'string' ||
       typeof next.artist !== 'string' || typeof next.album !== 'string' || typeof next.lyric !== 'string') return;
+    this.memberTrackId = '';
     this.applyMetadata(next);
   }
 
@@ -210,6 +255,7 @@ export class SystemSession {
   }
 
   selectLocal(path: string, filename: string): void {
+    this.memberTrackId = '';
     const generation = ++this.generation;
     this.replaceCover();
     this.track = { title: filename.replace(/\.[^.]+$/, ''), artist: '', album: '', cover: '', lyric: '' };
@@ -249,6 +295,7 @@ export class SystemSession {
     if (this.closed) return;
     const revision = ++this.playbackRevision;
     const measuredAt = Date.now();
+    this.position = Math.max(0, Math.round(position));
     // A decoder handoff emits pause before the successor announces buffering. Keep the
     // existing audio task across that transition, including the first seek on the new player.
     if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);

@@ -56,6 +56,10 @@ describe('word timing', () => {
     const primary = { resolvedVia: 'primary' as const, preview: false, duration: 200000 };
     const lyric = { trackId: 'recording', lines: [{ ...line(1000, '快慢唱。'), words }] };
     expect(canUseWordTiming(primary, 200100)).toBe(true);
+    const matched = { ...primary, resolvedVia: 'unblock' as const, catalogFileMatch: true };
+    expect(canUseWordTiming(matched, 200100)).toBe(true);
+    expect(canUseWordTiming({ ...matched, preview: true }, 200100)).toBe(false);
+    expect(canUseWordTiming(matched, 210000)).toBe(false);
     for (const source of [
       { ...primary, resolvedVia: 'unblock' as const },
       { ...primary, resolvedVia: 'grace' as const },

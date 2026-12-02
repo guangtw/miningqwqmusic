@@ -62,10 +62,11 @@ export function splitCredits(lines: DisplayLine[]): { credits: Credit[]; lines: 
 
 /** 替代录音、试听片段和明显的时长差异都不能保证与目录歌词共用逐词时间轴。 */
 export function canUseWordTiming(
-  source: { resolvedVia: PlaySource['resolvedVia'] | null; preview: boolean; duration: number },
+  source: { resolvedVia: PlaySource['resolvedVia'] | null; catalogFileMatch?: boolean; preview: boolean; duration: number },
   catalogMs: number,
 ): boolean {
-  if (source.resolvedVia !== 'primary' || source.preview || !(catalogMs > 0 && source.duration > 0)) return false;
+  const sameRecording = source.resolvedVia === 'primary' || (source.resolvedVia === 'unblock' && source.catalogFileMatch === true);
+  if (!sameRecording || source.preview || !(catalogMs > 0 && source.duration > 0)) return false;
   const tolerance = Math.max(2000, Math.min(5000, catalogMs * 0.02));
   return Math.abs(source.duration - catalogMs) <= tolerance;
 }

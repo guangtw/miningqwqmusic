@@ -90,6 +90,8 @@ public final class ProbePlaybackService extends Service {
         });
     }
 
+    // MediaSession notifications are exempt from Android 13 notification permission.
+    @android.annotation.SuppressLint("NotificationPermission")
     private void showRoute(int ticket, String route) {
         main.post(() -> {
             if (generation == ticket) getSystemService(NotificationManager.class).notify(281,
@@ -153,7 +155,8 @@ public final class ProbePlaybackService extends Service {
                     MediaFormat out = codec.getOutputFormat();
                     if (out.getInteger(MediaFormat.KEY_SAMPLE_RATE) != FrozenStage.RATE ||
                             out.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != 2 ||
-                            out.getInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT) != AudioFormat.ENCODING_PCM_16BIT)
+                            (out.containsKey(MediaFormat.KEY_PCM_ENCODING) ? out.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                                    : AudioFormat.ENCODING_PCM_16BIT) != AudioFormat.ENCODING_PCM_16BIT)
                         throw new IOException("Probe requires stereo 48 kHz PCM16");
                 }
                 if (slot < 0) continue;

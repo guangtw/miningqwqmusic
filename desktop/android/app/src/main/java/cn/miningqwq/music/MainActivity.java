@@ -154,7 +154,13 @@ public final class MainActivity extends Activity {
                         if (!mainFrame || !NavigationPolicy.isTrusted(origin.toString())) return;
                         try {
                             JSONObject payload = new JSONObject(message.getData());
-                            if (payload.optString("type").equals("persist-session")) {
+                            if (payload.optString("type").equals("native-playback-capabilities")) {
+                                // The PCM probe is debug-only and cannot play authorized production sources.
+                                // Never advertise it as a production transport until the service owns playback.
+                                JSONObject capabilities = NativePlaybackCapabilities.snapshot();
+                                reply.postMessage(new JSONObject().put("ack", payload.optString("ack"))
+                                        .put("ok", true).put("data", capabilities).toString());
+                            } else if (payload.optString("type").equals("persist-session")) {
                                 // Refresh rotates and revokes the previous server token. Commit
                                 // its replacement before the page treats the request as complete.
                                 CookieManager.getInstance().flush();

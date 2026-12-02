@@ -26,6 +26,9 @@
     send({ ...data, ack });
   });
   if (window.MiningAndroid) {
+    Object.defineProperty(window, 'MiningNativePlayback', {
+      value: Object.freeze({ version: 1, capabilities: () => transfer({ type: 'native-playback-capabilities' }) }),
+    });
     Object.defineProperty(window, 'MiningOffline', {
       value: Object.freeze({
         version: 1,

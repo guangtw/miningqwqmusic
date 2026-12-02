@@ -198,7 +198,7 @@ export class MemberQueue {
     if (route === this.cursor.route) return;
     this.cursor.route = route;
     const handoff = this.request?.handoff;
-    if (handoff) this.session.reportOutput(handoff, route);
+    if (handoff) this.session.reportOutput(handoff, route, this.transfer?.memberLevel ?? '');
   }
 
   private async open(transfer: OfflineTransfer, q: QueueRequest, track: QueueTrack, token: number): Promise<void> {

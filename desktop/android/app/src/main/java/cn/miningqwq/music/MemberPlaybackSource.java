@@ -23,6 +23,8 @@ final class MemberPlaybackSource implements NativePcmPlayer.Source {
     private WetTrackCache.Grant grant;
     private boolean replay, checkedInput;
     private String sourceMd5, sourceLevel;
+    private String playbackLevel = "";
+    String playbackLevel() { return playbackLevel; }
     private long authorizationVersion;
     private Object selection;
     private final String mode;
@@ -62,6 +64,8 @@ final class MemberPlaybackSource implements NativePcmPlayer.Source {
             try (InputStream input = resolver.getInputStream()) {
                 JSONObject response = new JSONObject(readJson(input));
                 String media = verify(response, id);
+                JSONObject data = response.getJSONObject("data");
+                playbackLevel = data.optBoolean("levelInferred") ? "" : data.optString("level", "");
                 if (cache != null && openCached(extractor, response, cookie)) return;
                 // MediaExtractor owns a bounded random-access reader; no credentials reach the CDN.
                 stream = new Ranges(media, sourceMd5, sourceBytes);

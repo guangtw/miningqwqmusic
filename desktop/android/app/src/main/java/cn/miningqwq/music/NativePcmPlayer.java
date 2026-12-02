@@ -47,6 +47,8 @@ public final class NativePcmPlayer implements AutoCloseable {
     private volatile boolean paused, closed;
     private volatile long cursor;
     private volatile boolean hasOutput;
+    private volatile String outputLevel = "";
+    String outputLevel() { return outputLevel; }
     private volatile AudioTrack currentTrack;
     private float volume = 1;
     private boolean useEq;
@@ -76,6 +78,7 @@ public final class NativePcmPlayer implements AutoCloseable {
         silenceCurrent();
         cursor = position;
         hasOutput = false;
+        outputLevel = "";
         Source chosen = source; StageFactory stage = factory;
         boolean eq = useEq;
         worker.execute(() -> run(chosen, stage, ticket, position, eq));
@@ -114,7 +117,10 @@ public final class NativePcmPlayer implements AutoCloseable {
         try {
             if (!active(ticket)) return;
             source.open(extractor);
-            if (!active(ticket)) return;
+            synchronized (this) {
+                if (!active(ticket)) return;
+                outputLevel = member == null ? "" : member.playbackLevel();
+            }
             boolean replay = member != null && member.isReplay();
             if (replay) { stageFactory = null; head.expectMining(1); }
             int selected = -1;

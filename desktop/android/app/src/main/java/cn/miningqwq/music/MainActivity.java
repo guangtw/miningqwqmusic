@@ -72,10 +72,10 @@ public final class MainActivity extends Activity {
                         + ",\"position\":" + position + "}");
             }
         }
-        @Override public void output(long request, String route) {
+        @Override public void output(long request, String route, String level) {
             if (mediaPage != null && !destroyed) {
                 mediaPage.postMessage("{\"type\":\"native-output\",\"request\":" + request
-                        + ",\"route\":" + JSONObject.quote(route) + "}");
+                        + ",\"route\":" + JSONObject.quote(route) + ",\"level\":" + JSONObject.quote(level) + "}");
             }
         }
     };

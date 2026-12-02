@@ -9,7 +9,7 @@
     try {
       const reply = JSON.parse(event.data);
       if (reply.type === 'native-output') {
-        window.miningNativeOutput?.(reply.request, reply.route);
+        window.miningNativeOutput?.(reply.request, reply.route, reply.level);
         return;
       }
       if (reply.type === 'media-command') {

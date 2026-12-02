@@ -105,9 +105,13 @@ test('requires exact site, track, level and HTTPS CDN before starting requests',
 
 test('native member stream resolves the full track without granting a file', async () => {
   const h = harness();
-  const grant = { ...response.data, offline: undefined, url: fresh.url, access: 'vip', authorizationScope: 'authorized' };
+  const grant = { ...response.data, offline: undefined, url: fresh.url, level: 'higher', access: 'vip', authorizationScope: 'authorized' };
   h.queue.push({ chunks: [json({ code: 0, data: grant })] });
   assert.equal(await h.transfer.resolveMemberPlayback('42', 'lossless', 'auto'), fresh.url);
+  assert.equal(h.transfer.memberLevel, 'higher');
+  h.queue.push({ chunks: [json({ code: 0, data: { ...grant, levelInferred: true } })] });
+  await h.transfer.resolveMemberPlayback('42', 'lossless', 'auto');
+  assert.equal(h.transfer.memberLevel, '');
   assert.match(h.calls[0].url, /42\/play-url\?level=lossless&unblockMode=auto$/);
   await assert.rejects(h.transfer.run(fresh, () => {}, false), /unsupported_source/);
   for (const invalid of [{ authorizationScope: 'guest' }, { preview: true }, { trackId: '41' },

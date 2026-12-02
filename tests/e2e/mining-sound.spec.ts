@@ -1085,18 +1085,20 @@ for (const shell of ['Harmony', 'Android'] as const) {
         ({ id, shell }) => {
           if (shell === 'Harmony') {
             Reflect.get(window, 'miningFinishHandoff')(id);
-            Reflect.get(window, 'miningNativeOutput')(id, 'dry');
+            Reflect.get(window, 'miningNativeOutput')(id, 'dry', 'hires');
           } else {
             Reflect.get(window, 'MiningAndroid').onmessage({
-              data: JSON.stringify({ type: 'native-output', request: id, route: 'dry' }),
+              data: JSON.stringify({ type: 'native-output', request: id, route: 'dry', level: 'hires' }),
             });
           }
         },
         { id: request.handoff, shell },
       );
       await expect(chip).toHaveAttribute('aria-label', '音质：Hi-Res');
-      await page.evaluate((id) => Reflect.get(window, 'miningNativeOutput')(id, 'eq'), request.handoff);
-      await expect(chip).toHaveAttribute('aria-label', /Hi-Res，智能均衡/);
+      await page.evaluate((id) => Reflect.get(window, 'miningNativeOutput')(id, 'eq', 'lossless'), request.handoff);
+      await expect(chip).toHaveAttribute('aria-label', '音质：无损，智能均衡');
+      await page.evaluate((id) => Reflect.get(window, 'miningNativeOutput')(id, 'dry', ''), request.handoff);
+      await expect(chip).toHaveAttribute('aria-label', '音质：源档未确认');
       await visibility(page, false);
       await expect.poll(async () => (await mediaState(page))?.time).toBeGreaterThanOrEqual(120.113);
       await expect(chip).toHaveAttribute('aria-label', /Mining/);

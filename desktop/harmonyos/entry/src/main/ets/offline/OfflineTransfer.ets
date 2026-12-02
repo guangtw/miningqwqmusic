@@ -23,6 +23,8 @@ export interface OfflineSource extends OfflineIdentity {
 
 interface ResolverData {
   trackId: string;
+  level?: string;
+  levelInferred?: boolean;
   url?: string;
   authorizationScope?: string;
   authorizationVersion?: number;
@@ -121,6 +123,7 @@ interface LyricReply { data?: LyricData; }
 // transport. Its isolated session never receives account cookies or web headers.
 export class OfflineTransfer {
   memberCache?: OfflineSource;
+  memberLevel: string = '';
   authorizationVersion: number = -1;
   private cancelled: boolean = false;
   private active?: rcp.Session;
@@ -242,6 +245,7 @@ export class OfflineTransfer {
     }
     const mediaUrl = data.url.replace(/^http:\/\//, 'https://');
     validateMediaAddress(mediaUrl);
+    this.memberLevel = !data.levelInferred && data.level && validOfflineQuality(data.level) ? data.level : '';
     if (forCache && Number.isSafeInteger(data.authorizationVersion) && data.authorizationVersion !== undefined) {
       try {
         const descriptor = sourceFromReply(text, 'cache', trackId);

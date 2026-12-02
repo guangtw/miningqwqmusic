@@ -15,7 +15,7 @@ import { readJSON, writeJSON } from '../lib/storage';
 import { createStore } from '../lib/store';
 import { detectVisitor } from '../lib/clientDownloads';
 import { toast } from '../lib/toast';
-import { getPlayQualityLabel, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
+import { getPlayQualityLabel, isPlayQualityLevel, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { MiningStatus } from '../lib/soundStatus';
 
 export type PlayMode = 'order' | 'loop' | 'one' | 'shuffle';
@@ -40,6 +40,7 @@ export interface PlayerState {
   activeMiningEq: boolean | null;
   /** EQ observed on the native output while the shell owns playback. */
   nativeEq: boolean | null;
+  nativeLevel: PlayQualityLevel | null;
   /** 后端报告的音质（可低于偏好）；未取到地址或缺少字段时为 null。 */
   level: PlayQualityLevel | null;
   /** 本次请求的策略与实际命中的链路分开提供给展示层。 */
@@ -66,7 +67,7 @@ export const playerStore = createStore<PlayerState>({
   lyric: null,
   preview: false,
   mining: 'idle', miningDetail: null,
-  activeMiningEq: null, nativeEq: null,
+  activeMiningEq: null, nativeEq: null, nativeLevel: null,
   level: null,
   unblockMode: 'auto',
   resolvedVia: null,
@@ -645,10 +646,10 @@ function handoffMemberQueue(): boolean {
   const position = audio.currentTime * 1000;
   const seekAtStart = lastUserSeek;
   if (bridge.soundOptions) {
-    Reflect.set(window, 'miningNativeOutput', (request: number, route: string) => {
+    Reflect.set(window, 'miningNativeOutput', (request: number, route: string, level?: string) => {
       if (request !== revision || revision !== handoffRevision || !document.hidden) return;
       const wet = route === 'mining';
-      set({ nativeEq: route === 'eq' || (wet && getSettings().eq),
+      set({ nativeEq: route === 'eq' || (wet && getSettings().eq), nativeLevel: isPlayQualityLevel(level) ? level : null,
         ...(liveMiningSelected() ? { mining: wet ? 'ready' : 'unavailable',
           activeMiningEq: wet ? getSettings().eq : null, miningDetail: wet ? null : backgroundDetail } : {}) });
     });
@@ -702,7 +703,7 @@ if (mobilePlayback) document.addEventListener('visibilitychange', () => {
     applyVolume();
   }
   if (!document.hidden) {
-    set({ nativeEq: null });
+    set({ nativeEq: null, nativeLevel: null });
     attemptedHiddenLoad = -1;
     bypassController?.abort();
   }
@@ -880,7 +881,7 @@ async function resolveAndPlay(
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
   set({ loading: true, unblockMode, canSwitchToStableSource: false,
-    activeMiningEq: null, nativeEq: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
+    activeMiningEq: null, nativeEq: null, nativeLevel: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
 
   try {
     // Coalesce same-tick changes before starting either request.
@@ -1280,7 +1281,7 @@ function unload(keepSourceChoice = false) {
     lastQualityNotice = '';
     stableSourceTrackId = null;
   }
-  set({ playing: false, loading: false, mining: 'idle', activeMiningEq: null, nativeEq: null, level: null, resolvedVia: null, access: null,
+  set({ playing: false, loading: false, mining: 'idle', activeMiningEq: null, nativeEq: null, nativeLevel: null, level: null, resolvedVia: null, access: null,
     canSwitchToStableSource: false, unblockMode: keepSourceChoice ? get().unblockMode : 'auto' });
 }
 

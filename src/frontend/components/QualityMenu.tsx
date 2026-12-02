@@ -38,7 +38,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   const { mounted, state } = usePresence(open, 200);
   const chosen = useSyncExternalStore(subscribeSettings, () => getSettings().quality, () => getSettings().quality);
   const choice = useSyncExternalStore(subscribeSettings, () => choiceOf(getSettings()), () => choiceOf(getSettings()));
-  const level = useStore(playerStore, (s) => s.level);
+  const level = useStore(playerStore, (s) => s.nativeEq === null ? s.level : s.nativeLevel);
   const loading = useStore(playerStore, (s) => s.loading);
   const mining = useStore(playerStore, (s) => s.mining);
   const track = useStore(playerStore, (s) => currentTrack(s));

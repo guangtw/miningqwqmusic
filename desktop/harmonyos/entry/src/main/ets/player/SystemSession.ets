@@ -126,9 +126,9 @@ export class SystemSession {
     }
   }
 
-  reportOutput(request: number, route: string): void {
+  reportOutput(request: number, route: string, level: string): void {
     if (!this.controller || !Number.isSafeInteger(request)) return;
-    this.controller.runJavaScript('window.miningNativeOutput?.(' + request + ',' + JSON.stringify(route) + ')')
+    this.controller.runJavaScript('window.miningNativeOutput?.(' + request + ',' + JSON.stringify(route) + ',' + JSON.stringify(level) + ')')
       .catch(() => {});
   }
 

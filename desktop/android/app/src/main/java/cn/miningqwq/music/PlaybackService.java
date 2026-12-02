@@ -31,7 +31,7 @@ import java.util.List;
 public final class PlaybackService extends Service {
     interface Commands {
         void send(String action, long position);
-        default void output(long request, String route) {}
+        default void output(long request, String route, String level) {}
     }
     final class LocalBinder extends Binder { PlaybackService service() { return PlaybackService.this; } }
 
@@ -61,7 +61,7 @@ public final class PlaybackService extends Service {
     private String repeat = "order";
     private float nativeVolume = 1;
     private long initialPosition, handoffId;
-    private String reportedRoute = "";
+    private String reportedRoute = "", reportedLevel = "";
     private boolean completed;
     private boolean advance(boolean natural) {
         if (natural && repeat.equals("one")) return queue.current() != null;
@@ -80,9 +80,11 @@ public final class PlaybackService extends Service {
                 ordinaryRecorded = true;
                 playbackCache.ordinaryOutput(queue.current().id);
             }
-            if (pcm.hasOutput() && !route.equals(reportedRoute)) {
+            String level = pcm.outputLevel();
+            if (pcm.hasOutput() && (!route.equals(reportedRoute) || !level.equals(reportedLevel))) {
                 reportedRoute = route;
-                if (commands != null && handoffId > 0) commands.output(handoffId, route);
+                reportedLevel = level;
+                if (commands != null && handoffId > 0) commands.output(handoffId, route, level);
             }
             publishNative();
             if (!queue.paused()) handler.postDelayed(this, 500);

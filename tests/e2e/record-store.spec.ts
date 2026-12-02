@@ -285,7 +285,7 @@ test('a manual upgrade remembers forced matching and inline recovery preserves t
   await page.getByRole('button', { name: '音质：极高', exact: true }).click();
   await page.getByRole('radio', { name: /^Hi-Res/ }).click();
   await expect(page.getByRole('button', { name: '音质：Hi-Res', exact: true })).toBeVisible();
-  expect(state.calls.some(c => c.path === '/api/music/track/101/play-url?level=hires&unblockMode=force_on')).toBe(true);
+  await expect.poll(() => state.calls.some(c => c.path === '/api/music/track/101/play-url?level=hires&unblockMode=force_on')).toBe(true);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.settings.v2')!).preferUnblock)).toBe(true);
   const recovery = page.locator('.q-panel').getByRole('button', { name: '放的歌不对？点我暂时切换回稳定音源', exact: true });
   await expect(recovery).toBeVisible();

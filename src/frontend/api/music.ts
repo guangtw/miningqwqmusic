@@ -1,7 +1,7 @@
 import { api, covers } from '../config/site';
 import { toplistCover } from '../lib/covers';
 import { authed } from '../lib/account';
-import { ApiError, path, request } from './http';
+import { ApiError, path, request, requestResponse } from './http';
 import type {
   AlbumDetail,
   ArtistDetail,
@@ -35,6 +35,19 @@ interface MiningSource {
   sampleRate: number;
   durationMs: number;
   renderVersion: string;
+  audience?: 'public' | 'playback-authorized';
+}
+
+function waitToPoll(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, ms);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
 }
 
 async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promise<MiningSource> {
@@ -43,18 +56,34 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promi
   const cancel = () => controller.abort();
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   signal.addEventListener('abort', cancel, { once: true });
-  const timer = setTimeout(cancel, 20_000);
+  const timeoutMs = 200_000;
+  const deadline = Date.now() + timeoutMs;
+  const timer = setTimeout(cancel, timeoutMs);
   try {
-    const src = await request<MiningSource>(endpoint, { query: { eq: Number(eq) }, signal: controller.signal, sameOrigin: true });
-    const prefix = `${endpoint}/${Number(eq)}-`;
-    if (src?.trackId !== id || src.eq !== eq || src.preview !== false || src.sampleRate !== 48000
-      || !Number.isSafeInteger(src.frames) || src.frames <= 0 || !Number.isFinite(src.durationMs)
-      || src.durationMs !== src.frames * 1000 / src.sampleRate
-      || src.renderVersion !== 'mining-b-48k-v1' || typeof src.url !== 'string'
-      || !src.url.startsWith(prefix) || !/^[a-f0-9]{64}\.wav$/.test(src.url.slice(prefix.length))) {
-      throw new Error('本曲的 Mining 音频信息不完整。');
+    while (!controller.signal.aborted) {
+      if (Date.now() >= deadline) { cancel(); break; }
+      const { status, data: src } = await requestResponse<MiningSource | { state: 'preparing'; retryAfterMs: number }>(
+        endpoint, { query: { eq: Number(eq) }, signal: controller.signal, sameOrigin: true },
+      );
+      if (controller.signal.aborted) break;
+      if (!src || typeof src !== 'object') throw new Error('本曲的 Mining 音频信息不完整。');
+      if (status === 202 && 'state' in src && src.state === 'preparing'
+        && Number.isFinite(src.retryAfterMs) && src.retryAfterMs > 0) {
+        await waitToPoll(Math.min(5000, Math.max(500, src.retryAfterMs)), controller.signal);
+        continue;
+      }
+      const prefix = `${endpoint}/${Number(eq)}-`;
+      if (status !== 200 || !('trackId' in src) || src.trackId !== id || src.eq !== eq || src.preview !== false || src.sampleRate !== 48000
+        || !Number.isSafeInteger(src.frames) || src.frames <= 0 || !Number.isFinite(src.durationMs)
+        || src.durationMs !== src.frames * 1000 / src.sampleRate
+        || (src.audience !== undefined && src.audience !== 'public' && src.audience !== 'playback-authorized')
+        || src.renderVersion !== 'mining-b-48k-v1' || typeof src.url !== 'string'
+        || !src.url.startsWith(prefix) || !/^[a-f0-9]{64}\.wav$/.test(src.url.slice(prefix.length))) {
+        throw new Error('本曲的 Mining 音频信息不完整。');
+      }
+      return src;
     }
-    return src;
+    throw new DOMException('Aborted', 'AbortError');
   } catch (e) {
     if (controller.signal.aborted && !signal.aborted) throw new ApiError('获取 Mining 音频超时，可以重试。', 0, 0);
     throw e;

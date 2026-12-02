@@ -11,6 +11,9 @@ vi.mock('@/src/frontend/lib/account', () => ({
 
 class FakeAudio extends EventTarget {
   static elements: FakeAudio[] = [];
+  static blockMining = false;
+  readonly HAVE_FUTURE_DATA = 3;
+  get readyState() { return FakeAudio.blockMining && this.src.includes('/mining/') ? 0 : 4; }
   paused = true;
   currentTime = 0;
   duration = 180;
@@ -49,6 +52,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] });
   FakeAudio.elements = [];
+  FakeAudio.blockMining = false;
   actions.clear();
   vi.stubGlobal('Audio', FakeAudio);
   vi.stubGlobal('MediaMetadata', class {});
@@ -79,21 +83,30 @@ async function switchToPendingMining() {
   const player = await play();
   player.seek(40000);
   let resolve!: (value: ReturnType<typeof result>) => void;
-  sources.mining.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  let reject!: (error: Error) => void;
+  sources.mining.mockReturnValueOnce(new Promise((done, fail) => { resolve = done; reject = fail; }));
   player.setSound('mining');
   await settle();
   expect(player.playerStore.get().mining).toBe('resolving');
-  return { player, audio: FakeAudio.elements[0], finish: () => resolve(result(track.id, false)) };
+  const original = FakeAudio.elements[0];
+  expect(original.src).toBe('https://audio.example.test/one');
+  expect(original.paused).toBe(false);
+  expect(player.playerStore.get()).toMatchObject({ playing: true, activeMiningEq: null, level: 'hires' });
+  return { player, original, finish: () => resolve(result(track.id, false)), fail: () => reject(new Error('Unavailable')) };
 }
 
 it.each(['player', 'system', 'room'])('keeps a %s pause and exact seek to zero while the Mining address is pending', async action => {
-  const { player, audio, finish } = await switchToPendingMining();
+  const { player, original, finish } = await switchToPendingMining();
   player.seek(0);
   if (action === 'player') player.toggle();
   if (action === 'system') actions.get('pause')!();
   if (action === 'room') player.applyRemote({ queue, index: 0, positionMs: 0, playing: false });
+  await settle();
+  expect(original.currentTime).toBe(0);
+  expect(original.paused).toBe(true);
   finish();
   await settle();
+  const audio = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
   expect(audio.currentTime).toBe(0);
   expect(audio.src).toBe(result(track.id, false).url);
   expect(audio.paused).toBe(true);
@@ -101,39 +114,120 @@ it.each(['player', 'system', 'room'])('keeps a %s pause and exact seek to zero w
 });
 
 it('honors a resume while the new address is pending', async () => {
-  const { player, audio, finish } = await switchToPendingMining();
+  const { player, original, finish } = await switchToPendingMining();
   actions.get('pause')!();
   actions.get('play')!();
   finish();
   await settle();
+  const audio = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  expect(original.paused).toBe(true);
   expect(audio.currentTime).toBe(40);
   expect(audio.paused).toBe(false);
   expect(sources.mining).toHaveBeenCalledTimes(1);
 });
 
 it('ignores a late Mining address after the listener switches back to Hi-Res', async () => {
-  const { player, audio, finish } = await switchToPendingMining();
+  const { player, original, finish } = await switchToPendingMining();
   const signal = sources.mining.mock.calls[0][2] as AbortSignal;
   player.setSound('original');
   finish();
   await settle();
   expect(signal.aborted).toBe(true);
-  expect(audio.src).toBe('https://audio.example.test/one');
-  expect(audio.currentTime).toBe(40);
-  expect(audio.paused).toBe(false);
+  expect(original.src).toBe('https://audio.example.test/one');
+  expect(original.currentTime).toBe(40);
+  expect(original.paused).toBe(false);
+  expect(sources.original).toHaveBeenCalledTimes(1);
+  expect(original.play).toHaveBeenCalledTimes(1);
   expect(player.playerStore.get().mining).toBe('idle');
 });
 
 it('keeps the next track after an older Mining response arrives', async () => {
-  const { player, audio, finish } = await switchToPendingMining();
+  const { player, finish } = await switchToPendingMining();
   actions.get('nexttrack')!();
   await settle();
   finish();
   await settle();
-  expect(FakeAudio.elements).toHaveLength(1);
-  expect(audio.src).toBe(result(second.id, false).url);
+  const audio = FakeAudio.elements.find(el => el.src === result(second.id, false).url)!;
+  expect(player.audioSource()).toBe(audio.src);
   expect(audio.currentTime).toBe(0);
   expect(audio.paused).toBe(false);
   expect(player.playerStore.get()).toMatchObject({ index: 1, mining: 'ready' });
   expect(sources.original).toHaveBeenCalledTimes(1);
+});
+
+it('uses the live ordinary cursor at canplay, including the time spent preloading the new asset', async () => {
+  const { player, original, finish } = await switchToPendingMining();
+  original.currentTime = 43;
+  original.dispatchEvent(new Event('timeupdate'));
+  expect(player.audioTime()).toBe(43000);
+  FakeAudio.blockMining = true;
+  finish();
+  await settle();
+  const candidate = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  expect(candidate).toBeDefined();
+  expect(candidate.paused).toBe(true);
+  expect(original.paused).toBe(false);
+  expect(player.audioSource()).toBe(original.src);
+  expect(player.playerStore.get()).toMatchObject({ mining: 'resolving', playing: true, activeMiningEq: null, level: 'hires' });
+  original.currentTime = 47.125;
+  FakeAudio.blockMining = false;
+  candidate.dispatchEvent(new Event('canplay'));
+  await settle();
+  expect(original.paused).toBe(true);
+  expect(candidate.paused).toBe(false);
+  expect(candidate.currentTime).toBe(47.125);
+  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: false, level: null });
+});
+
+it.each(['metadata', 'media'])('retains ordinary audio at its actual quality when Mining %s preparation fails', async phase => {
+  const { player, original, finish, fail } = await switchToPendingMining();
+  original.currentTime = 42.375;
+  if (phase === 'metadata') {
+    fail();
+  } else {
+    FakeAudio.blockMining = true;
+    finish();
+    await settle();
+    const candidate = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+    candidate.dispatchEvent(new Event('error'));
+  }
+  await settle();
+  expect(player.audioSource()).toBe(original.src);
+  expect(original.paused).toBe(false);
+  expect(original.play).toHaveBeenCalledTimes(1);
+  expect(player.audioTime()).toBe(42375);
+  expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', activeMiningEq: null, level: 'hires', playing: true });
+  expect(sources.original).toHaveBeenCalledTimes(1);
+  expect(sources.mining).toHaveBeenCalledTimes(1);
+});
+
+it('ignores a late canplay after cancelling a partially loaded Mining asset', async () => {
+  const { player, original, finish } = await switchToPendingMining();
+  FakeAudio.blockMining = true;
+  finish();
+  await settle();
+  const candidate = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  expect(candidate).toBeDefined();
+  original.currentTime = 44;
+  player.setSound('original');
+  FakeAudio.blockMining = false;
+  candidate.dispatchEvent(new Event('canplay'));
+  await settle();
+  expect(candidate.play).not.toHaveBeenCalled();
+  expect(player.audioSource()).toBe(original.src);
+  expect(original.currentTime).toBe(44);
+  expect(original.play).toHaveBeenCalledTimes(1);
+  expect(sources.original).toHaveBeenCalledTimes(1);
+});
+
+it('stops a failed ordinary decoder during preparation and finishes on the selected Mining asset', async () => {
+  const { player, original, finish } = await switchToPendingMining();
+  original.currentTime = 52.375;
+  original.dispatchEvent(new Event('error'));
+  finish();
+  await settle();
+  expect(sources.original).toHaveBeenCalledTimes(1);
+  expect(player.audioSource()).toBe(result(track.id, false).url);
+  expect(player.audioTime()).toBe(52375);
+  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: false, level: null, playing: true });
 });

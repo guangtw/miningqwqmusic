@@ -36,6 +36,7 @@ const wavPath = () => path.join(dir, sha256 + ".wav");
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "mining-catalog-test-"));
   vi.stubEnv("MINING_RENDER_DIR", dir);
+  vi.stubEnv("MINING_MASTER_DIR", "");
   await writeFile(descriptor(), JSON.stringify(grant));
   await writeFile(wavPath(), wav);
 });
@@ -50,7 +51,7 @@ it("returns exact recording duration and track/profile-bound same-origin immutab
   const resolved = await resolve();
   expect(resolved.status).toBe(200);
   expect((await resolved.json()).data).toEqual({
-    trackId: "201", eq: false, preview: false, sampleRate: 48000, frames,
+    trackId: "201", eq: false, audience: "public", preview: false, sampleRate: 48000, frames,
     durationMs: frames * 1000 / 48000, renderVersion: grant.version, url: "/api/music/track/201/mining/" + asset
   });
   expect((await resolve("201", "1")).status).toBe(503);

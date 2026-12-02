@@ -11,7 +11,7 @@ export interface Settings {
   quality: PlayQualityLevel;
   /** 原声，或云端 Mining 声场（只在 quality = hires 时生效） */
   sound: SoundMode;
-  /** Mining 云端音频的智能均衡版本；切普通档时仍保留偏好 */
+  /** 智能均衡独立开关，普通音频使用本机均衡，Mining 使用云端版本 */
   eq: boolean;
   /** 用户主动从完整官方极高切换到更高音质后，跨歌曲保留解灰偏好。 */
   preferUnblock: boolean;

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-// This probe copies PCM from Chromium's native decoder. It never creates an
-// AudioContext, changes the element's src/playbackRate, or substitutes a clock.
+// Copy PCM from Chromium's native decoder. The optional EQ probe taps the
+// application's existing nodes without creating a context or rerouting output.
 type Block = {
   numberOfFrames: number; sampleRate: number;
   copyTo(destination: Float32Array, options: { planeIndex: number; format: string }): void;
@@ -9,17 +9,57 @@ type Block = {
 };
 interface ProbeWindow extends Window {
   playedMedia?: HTMLMediaElement;
+  graph: {
+    contexts: number; processors: string[]; sources: HTMLMediaElement[];
+    input?: AnalyserNode; output?: AnalyserNode;
+  };
   clickAt?: number;
   firstPlayingMs?: number;
   systemActions: Map<MediaSessionAction, MediaSessionActionHandler>;
 }
 
-export function installProbe(page: Page) {
-  return page.addInitScript(() => {
-    for (const key of ['AudioContext', 'webkitAudioContext', 'AudioWorkletNode', 'OfflineAudioContext']) {
-      Object.defineProperty(window, key, { configurable: true, value: undefined });
-    }
+export function installProbe(page: Page, webAudio = false) {
+  return page.addInitScript((webAudio) => {
     const state = window as unknown as ProbeWindow;
+    const graph: ProbeWindow['graph'] = { contexts: 0, processors: [], sources: [] };
+    state.graph = graph;
+    if (webAudio) {
+      window.AudioContext = new Proxy(window.AudioContext, {
+        construct(target, args) {
+          graph.contexts++;
+          return Reflect.construct(target, args);
+        },
+      });
+      window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, {
+        construct(target, args) {
+          graph.processors.push(args[1]);
+          return Reflect.construct(target, args);
+        },
+      });
+      const connect = AudioNode.prototype.connect;
+      function tap(node: AudioNode) {
+        const analyser = node.context.createAnalyser();
+        analyser.fftSize = 4096;
+        analyser.smoothingTimeConstant = 0;
+        Reflect.apply(connect, node, [analyser]);
+        return analyser;
+      }
+      AudioNode.prototype.connect = function (...args: unknown[]) {
+        if (args[0] === this.context.destination) graph.output = tap(this);
+        return Reflect.apply(connect, this, args);
+      };
+      const createSource = AudioContext.prototype.createMediaElementSource;
+      AudioContext.prototype.createMediaElementSource = function (element) {
+        const source = createSource.call(this, element);
+        graph.sources.push(element);
+        graph.input = tap(source);
+        return source;
+      };
+    } else {
+      for (const key of ['AudioContext', 'webkitAudioContext', 'AudioWorkletNode', 'OfflineAudioContext']) {
+        Object.defineProperty(window, key, { configurable: true, value: undefined });
+      }
+    }
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       state.playedMedia = this;
@@ -39,6 +79,31 @@ export function installProbe(page: Page) {
         register(action, handler);
       };
     }
+  }, webAudio);
+}
+
+export function graphEvidence(page: Page) {
+  return page.evaluate(() => {
+    const { graph, playedMedia } = window as unknown as ProbeWindow;
+    // 440 Hz is a reference. The dense 7200 Hz band triggers the adaptive
+    // high-mid filter. Comparing their ratio cancels volume and master gain.
+    function balance(node?: AnalyserNode) {
+      if (!node) return null;
+      const bins = new Float32Array(node.frequencyBinCount);
+      node.getFloatFrequencyData(bins);
+      const peak = (hz: number) => {
+        const at = Math.round(hz * node.fftSize / node.context.sampleRate);
+        return Math.max(bins[at - 1], bins[at], bins[at + 1]);
+      };
+      const reference = peak(440), high = peak(7200);
+      return reference > -75 && high > -75 ? high - reference : null;
+    }
+    const input = balance(graph.input), output = balance(graph.output);
+    return {
+      contexts: graph.contexts, processors: graph.processors,
+      activeBound: !!playedMedia && graph.sources.includes(playedMedia),
+      eqDb: input != null && output != null ? output - input : null,
+    };
   });
 }
 

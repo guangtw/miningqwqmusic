@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrateSettings } from '@/src/frontend/lib/settings';
 import { describeSound } from '@/src/frontend/lib/soundStatus';
 import { KERNEL_SHA256 } from '@/src/frontend/player/sound/kernels';
@@ -55,6 +55,15 @@ describe('sound status', () => {
     expect(describeSound(true, true, 'resolving').tone).toBe('plain');
     expect(describeSound(true, true, 'unavailable')).toMatchObject({ tone: 'warn', retry: true });
   });
+  it('reports the decoder that remains audible during an unfinished or failed selection', () => {
+    const ordinary = { loaded: true, miningEq: null, ordinaryEq: true, eqFailure: null };
+    expect(describeSound(false, true, 'idle', ordinary)).toMatchObject({ tone: 'on', retry: false });
+    expect(describeSound(true, true, 'resolving', ordinary).text).toContain('本机智能均衡');
+    expect(describeSound(true, true, 'unavailable', { ...ordinary, ordinaryEq: false }).text).toContain('普通音质');
+    expect(describeSound(true, false, 'unavailable', { ...ordinary, ordinaryEq: false, miningEq: true }).text)
+      .toContain('带智能均衡的 Mining');
+  });
+
 });
 
 describe('Mining resolver metadata', () => {
@@ -86,4 +95,78 @@ describe('Mining resolver metadata', () => {
   ])('rejects mismatched or incomplete asset metadata %j', async patch => {
     await expect(read(patch)).rejects.toThrow();
   });
+  describe('preparation polling', () => {
+    const pending = () => Response.json({ code: 0, data: { state: 'preparing', retryAfterMs: 2000 } },
+      { status: 202, headers: { 'Retry-After': '2' } });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it('waits for the advised interval and stops requesting once the matching file is ready', async () => {
+      const { music } = await import('@/src/frontend/api/music');
+      vi.useFakeTimers();
+      const transport = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(pending()).mockResolvedValueOnce(Response.json({ code: 0, data }));
+      const promise = music.miningSource(data.trackId, false, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await promise).toEqual(data);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it('aborts the wait immediately when the listener leaves this selection', async () => {
+      const { music } = await import('@/src/frontend/api/music');
+      vi.useFakeTimers();
+      const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => pending());
+      const controller = new AbortController();
+      const stopped = expect(music.miningSource(data.trackId, false, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+      await stopped;
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops a server that keeps reporting preparation at the total deadline', async () => {
+      const { music } = await import('@/src/frontend/api/music');
+      vi.useFakeTimers();
+      const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => pending());
+      const stopped = expect(music.miningSource(data.trackId, false, new AbortController().signal)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(200000);
+      await stopped;
+      const count = transport.mock.calls.length;
+      expect(count).toBeGreaterThan(1);
+      expect(count).toBeLessThanOrEqual(101);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(transport).toHaveBeenCalledTimes(count);
+    });
+
+    it.each([
+      [200, { state: 'preparing', retryAfterMs: 2000 }],
+      [202, { state: 'preparing', retryAfterMs: 0 }],
+      [202, { state: 'unknown', retryAfterMs: 2000 }],
+    ])('rejects a malformed preparation response %s %j with no follow-up requests', async (status, response) => {
+      const { music } = await import('@/src/frontend/api/music');
+      vi.useFakeTimers();
+      const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({ code: 0, data: response }, { status: Number(status) }));
+      await expect(music.miningSource(data.trackId, false, new AbortController().signal)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    it('surfaces an unavailable response on the first request', async () => {
+      const { music } = await import('@/src/frontend/api/music');
+      vi.useFakeTimers();
+      const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({ code: 3107, message: '本曲云端声场暂不可用' }, { status: 503 }));
+      await expect(music.miningSource(data.trackId, false, new AbortController().signal)).rejects.toMatchObject({ status: 503 });
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+  });
+
 });

@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { getSettings, subscribeSettings } from '../lib/settings';
 import { describeSound } from '../lib/soundStatus';
 import { useStore } from '../lib/store';
-import { playerStore, retrySound, setEq } from '../player/player';
+import { soundStore } from '../player/sound/engine';
+import { audioSource, playerStore, retrySound, setEq } from '../player/player';
 
 export function EqSwitch({ compact = false }: { compact?: boolean }) {
   const on = useSyncExternalStore(subscribeSettings, () => getSettings().eq, () => getSettings().eq);
@@ -10,7 +11,7 @@ export function EqSwitch({ compact = false }: { compact?: boolean }) {
     <div className={`q-eq ${compact ? 'compact' : ''}`}>
       <span>
         <b>智能均衡</b>
-        <small>{compact ? '选用已在云端均衡的 Mining 音频' : '选用已在云端均衡的 Mining 音频。普通音质播放原声。'}</small>
+        <small>{compact ? '普通音质在本机均衡，Mining 使用云端均衡版本' : '普通音质在本机均衡，Mining 使用云端均衡版本。'}</small>
       </span>
       <button type="button" role="switch" aria-checked={on} aria-label="智能均衡" className={`switch ${on ? 'on' : ''}`} onClick={() => setEq(!on)}>
         <i />
@@ -22,7 +23,11 @@ export function EqSwitch({ compact = false }: { compact?: boolean }) {
 export function SoundStatus() {
   const settings = useSyncExternalStore(subscribeSettings, getSettings, getSettings);
   const mining = useStore(playerStore, (s) => s.mining);
-  const d = describeSound(settings.sound === 'mining' && settings.quality === 'hires', settings.eq, mining);
+  const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);
+  const dsp = useStore(soundStore, (s) => s);
+  const d = describeSound(settings.sound === 'mining' && settings.quality === 'hires', settings.eq, mining, {
+    loaded: !!audioSource(), miningEq: activeMiningEq, ordinaryEq: dsp.dsp === 'on' && dsp.eq, eqFailure: dsp.failure,
+  });
   return (
     <p className={`q-sound tone-${d.tone}`} role="status">
       <i aria-hidden="true" />

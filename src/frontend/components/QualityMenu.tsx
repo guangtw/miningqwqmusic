@@ -11,6 +11,7 @@ import { audioSource, currentTrack, playerStore, setQuality, setSound } from '..
 import { QualityMark } from './QualityMark';
 import { QualityPicker } from './QualityPicker';
 import { EqSwitch, SoundStatus } from './SoundControls';
+import { soundStore } from '../player/sound/engine';
 import { SourceRecovery } from './SourceRecovery';
 
 const optionOf = qualityOf;
@@ -103,11 +104,14 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   }, [open, place]);
 
   // 实际档位只认后端这次播放响应报的；正在放却没报档位时如实说「未确认」，不拿请求值顶替
+  const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);
+  const ordinaryEq = useStore(soundStore, (s) => s.dsp === 'on' && s.eq);
+  const actual = !!audioSource();
   const cloud = choice === 'mining';
-  const unconfirmed = !cloud && !!track && !loading && !level && !!audioSource();
+  const unconfirmed = activeMiningEq === null && actual && !!track && !loading && !level;
   const waitingLabel = mining === 'unavailable' ? 'Mining 暂不可用' : mining === 'resolving' ? '获取 Mining 音频中' : '已选 Mining';
-  const shown = cloud
-    ? mining === 'ready' ? miningOption : { key: 'mining', label: waitingLabel, mark: undefined }
+  const shown = activeMiningEq !== null ? miningOption
+    : cloud && !actual ? { key: 'mining', label: waitingLabel, mark: undefined }
     : unconfirmed ? { key: chosen, label: '源档未确认', mark: undefined } : optionOf(level ?? chosen);
   const actualLabel = shown.label;
   const forTrack = avail && track && avail.trackId === track.id ? avail : null;
@@ -121,13 +125,14 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
         onClick={() => setOpen(!open)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`音质：${actualLabel}`}
+        aria-label={`音质：${actualLabel}${ordinaryEq || activeMiningEq === true ? '，智能均衡' : ''}`}
         title={downgraded ? `已选「${optionOf(chosen).label}」，实际「${actualLabel}」` : '音质'}
       >
         {plate && <span className="q-plate-label mono">音质</span>}
         <span className="swap-icon" key={shown.key}>
           <QualityMark option={shown} withLabel={shown.mark?.kind === 'sq' || shown.mark?.kind === 'spatial'} />
         </span>
+        {(ordinaryEq || activeMiningEq === true) && <span className="q-chip-dsp mono">均衡</span>}
       </button>
 
       {mounted &&
@@ -145,7 +150,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
               <h3>音质</h3>
               {track && (
                 <span className="q-now">
-                  {cloud && mining !== 'ready' ? '当前选择' : '正在播放'} <QualityMark option={shown} />
+                  {!actual ? '当前选择' : '当前音质'} <QualityMark option={shown} />
                 </span>
               )}
             </header>

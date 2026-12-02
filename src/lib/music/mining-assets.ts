@@ -1,21 +1,25 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { openCatalogFile, privateCatalogRoot } from "./mining-files";
+import { authorizeMaster } from "./mining-master";
+import { prepareMining, openPreparedMining } from "./mining-jobs";
 import path from "node:path";
 import { failure, success } from "@/src/lib/api-response";
 import { createTraceId } from "@/src/lib/trace";
 
-// The directory is an operator-provisioned catalog of public, redistributable
-// recordings. Nothing in this module can resolve a catalog song or fetch a URL.
+// Public prebuilt files and on-demand masters are operator-provisioned catalogs.
+// Neither path accepts a listener-supplied media URL.
 const VERSION = "mining-b-48k-v1";
 const RATE = 48000;
 const FRAME_BYTES = 6;
 const BLOCK = 64 * 1024;
 const MAX_FRAMES = RATE * 480;
 const MAX_READERS = 32;
-const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const DIGEST = /^[0-9a-f]{64}$/;
-let readers = 0;
+// A Next process can load the resolver and Range route in separate bundles.
+type ReaderBudget = { active: number; verified: Map<string, string>; checking: Map<string, Promise<string>> };
+const server = globalThis as typeof globalThis & { __miningReaderBudget?: ReaderBudget };
+const budget = server.__miningReaderBudget ??= { active: 0, verified: new Map(), checking: new Map() };
 
 type Grant = {
   trackId: string;
@@ -29,42 +33,16 @@ type Grant = {
 };
 
 type Asset = { grant: Grant; file: FileHandle; size: number };
-const verified = new Map<string, string>();
-const checking = new Map<string, Promise<string>>();
+const { verified, checking } = budget;
 
 function unavailable() {
   return new Error("Mining asset unavailable");
 }
 
-function inside(root: string, file: string) {
-  return file === root || file.startsWith(root + path.sep);
-}
-
-async function openCatalogFile(name: string) {
-  if (process.platform !== "win32") return open(name, READ_FLAGS);
-  // Windows does not enforce O_NOFOLLOW on open. Check the directory
-  // entry before and after opening, and require the same regular file.
-  const before = await lstat(name, { bigint: true });
-  if (!before.isFile()) throw unavailable();
-  const file = await open(name, constants.O_RDONLY);
-  try {
-    const current = await lstat(name, { bigint: true });
-    const opened = await file.stat({ bigint: true });
-    if (!current.isFile() || !opened.isFile() ||
-        before.dev !== opened.dev || before.ino !== opened.ino ||
-        current.dev !== opened.dev || current.ino !== opened.ino) throw unavailable();
-    return file;
-  } catch (error) {
-    await file.close();
-    throw error;
-  }
-}
-
 async function readGrant(id: string, eq: boolean) {
   const configured = process.env.MINING_RENDER_DIR;
-  if (!configured || !path.isAbsolute(configured) || !/^[0-9]{1,20}$/.test(id)) throw unavailable();
-  const root = await realpath(configured);
-  if (inside(path.resolve("public"), root) || inside(path.resolve(".next/static"), root)) throw unavailable();
+  if (!/^[0-9]{1,20}$/.test(id)) throw unavailable();
+  const root = await privateCatalogRoot(configured);
   const manifest = await openCatalogFile(path.join(root, id + "-" + Number(eq) + ".json"));
   try {
     const info = await manifest.stat();
@@ -112,7 +90,7 @@ async function verifiedDigest(file: FileHandle, identity: string, size: number) 
   return job;
 }
 
-async function openAsset(id: string, eq: boolean, expectedHash?: string): Promise<Asset> {
+async function openPublishedAsset(id: string, eq: boolean, expectedHash?: string): Promise<Asset> {
   const { grant, root } = await readGrant(id, eq);
   if (expectedHash && grant.sha256 !== expectedHash) throw unavailable();
   const file = await openCatalogFile(path.join(root, grant.sha256 + ".wav"));
@@ -137,31 +115,66 @@ async function openAsset(id: string, eq: boolean, expectedHash?: string): Promis
   }
 }
 
-// The resolver and media URL both recheck the grant so withdrawal covers
-// direct GETs and seeks too. A stale URL can never serve a newer recording.
-export async function miningSource(id: string, eq: string | null) {
+// Master mode is exclusive. Missing or revoked entries must never fall through
+// to a legacy public grant, including when serving an already known media URL.
+export async function miningSource(request: Request, id: string, eqParam: string | null) {
   const traceId = createTraceId();
   let reserved = false;
   try {
-    if ((eq !== "0" && eq !== "1") || readers >= MAX_READERS) throw unavailable();
-    readers++;
+    if ((eqParam !== "0" && eqParam !== "1") || budget.active >= MAX_READERS) throw unavailable();
+    budget.active++;
     reserved = true;
-    const { file, grant } = await openAsset(id, eq === "1");
-    await file.close();
+    const eq = eqParam === "1";
+    let result: { frames: number; sha256: string; audience: "public" | "playback-authorized" };
+    if (process.env.MINING_MASTER_DIR) {
+      const allowed = await authorizeMaster(request, id);
+      request.signal.throwIfAborted();
+      const job = await prepareMining(allowed.master, eq, allowed.recheck);
+      if (Date.now() >= allowed.deliverUntil || !await allowed.recheck()) throw unavailable();
+      if (job.status === "pending") {
+        const response = success({ state: "preparing", retryAfterMs: 1000 }, traceId, "准备中", 202);
+        response.headers.set("Cache-Control", "private, no-store");
+        response.headers.set("Retry-After", "1");
+        return response;
+      }
+      if (job.status !== "ready") throw unavailable();
+      result = { frames: allowed.master.frames, sha256: job.sha256, audience: allowed.audience };
+    } else {
+      const asset = await openPublishedAsset(id, eq);
+      await asset.file.close();
+      result = asset.grant;
+    }
+    const { frames, sha256, audience } = result;
     const response = success({
-      trackId: id, eq: grant.eq, preview: false, frames: grant.frames,
-      sampleRate: RATE, durationMs: grant.frames * 1000 / RATE, renderVersion: VERSION,
-      url: "/api/music/track/" + id + "/mining/" + eq + "-" + grant.sha256 + ".wav"
+      trackId: id, eq, audience, preview: false, frames, sampleRate: RATE,
+      durationMs: frames * 1000 / RATE, renderVersion: VERSION,
+      url: "/api/music/track/" + id + "/mining/" + eqParam + "-" + sha256 + ".wav"
     }, traceId);
-    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("Cache-Control", "private, no-store");
     return response;
   } catch {
     const response = failure({ code: 3107, message: "这首歌的 Mining 云端音频暂不可用。", status: 503, traceId });
-    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("Cache-Control", "private, no-store");
     return response;
   } finally {
-    if (reserved) readers--;
+    if (reserved) budget.active--;
   }
+}
+
+async function openAudio(request: Request, id: string, eq: boolean, expected: string) {
+  if (!process.env.MINING_MASTER_DIR) {
+    const { file, size } = await openPublishedAsset(id, eq, expected);
+    return { file, size, deadline: () => Infinity, retentionSignal: undefined, release: () => file.close() };
+  }
+  const allowed = await authorizeMaster(request, id);
+  const asset = await openPreparedMining(allowed.master, eq, expected);
+  const deadline = () => Math.min(allowed.deliverUntil, asset.retentionDeadline());
+  if (asset.sha256 !== expected || asset.size !== 44 + FRAME_BYTES * allowed.master.frames ||
+      !await allowed.recheck() || asset.retentionSignal.aborted || Date.now() >= deadline()) {
+    await asset.release();
+    throw unavailable();
+  }
+  return { ...asset, deadline };
 }
 
 function byteRange(value: string, size: number): [number, number] | null {
@@ -177,19 +190,23 @@ function byteRange(value: string, size: number): [number, number] | null {
 
 export async function miningAudio(request: Request, id: string, name: string) {
   const headers = new Headers({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
-  if (readers >= MAX_READERS) return new Response(null, { status: 503, headers });
-  readers++;
-  let file: FileHandle | undefined;
+  if (budget.active >= MAX_READERS) return new Response(null, { status: 503, headers });
+  budget.active++;
+  let closeAsset: (() => Promise<void>) | undefined;
   let released = false;
   let streaming = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let permissionTimer: ReturnType<typeof setTimeout> | undefined;
+  let retentionSignal: AbortSignal | undefined;
   function release() {
     if (released) return;
     released = true;
-    readers--;
+    budget.active--;
     clearTimeout(idleTimer);
+    clearTimeout(permissionTimer);
+    retentionSignal?.removeEventListener("abort", abort);
     request.signal.removeEventListener("abort", abort);
-    void file?.close().catch(() => {});
+    void closeAsset?.().catch(() => {});
   }
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   function abort() {
@@ -199,10 +216,13 @@ export async function miningAudio(request: Request, id: string, name: string) {
   try {
     const match = /^([01])-([0-9a-f]{64})\.wav$/.exec(name);
     if (!match) throw unavailable();
-    const asset = await openAsset(id, match[1] === "1", match[2]);
-    file = asset.file;
+    const asset = await openAudio(request, id, match[1] === "1", match[2]);
+    closeAsset = asset.release;
+    retentionSignal = asset.retentionSignal;
+    retentionSignal?.throwIfAborted();
+    if (Date.now() >= asset.deadline()) throw unavailable();
     const size = asset.size;
-    const etag = '"' + asset.grant.sha256 + '"';
+    const etag = '"' + match[2] + '"';
     const ifRange = request.headers.get("if-range");
     const range = !ifRange || ifRange === etag ? request.headers.get("range") : null;
     let start = 0, end = size - 1;
@@ -229,14 +249,23 @@ export async function miningAudio(request: Request, id: string, name: string) {
         controller = c;
         idleTimer = setTimeout(abort, 60000);
         idleTimer.unref();
+        const remaining = asset.deadline() - Date.now();
+        // A paused consumer may never pull again. Expire its reader independently
+        // of activity. The cache signal also applies a subsequently shorter lease.
+        if (Number.isFinite(remaining)) {
+          permissionTimer = setTimeout(abort, Math.max(0, remaining));
+          permissionTimer.unref();
+        }
+        retentionSignal?.addEventListener("abort", abort, { once: true });
         request.signal.addEventListener("abort", abort, { once: true });
       },
       async pull(c) {
         try {
+          if (Date.now() >= asset.deadline()) throw unavailable();
           const block = Buffer.allocUnsafe(Math.min(BLOCK, end - start + 1));
           const { bytesRead } = await asset.file.read(block, 0, block.length, start);
           if (released) return;
-          if (!bytesRead) throw unavailable();
+          if (!bytesRead || Date.now() >= asset.deadline()) throw unavailable();
           start += bytesRead;
           idleTimer?.refresh();
           c.enqueue(block.subarray(0, bytesRead));
@@ -250,7 +279,7 @@ export async function miningAudio(request: Request, id: string, name: string) {
         }
       },
       cancel: release
-    });
+    }, { highWaterMark: 0 });
     const response = new Response(body, { status, headers });
     streaming = true;
     return response;

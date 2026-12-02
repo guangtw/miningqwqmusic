@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { captureOutput, installProbe, mediaState, systemAction, visibility } from './mining-output';
+import { devices, expect, test, type Page } from '@playwright/test';
+import { captureOutput, graphEvidence, installProbe, mediaState, systemAction, visibility } from './mining-output';
 
 const tracks = ['201', '202'].map((id, i) => ({
   id, name: ['第一段标记', '第二段标记'][i], artists: [{ id: 'a1', name: '测试' }],
@@ -9,9 +9,9 @@ test.use({ serviceWorkers: 'block' });
 const fixture = process.env.PLAYWRIGHT_MINING_FIXTURE === '1';
 const asset = /\/mining\/[01]-[0-9a-f]{64}\.wav$/;
 
-async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; missingTrack?: boolean } = {}) {
-  const { reportedLevel = 'hires', levelInferred = false, missingTrack = false } = options;
-  const catalog = missingTrack ? [{ ...tracks[0], id: '203' }] : tracks;
+async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean } = {}) {
+  const { reportedLevel = 'hires', levelInferred = false, trackId, webAudio = false } = options;
+  const catalog = trackId ? [{ ...tracks[0], id: trackId }] : tracks;
   const playlist = { id: 'p1', name: '声场', tracks: catalog };
   const log = { resolver: [] as string[], original: [] as string[], localDSP: [] as string[] };
   await page.context().route('**/*', route => {
@@ -19,7 +19,7 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
     return url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
       ? route.continue() : route.abort('blockedbyclient');
   });
-  await installProbe(page);
+  await installProbe(page, webAudio);
   await page.addInitScript(s => localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', npMode: 'classic', ...s })), settings);
   page.on('request', request => {
     const { pathname, search } = new URL(request.url());
@@ -30,20 +30,35 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
 
   // All ordinary catalog/provider traffic is stubbed. Mining descriptors and
   // immutable assets are actually served by the application's Next routes.
-  const samples = Buffer.alloc(44 + 8000 * 2 * 10);
+  const rate = webAudio ? 48000 : 8000;
+  const samples = Buffer.alloc(44 + rate * 2 * 10);
   samples.write('RIFF');
   samples.writeUInt32LE(samples.length - 8, 4);
   samples.write('WAVEfmt ', 8);
   samples.writeUInt32LE(16, 16);
   samples.writeUInt16LE(1, 20);
   samples.writeUInt16LE(1, 22);
-  samples.writeUInt32LE(8000, 24);
-  samples.writeUInt32LE(16000, 28);
+  samples.writeUInt32LE(rate, 24);
+  samples.writeUInt32LE(rate * 2, 28);
   samples.writeUInt16LE(2, 32);
   samples.writeUInt16LE(16, 34);
   samples.write('data', 36);
   samples.writeUInt32LE(samples.length - 44, 40);
-  await page.route('**/ordinary-synthetic.wav', route => route.fulfill({ contentType: 'audio/wav', body: samples }));
+  for (let i = 0; i < rate * 10; i++) {
+    const angle = 2 * Math.PI * i / rate;
+    const probe = webAudio ? 7000 * Math.sin(7200 * angle) + 2200 * Math.sin(1900 * angle) : 0;
+    samples.writeInt16LE(Math.round(5000 * Math.sin(440 * angle) + probe), 44 + i * 2);
+  }
+  await page.route('**/ordinary-synthetic.wav', route => {
+    const r = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start = r ? Number(r[1]) : 0;
+    const end = r?.[2] ? Math.min(Number(r[2]), samples.length - 1) : samples.length - 1;
+    return route.fulfill({
+      status: r ? 206 : 200, contentType: 'audio/wav',
+      headers: { 'Accept-Ranges': 'bytes', ...(r ? { 'Content-Range': `bytes ${start}-${end}/${samples.length}` } : {}) },
+      body: samples.subarray(start, end + 1),
+    });
+  });
   await page.route('**/api/**', route => {
     const p = new URL(route.request().url()).pathname;
     const id = p.split('/')[4];
@@ -109,7 +124,7 @@ for (const inferred of [false, true]) {
 
 test('unavailable Mining stays selected and silent until an explicit ordinary quality choice', async ({ page, isMobile }) => {
   // Track 203 has no Mining grant even in the opt-in catalog.
-  const log = await prepare(page, { sound: 'mining' }, { missingTrack: true });
+  const log = await prepare(page, { sound: 'mining' }, { trackId: '203' });
   await play(page);
   await controls(page, isMobile);
   await quality(page, isMobile).click();
@@ -123,16 +138,58 @@ test('unavailable Mining stays selected and silent until an explicit ordinary qu
   expect(log.localDSP).toEqual([]);
 });
 
+test('ordinary EQ changes the measured frequency balance and remains audible if Mining is unavailable', async ({ page, isMobile }, info) => {
+  const log = await prepare(page, {}, { trackId: '203', webAudio: true });
+  await play(page);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  await controls(page, isMobile);
+  await quality(page, isMobile).click();
+  const eq = panel(page).getByRole('switch', { name: '智能均衡' });
+  await eq.click();
+  await expect(panel(page).locator('.q-sound')).toContainText(/本机/);
+  // A uniform master/volume change cancels in this two-band ratio.
+  await expect.poll(async () => (await graphEvidence(page)).eqDb ?? 0).toBeLessThan(-0.45);
+  const measured = await graphEvidence(page);
+  expect(measured.activeBound).toBe(true);
+  expect(measured.processors).toContain('chorus-eq-compare');
+  await eq.click();
+  await expect(eq).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(async () => {
+    const graph = await graphEvidence(page);
+    return !graph.activeBound || (graph.eqDb != null && Math.abs(graph.eqDb) < 0.2);
+  }).toBe(true);
+  const bypassed = await graphEvidence(page);
+  await eq.click();
+  await expect.poll(async () => (await graphEvidence(page)).eqDb ?? 0).toBeLessThan(-0.45);
+  await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
+  await expect(panel(page).locator('.q-sound')).toContainText(/不可用/);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  await expect(quality(page, isMobile)).toHaveAttribute('aria-label', /Hi-Res/);
+  expect((await graphEvidence(page)).activeBound).toBe(true);
+  expect(log.original).toHaveLength(1);
+  await info.attach('ordinary-eq-response', { contentType: 'application/json', body: JSON.stringify({ measured, bypassed }) });
+});
+
 test.describe('rendered catalog', () => {
   test.skip(!fixture, 'Run node tests/e2e/with-mining-assets.mjs to build and serve the isolated synthetic catalog');
   test.setTimeout(60000);
 
-  test('quality menu selects the prepared EQ variant with no Web Audio or original fallback', async ({ page, isMobile }) => {
+  test('quality menu selects the rendered EQ variant with no Web Audio or original fallback', async ({ page, isMobile }, info) => {
     const log = await prepare(page, {});
     await play(page);
     await expectPlaying(page, /ordinary-synthetic.wav$/);
     await controls(page, isMobile);
     await quality(page, isMobile).click();
+    const descriptorTimes: { status: number; elapsedMs: number }[] = [];
+    let started = 0;
+    page.on('request', request => {
+      if (!started && request.url().endsWith('/201/mining?eq=0')) started = performance.now();
+    });
+    page.on('response', response => {
+      if (started && response.url().endsWith('/201/mining?eq=0')) {
+        descriptorTimes.push({ status: response.status(), elapsedMs: Math.round(performance.now() - started) });
+      }
+    });
     await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
     await expectPlaying(page, /\/201\/mining\/0-/);
     await expect(panel(page).locator('.q-sound')).toContainText(/云端/);
@@ -141,8 +198,99 @@ test.describe('rendered catalog', () => {
     await expectPlaying(page, /\/201\/mining\/1-/);
     expect((await mediaState(page))!.url).not.toBe(first!.url);
     expect(log.original).toHaveLength(1);
-    expect(log.resolver).toEqual(['/api/music/track/201/mining?eq=0', '/api/music/track/201/mining?eq=1']);
+    expect([...new Set(log.resolver)]).toEqual(['/api/music/track/201/mining?eq=0', '/api/music/track/201/mining?eq=1']);
     expect(log.localDSP).toEqual([]);
+    await info.attach('first-selection-descriptors', { contentType: 'application/json', body: JSON.stringify(descriptorTimes) });
+  });
+
+  test('cold Mining keeps the ordinary decoder audible and obeys pause and zero seek during preparation', async ({ page, isMobile }, info) => {
+    const id = isMobile ? '205' : '204';
+    const log = await prepare(page, {}, { trackId: id, webAudio: true });
+    const resolver = `**/api/music/track/${id}/mining?eq=0`;
+    let release!: () => void;
+    const pausedPreparation = new Promise<void>(resolve => { release = resolve; });
+    let polls = 0;
+    await page.route(resolver, async route => {
+      // Permit the product's cold start and real 202 response. Hold the next
+      // descriptor until the user's transport actions have completed.
+      if (++polls > 1) await pausedPreparation;
+      await route.fallback();
+    });
+    await play(page);
+    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    await controls(page, isMobile);
+    await quality(page, isMobile).click();
+    const preparing = page.waitForResponse(r => r.url().includes(`/track/${id}/mining?`) && r.status() === 202);
+    await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
+    try {
+      const response = await preparing;
+      expect((await response.json()).data.state).toBe('preparing');
+      await expect(panel(page).locator('.q-sound')).toContainText(/准备|等待/);
+      await expect(quality(page, isMobile)).toHaveAttribute('aria-label', /Hi-Res/);
+      const before = (await mediaState(page))!;
+      expect(before.url).toMatch(/ordinary-synthetic.wav$/);
+      const ordinaryOutput = await captureOutput(page, 0.35);
+      expect(ordinaryOutput.markers.length).toBeGreaterThanOrEqual(3);
+      expect(ordinaryOutput.markers.every(m => m.rms > 0.01 && m.hz > 1000)).toBe(true);
+      expect((await mediaState(page))!.time).toBeGreaterThan(before.time + 0.2);
+      await quality(page, isMobile).click();
+      await transport(page).click();
+      await expect.poll(async () => (await mediaState(page))!.paused).toBe(true);
+      const seek = slider(page);
+      await seek.press('ArrowLeft');
+      await expect.poll(async () => (await mediaState(page))!.time).toBe(0);
+    } finally {
+      release();
+    }
+    await expect(quality(page, isMobile)).toHaveAttribute('aria-label', /Mining/, { timeout: 25000 });
+    await expect(transport(page)).toHaveAccessibleName('播放');
+    await expect(slider(page)).toHaveAttribute('aria-valuenow', '0');
+    await transport(page).click();
+    await expectPlaying(page, new RegExp(`/${id}/mining/0-`));
+    const active = await mediaState(page);
+    expect(active!.duration).toBe(10);
+    const miningOutput = await captureOutput(page, 0.45);
+    const inside = miningOutput.markers.find(m => m.mediaTime % 1 > 0.25 && m.mediaTime % 1 < 0.85);
+    expect(inside).toBeDefined();
+    const baseHz = isMobile ? 650 : 560;
+    expect(Math.abs(inside!.hz - (baseHz + 80 * Math.floor(inside!.mediaTime)))).toBeLessThan(22);
+    const graph = await graphEvidence(page);
+    expect(graph).toMatchObject({ contexts: 0, processors: [], activeBound: false });
+    expect(log.original).toHaveLength(1);
+    expect(log.localDSP).toEqual([]);
+    await info.attach('cold-render-handoff', { contentType: 'application/json', body: JSON.stringify({ id, polls, graph, active, marker: inside }) });
+  });
+
+  test('cancelling an in-flight quality switch leaves the existing ordinary EQ audible', async ({ page, isMobile }) => {
+    const log = await prepare(page, { eq: true }, { webAudio: true });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const resolver = '**/api/music/track/201/mining?eq=1';
+    await page.route(resolver, async route => {
+      await gate;
+      await route.fallback();
+    });
+    await play(page);
+    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    await controls(page, isMobile);
+    await quality(page, isMobile).click();
+    await expect.poll(async () => (await graphEvidence(page)).eqDb ?? 0).toBeLessThan(-0.45);
+    const requested = page.waitForRequest(resolver);
+    await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
+    try {
+      await requested;
+      await expect(panel(page).locator('.q-sound')).toContainText(/保留.*智能均衡/);
+      await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
+    } finally {
+      release();
+    }
+    await expect(panel(page).locator('.q-sound')).toContainText(/智能均衡.*本机/);
+    const cursor = (await mediaState(page))!.time;
+    await expect.poll(async () => (await mediaState(page))!.time).toBeGreaterThan(cursor + 0.3);
+    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    expect((await graphEvidence(page)).activeBound).toBe(true);
+    expect(log.original).toHaveLength(1);
+    expect(log.resolver).toHaveLength(1);
   });
 
   test('decoded time markers survive pause, zero seek, visibility changes, and background next', async ({ page, isMobile }, info) => {
@@ -151,6 +299,7 @@ test.describe('rendered catalog', () => {
     await expectPlaying(page, /\/201\/mining\/0-/);
     await controls(page, isMobile);
     const first = (await mediaState(page))!;
+    const readyRequestCount = log.resolver.length;
     expect(new URL(first.url).origin).toBe(new URL(page.url()).origin);
     expect(first.duration).toBe(10);
     expect(first.rate).toBe(1);
@@ -177,6 +326,7 @@ test.describe('rendered catalog', () => {
     await visibility(page, false);
     expect((await mediaState(page))!.url).toBe(first.url);
     await visibility(page, true);
+    expect(log.resolver.length).toBe(readyRequestCount);
     await systemAction(page, 'nexttrack');
     await expectPlaying(page, /\/202\/mining\/0-/);
     const secondOutput = await captureOutput(page, 2.3);
@@ -184,7 +334,7 @@ test.describe('rendered catalog', () => {
     await visibility(page, false);
     await transport(page).click();
     await expect.poll(async () => (await mediaState(page))?.paused).toBe(true);
-    expect(log.resolver).toEqual(['/api/music/track/201/mining?eq=0', '/api/music/track/202/mining?eq=0']);
+    expect([...new Set(log.resolver)]).toEqual(['/api/music/track/201/mining?eq=0', '/api/music/track/202/mining?eq=0']);
     expect(log.original).toEqual([]);
     expect(log.localDSP).toEqual([]);
     await info.attach('decoded-output', { contentType: 'application/json', body: JSON.stringify({ firstPlayingMs: first.firstPlayingMs, firstOutput, secondOutput }) });
@@ -209,10 +359,100 @@ test.describe('rendered catalog', () => {
     await expectPlaying(page, /\/202\/mining\/0-/);
     await expect(line).toContainText('起点');
     expect((await mediaState(page))!.time).toBeLessThan(1.5);
-    expect(log.resolver).toEqual(['/api/music/track/201/mining?eq=0', '/api/music/track/202/mining?eq=0']);
+    expect([...new Set(log.resolver)]).toEqual(['/api/music/track/201/mining?eq=0', '/api/music/track/202/mining?eq=0']);
     expect(log.original).toEqual([]);
     await info.attach('decoded-seek', { contentType: 'application/json', body: JSON.stringify(middle) });
   });
+});
+
+test('fresh iPhone tab starts audible Mining after a single tap and cold preparation @webkit-cold', async ({ browserName, browser, baseURL, page }, info) => {
+  test.skip(browserName !== 'webkit' || !fixture, 'Run node tests/e2e/with-mining-assets.mjs --webkit-cold');
+  test.setTimeout(60000);
+  // A separate untouched context must explicitly reject audible autoplay.
+  // All media operations originate in the document (Playwright evaluation
+  // may itself confer user activation on some engines).
+  const control = await browser.newContext({ baseURL, ...devices['iPhone 13'], serviceWorkers: 'block' });
+  try {
+    const other = await control.newPage();
+    await prepare(other, {});
+    let withoutGesture = '';
+    other.on('console', message => {
+      if (message.text().startsWith('mining-policy:')) withoutGesture = message.text().slice('mining-policy:'.length);
+    });
+    await other.route('**/webkit-policy-check', route => route.fulfill({ contentType: 'text/html', body: `
+      <script>window.onload = () => setTimeout(() => {
+        const media = new Audio('/ordinary-synthetic.wav');
+        media.play().then(() => console.info('mining-policy:fulfilled'), e => console.info('mining-policy:' + e.name));
+      }, 100);</script>` }));
+    await other.goto('/webkit-policy-check');
+    await expect.poll(() => withoutGesture).toBe('NotAllowedError');
+  } finally {
+    await control.close();
+  }
+
+  type Evidence = { type: string; url?: string; result?: string; time?: number; muted?: boolean; volume?: number; at: number; activation?: boolean };
+  const observed: Evidence[] = [];
+  const responses: number[] = [];
+  await prepare(page, { sound: 'mining', eq: false }, { trackId: '206', webAudio: true });
+  // Console events need no callback into the page. In WebKit, resolving an
+  // exposed Playwright binding can itself transiently activate the document.
+  page.on('console', message => {
+    const prefix = 'mining-cold:';
+    if (message.text().startsWith(prefix)) observed.push(JSON.parse(message.text().slice(prefix.length)));
+  });
+  await page.addInitScript(() => {
+    const emit = (event: Omit<Evidence, 'at'>) => console.info('mining-cold:' + JSON.stringify({
+      ...event, at: performance.now(), activation: navigator.userActivation?.isActive,
+    }));
+    document.addEventListener('click', e => { if (e.isTrusted) emit({ type: 'tap' }); }, true);
+    const original = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      const url = this.currentSrc || this.src;
+      emit({ type: 'play', url });
+      const result = original.call(this);
+      result.then(() => emit({ type: 'promise', result: 'fulfilled', url }), e => emit({ type: 'promise', result: e.name, url }));
+      this.addEventListener('timeupdate', () => {
+        if (!this.paused && this.currentTime > 0) {
+          emit({ type: 'advancing', url: this.currentSrc, time: this.currentTime, muted: this.muted, volume: this.volume });
+        }
+      });
+      return result;
+    };
+  });
+  const endpoint = '/api/music/track/206/mining?eq=0';
+  page.on('response', r => { if (r.url().endsWith(endpoint)) responses.push(r.status()); });
+  let count = 0;
+  await page.route('**' + endpoint, async route => {
+    // Simulate a longer song's cold preparation without letting an unrelated
+    // operation re-activate this document in the interval after the tap.
+    if (++count === 2) await new Promise(resolve => setTimeout(resolve, 7000));
+    await route.fallback();
+  });
+  await page.goto('/#/playlist/p1');
+  const button = page.getByRole('button', { name: '放上唱机' }).first();
+  await expect(button).toBeVisible();
+  expect(observed).toEqual([]);
+  await button.tap();
+  try {
+    await expect.poll(() => observed.some(e => e.type === 'advancing' && e.time! >= 1), { timeout: 25000 }).toBe(true);
+  } finally {
+    await info.attach('webkit-cold-tap', { contentType: 'application/json', body: JSON.stringify({ responses, observed }) });
+  }
+  expect(responses[0]).toBe(202);
+  expect(responses.at(-1)).toBe(200);
+  expect(observed.filter(e => e.type === 'tap')).toHaveLength(1);
+  const tap = observed.find(e => e.type === 'tap')!;
+  const delivered = observed.find(e => e.type === 'promise' && e.result === 'fulfilled' && e.url?.includes('/206/mining/0-'));
+  expect(delivered).toBeDefined();
+  expect(delivered!.at - tap.at).toBeGreaterThan(6000);
+  expect(delivered!.activation).toBe(false);
+  const invocation = observed.find(e => e.type === 'play' && e.url === delivered!.url);
+  expect(invocation?.activation).toBe(false);
+  const ticks = observed.filter(e => e.type === 'advancing' && e.url?.includes('/206/mining/0-'));
+  expect(ticks.at(-1)!.time! - ticks[0].time!).toBeGreaterThan(0.45);
+  expect(ticks.every(e => e.muted === false && e.volume! > 0)).toBe(true);
+  // Only inspect the graph after collecting the autonomous playback evidence.
+  expect(await graphEvidence(page)).toMatchObject({ contexts: 0, processors: [], activeBound: false });
 });
 
 function assertTimingAndMarkers(capture: Awaited<ReturnType<typeof captureOutput>>, firstHz: number) {

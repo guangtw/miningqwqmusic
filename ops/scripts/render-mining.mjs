@@ -1,4 +1,4 @@
-// Run on the offline ingest worker. This CLI takes local operator-owned WAVs only.
+// Render only local, operator-authorized recordings on the server or in the isolated lab.
 // Usage: node ops/scripts/render-mining.mjs --input master.wav --output asset.wav --eq on
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -106,12 +106,34 @@ async function renderPage({ bank, frames, rate, eq, worklet }) {
   return { latencyFrames: latency, peak };
 }
 
+export async function readMiningMaster(input, check = () => {}) {
+  const source = await open(input, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  let wav;
+  try {
+    const stat = await source.stat();
+    if (!stat.isFile() || stat.size > maxFrames * 4 + 1024 * 1024) throw new Error('Input exceeds bounded local WAV size');
+    wav = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < wav.length) {
+      check();
+      const { bytesRead } = await source.read(wav, offset, Math.min(1 << 20, wav.length - offset), offset);
+      if (!bytesRead) throw new Error('Master truncated during ingest');
+      offset += bytesRead;
+    }
+    const after = await source.stat();
+    if (stat.size !== after.size || stat.ctimeMs !== after.ctimeMs) throw new Error('Master changed during ingest');
+  } finally { await source.close(); }
+  const pcm = pcmData(wav), frames = pcm.length / 4;
+  const sourceSha256 = digest(wav);
+  return { wav, pcm, frames, sourceSha256 };
+}
+
 // One bounded job per OS user on this worker. A killed worker's lock deliberately
 // stays for operator inspection. SIGINT/SIGTERM and the deadline clean it up.
-export async function renderMining({ input, output, eq, signal = new AbortController().signal }) {
+export async function renderMining({ input, output, eq, expectedSourceSha256, expectedFrames, signal = new AbortController().signal }) {
   if (typeof eq !== 'boolean' || !input || !output) throw new Error('Specify input, output and EQ');
   const started = performance.now();
-  const lockPath = join(tmpdir(), 'mining-render-' + (process.getuid?.() ?? 'worker') + '.lock');
+  const lockPath = join(process.env.MINING_RENDER_LOCK_DIR || tmpdir(), 'mining-render-' + (process.getuid?.() ?? 'worker') + '.lock');
   const lock = await open(lockPath, 'wx', 0o600).catch((e) => {
     if (e.code === 'EEXIST') throw new Error('Mining renderer busy (lock: ' + lockPath + ')');
     throw e;
@@ -124,23 +146,9 @@ export async function renderMining({ input, output, eq, signal = new AbortContro
   try {
     check();
     await lock.writeFile(String(process.pid));
-    const source = await open(input, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    let wav;
-    try {
-      const stat = await source.stat();
-      if (!stat.isFile() || stat.size > maxFrames * 4 + 1024 * 1024) throw new Error('Input exceeds bounded local WAV size');
-      wav = Buffer.alloc(stat.size);
-      let offset = 0;
-      while (offset < wav.length) {
-        check();
-        const { bytesRead } = await source.read(wav, offset, Math.min(1 << 20, wav.length - offset), offset);
-        if (!bytesRead) throw new Error('Master truncated during ingest');
-        offset += bytesRead;
-      }
-      const after = await source.stat();
-      if (stat.size !== after.size || stat.ctimeMs !== after.ctimeMs) throw new Error('Master changed during ingest');
-    } finally { await source.close(); }
-    const pcm = pcmData(wav), frames = pcm.length / 4;
+    const { pcm, frames, sourceSha256 } = await readMiningMaster(input, check);
+    if ((expectedSourceSha256 !== undefined && sourceSha256 !== expectedSourceSha256)
+        || (expectedFrames !== undefined && frames !== expectedFrames)) throw new Error('Master does not match source grant');
     const path = file('../../src/frontend/player/sound/graph.ts');
     const [graphSource, worklet, bankBytes] = await Promise.all([
       readFile(path), readFile(file('../../public/audio/mining-dsp.worklet.js')), readFile(file('../../public/audio/mining-kernels.json')),
@@ -184,7 +192,7 @@ export async function renderMining({ input, output, eq, signal = new AbortContro
     await destination.close(); destination = undefined;
     check();
     await link(temporary, output); // Atomic, refuses to replace a published file.
-    return { version, eq, frames, bytes, sha256: hash.digest('hex'), sourceSha256: digest(wav), sampleRate: rate,
+    return { version, eq, frames, bytes, sha256: hash.digest('hex'), sourceSha256, sampleRate: rate,
       channels: 2, bitsPerSample: 24, ...metrics, engineVersion, hashes, elapsedMs: Math.round(performance.now() - started) };
   } finally {
     for (const s of [signal, timeout]) s.removeEventListener('abort', cancel);
@@ -202,12 +210,17 @@ export async function renderMining({ input, output, eq, signal = new AbortContro
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const controller = new AbortController();
   for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => controller.abort(new Error(name)));
+  if (process.send) process.once('disconnect', () => controller.abort(new Error('Job owner exited')));
   try {
-    const { values } = parseArgs({ options: { input: { type: 'string' }, output: { type: 'string' }, eq: { type: 'string' } } });
+    const { values } = parseArgs({ options: { input: { type: 'string' }, output: { type: 'string' }, eq: { type: 'string' },
+      'source-sha256': { type: 'string' }, frames: { type: 'string' } } });
     if (!['on', 'off'].includes(values.eq)) throw new Error('Specify --eq on or --eq off');
-    console.log(JSON.stringify(await renderMining({ ...values, eq: values.eq === 'on', signal: controller.signal })));
+    console.log(JSON.stringify(await renderMining({ ...values, eq: values.eq === 'on', expectedSourceSha256: values['source-sha256'],
+      expectedFrames: values.frames === undefined ? undefined : Number(values.frames), signal: controller.signal })));
   } catch (e) {
     console.error(e.message);
     process.exitCode = 1;
+  } finally {
+    if (process.connected) process.disconnect();
   }
 }

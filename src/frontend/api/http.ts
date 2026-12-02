@@ -59,6 +59,11 @@ function isFailure(p: unknown): p is ApiFailure {
 
 /** 调 BFF：成功返回 data，失败抛 ApiError（带后端的 code / traceId） */
 export async function request<T>(urlPath: string, init: RequestInitEx = {}): Promise<T> {
+  return (await requestResponse<T>(urlPath, init)).data;
+}
+
+/** Some resources use HTTP 202 to distinguish work in progress from a ready result. */
+export async function requestResponse<T>(urlPath: string, init: RequestInitEx = {}): Promise<{ status: number; data: T }> {
   if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') throw new Error('当前使用本地曲库');
   const auth = urlPath.startsWith('/api/account/auth/');
   const qs = new URLSearchParams();
@@ -98,7 +103,7 @@ export async function request<T>(urlPath: string, init: RequestInitEx = {}): Pro
   }
 
   if (res.ok && payload && typeof payload === 'object' && (payload as ApiSuccess<T>).code === 0) {
-    return (payload as ApiSuccess<T>).data;
+    return { status: res.status, data: (payload as ApiSuccess<T>).data };
   }
   if (isFailure(payload)) {
     const retry = typeof payload.retryAfterSeconds === 'number' && Number.isFinite(payload.retryAfterSeconds) && payload.retryAfterSeconds > 0

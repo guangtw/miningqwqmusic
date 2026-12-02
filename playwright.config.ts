@@ -11,6 +11,7 @@ export default defineConfig({
   testMatch: ["record-store.spec.ts", "offline-audio.spec.ts", "mining-sound.spec.ts", "immersive.spec.ts", "lyric-timing.spec.ts", "site-shell.spec.ts", "session-recovery.spec.ts", "familiar.spec.ts", "email-password.spec.ts", "android-nav.spec.ts", "system-back.spec.ts", "heartbeat.spec.ts"],
   workers,
   fullyParallel: true,
+  grepInvert: process.env.PLAYWRIGHT_MINING_WEBKIT_POLICY ? undefined : /@webkit-cold/,
   retries: 0,
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${testPort}`,
@@ -24,7 +25,15 @@ export default defineConfig({
     url: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${testPort}`,
     reuseExistingServer: !process.env.PLAYWRIGHT_ISOLATED
   },
-  projects: [
+  projects: process.env.PLAYWRIGHT_MINING_WEBKIT_POLICY ? [{
+    name: 'webkit-iphone-cold',
+    testMatch: ['mining-sound.spec.ts'],
+    grep: /@webkit-cold/,
+    use: {
+      ...devices['iPhone 13'], deviceScaleFactor: 1, serviceWorkers: 'block',
+      launchOptions: { args: ['--config-file=' + process.env.PLAYWRIGHT_MINING_WEBKIT_POLICY] },
+    },
+  }] : [
     {
       name: "chromium-desktop",
       use: { ...devices["Desktop Chrome"] }

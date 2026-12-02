@@ -97,23 +97,23 @@ it.each([false, true])('plays only the requested Mining asset with EQ=%s and no 
   expect(player.playerStore.get()).toMatchObject({ playing: true, mining: 'ready', level: null });
 });
 
-it('reports an unavailable asset without playing a lower tier or skipping the song', async () => {
+it('retains the track and uses the normal resolver when the cloud asset is unavailable', async () => {
   sources.mining.mockRejectedValueOnce(new Error('This asset is unavailable'));
   const player = await start('mining', true);
-  expect(audio().paused).toBe(true);
-  expect(audio().src).toBe('');
-  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: false, loading: false });
-  expect(sources.original).not.toHaveBeenCalled();
+  expect(audio().paused).toBe(false);
+  expect(audio().src).toContain('101.flac');
+  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: true, loading: false });
+  expect(sources.original).toHaveBeenCalledTimes(1);
   expect(sources.mining).toHaveBeenCalledTimes(1);
 });
 
-it('reports a media failure without renewing the asset or obtaining the original', async () => {
+it('recovers a failed cloud decoder through the normal resolver', async () => {
   const player = await start('mining', false);
   audio().dispatchEvent(new Event('error'));
   await settle();
-  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: false, loading: false });
+  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: true, loading: false });
   expect(sources.mining).toHaveBeenCalledTimes(1);
-  expect(sources.original).not.toHaveBeenCalled();
+  expect(sources.original).toHaveBeenCalledTimes(1);
 });
 
 it('switches Mining EQ at the current position and preserves the paused state', async () => {
@@ -155,11 +155,11 @@ it('waits for an explicit retry after a Mining failure despite repeated room pro
   }
   expect(player.playerStore.get().mining).toBe('unavailable');
   expect(sources.mining).toHaveBeenCalledTimes(1);
-  expect(audio().paused).toBe(true);
+  expect(audio().paused).toBe(false);
   player.retrySound();
   await settle();
   expect(sources.mining).toHaveBeenCalledTimes(2);
-  expect(audio().src).toBe(assetUrl(track.id, false));
+  expect(player.audioSource()).toBe(assetUrl(track.id, false));
 });
 
 it('discards a pending ordinary source when authorization changes while paused', async () => {
@@ -257,10 +257,9 @@ it('invalidates the active ordinary URL and an in-flight Mining lookup when auth
   finish();
   await settle();
   expect(signal.aborted).toBe(true);
-  expect(old.paused).toBe(true);
-  expect(player.audioSource()).toBeNull();
-  expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: false, activeMiningEq: null });
-  expect(sources.original).toHaveBeenCalledTimes(1);
+  expect(player.audioSource()).toContain('101.flac');
+  expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: true, activeMiningEq: null });
+  expect(sources.original).toHaveBeenCalledTimes(2);
 });
 
 it('recovers the ordinary source at its last position when its EQ decoder lacks CORS permission', async () => {
@@ -296,8 +295,8 @@ it.each(['public', 'playback-authorized'] as const)('respects a prepared %s asse
     expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true });
   } else {
     expect(sources.mining).toHaveBeenCalledTimes(2);
-    expect(player.audioSource()).toBeNull();
-    expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: false });
+    expect(player.audioSource()).toContain('101.flac');
+    expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: true });
   }
-  expect(sources.original).not.toHaveBeenCalled();
+  expect(sources.original).toHaveBeenCalledTimes(audience === 'public' ? 0 : 1);
 });

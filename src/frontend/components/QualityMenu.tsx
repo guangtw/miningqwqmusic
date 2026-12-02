@@ -1,3 +1,4 @@
+import { catalogPlayback } from '../config/site';
 import { useBackClose } from '../lib/backstack';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -107,15 +108,15 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);
   const ordinaryEq = useStore(soundStore, (s) => s.dsp === 'on' && s.eq);
   const actual = !!audioSource();
-  const cloud = choice === 'mining';
+  const miningChosen = choice === 'mining';
   const unconfirmed = activeMiningEq === null && actual && !!track && !loading && !level;
   const waitingLabel = mining === 'unavailable' ? 'Mining 暂不可用' : mining === 'resolving' ? '获取 Mining 音频中' : '已选 Mining';
   const shown = activeMiningEq !== null ? miningOption
-    : cloud && !actual ? { key: 'mining', label: waitingLabel, mark: undefined }
+    : miningChosen && !actual ? { key: 'mining', label: waitingLabel, mark: undefined }
     : unconfirmed ? { key: chosen, label: '源档未确认', mark: undefined } : optionOf(level ?? chosen);
   const actualLabel = shown.label;
   const forTrack = avail && track && avail.trackId === track.id ? avail : null;
-  const downgraded = !cloud && !!level && level !== chosen;
+  const downgraded = !miningChosen && !!level && level !== chosen;
 
   return (
     <div className={`quality ${plate ? 'q-plate' : ''} ${className}`}>
@@ -170,7 +171,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
                 ? `你选的是「${optionOf(chosen).label}」，账号权限或音源不够，这首实际是「${shown.label}」。`
                 : unconfirmed
                   ? '这次播放没有报回实际音源档，所以标为「源档未确认」。'
-                  : 'Mining 播放已在云端渲染的音频。其他档位按账号权限和实际音源播放。'}
+                  : catalogPlayback ? 'Mining 播放已在云端渲染的音频。' : `Mining 在本机处理。当前音源：${level ? optionOf(level).label : '源档未确认'}。`}
             </p>
           </div>,
           document.body,

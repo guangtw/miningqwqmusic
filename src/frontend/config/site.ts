@@ -287,12 +287,13 @@ export const allQualities: QualityOption[] = PLAY_QUALITY_LEVELS.map((key) => ({
 export const qualities = allQualities.filter((q) => q.tier !== 'retired');
 export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
 
-/** 云端声场使用独立的、按曲目和均衡版本发布的音频。 */
+// Deliver licensed, rendered media by default. A separate build can use client-side processing.
+export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1';
 export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',
   tier: 'local' as const,
-  spec: '云端渲染 · 48 kHz',
+  spec: catalogPlayback ? '云端渲染 · 48 kHz' : '本机实时声场',
   mark: { text: 'Mining', kind: 'mining' as const },
 };
 /** 音质面板里的一个选项：一档音源，或 Mining */
@@ -301,7 +302,7 @@ export type SoundChoice = PlayQualityLevel | 'mining';
 export const qualityTiers: { key: QualityTier; label: string; note: string }[] = [
   { key: 'standard', label: '常规', note: '省流量' },
   { key: 'lossless', label: '无损', note: '原汁原味' },
-  { key: 'local', label: '云端声场', note: '播放已渲染的音频' },
+  { key: 'local', label: catalogPlayback ? '云端声场' : '本机声场', note: catalogPlayback ? '播放已渲染的音频' : '使用当前播放音源' },
 ];
 
 export const defaultQuality: PlayQualityLevel = ((env.VITE_DEFAULT_QUALITY as PlayQualityLevel) || 'exhigh');

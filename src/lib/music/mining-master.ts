@@ -1,4 +1,6 @@
 import path from "node:path";
+import { hasFullMiningPlayback } from "./service";
+import { runMusicRequest } from "./request-context";
 import { accountServiceUrl } from "@/src/lib/account-service";
 import { openCatalogFile, privateCatalogRoot } from "./mining-files";
 import type { MiningMaster } from "./mining-jobs";
@@ -97,6 +99,8 @@ function recheckGrant(id: string, root: string, document: string) {
 export async function authorizeMaster(request: Request, id: string) {
   const { root, grant, document } = await readMasterGrant(id);
   const memberUntil = await checkAudience(grant.audience, request);
+  if (grant.audience === "playback-authorized" &&
+      !await runMusicRequest(request, () => hasFullMiningPlayback(id))) throw unavailable();
   const sourcePath = path.join(root, grant.sourceSha256 + ".wav");
   const source = await openCatalogFile(sourcePath);
   try {

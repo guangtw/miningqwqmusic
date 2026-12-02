@@ -1,12 +1,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, rename, rm, statfs, utimes, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, readdir, readFile, rename, rm, statfs, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { privateCatalogRoot } from "./mining-files";
 
 export type MiningMaster = { path: string; sourceSha256: string; frames: number; retainUntilMs: number };
-type Selection = { status: "ready"; sha256: string } | { status: "pending" | "busy" | "unavailable" };
+type JobFailure = "busy" | "storage" | "timeout" | "unavailable";
+class StorageLimit extends Error {}
+type Selection = { status: "ready"; sha256: string } | { status: "pending" | JobFailure };
 type Receipt = { version: string; eq: boolean; sourceSha256: string; frames: number; sha256: string; bytes: number };
 type Metadata = Receipt & { retainUntilMs: number };
 type Entry = { meta: Metadata; lastUsed: number; protectUntil: number; retention: AbortController; readers: Set<() => Promise<void>>; identity: string };
@@ -18,9 +20,10 @@ const HASH = /^[a-f0-9]{64}$/;
 const MAX_FRAMES = 48_000 * 480;
 const MAX_ENTRIES = 64;
 const MAX_JOBS = 4; // one active and at most three waiting
-const JOB_MS = 180_000;
+const JOB_MS = 45_000;
 const FILE_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const OVERHEAD = 32 * 1024; // allocation rounding, directory, small receipt and metadata update
+const SCRATCH_BYTES = 16 * 1024 * 1024;
 const outputSize = (frames: number) => 44 + 6 * frames;
 const cacheKey = (sha: string, eq: boolean) => createHash("sha256").update(VERSION + "/" + sha + "/" + Number(eq)).digest("hex");
 const unavailable = () => new Error("Mining render unavailable");
@@ -65,10 +68,29 @@ async function verifyWave(filename: string, meta: Receipt) {
   } finally { await file.close(); }
 }
 
-const runCLI: Runner = (master, eq, output, owner, signal) => new Promise((resolve, reject) => {
+// Browser profiles and Playwright temporary files share the same staging volume.
+async function checkScratch(root: string) {
+  let bytes = 0, files = 0;
+  const dirs = [root];
+  while (dirs.length) {
+    const folder = dirs.pop()!;
+    const entries = await opendir(folder);
+    for await (const entry of entries) {
+      const file = path.join(folder, entry.name);
+      let info;
+      try { info = await lstat(file); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+      bytes += Math.max(info.size, (info.blocks || 0) * 512);
+      if (++files > 4096 || bytes > SCRATCH_BYTES) throw new StorageLimit();
+      if (info.isDirectory()) dirs.push(file);
+    }
+  }
+}
+
+const spawnRenderer: Runner = (master, eq, output, owner, signal) => new Promise((resolve, reject) => {
   signal.throwIfAborted();
-  const env: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV, MINING_RENDER_LOCK_DIR: path.dirname(output) };
-  for (const key of ["PATH", "HOME", "LANG", "TMPDIR", "MINING_RENDER_CHROMIUM", "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH"]) {
+  const env: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV, MINING_RENDER_LOCK_DIR: path.dirname(output), TMPDIR: path.join(path.dirname(output), "scratch") };
+  for (const key of ["PATH", "HOME", "LANG", "MINING_RENDER_CHROMIUM", "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const child = spawn(process.execPath, [path.resolve("ops/scripts/render-mining.mjs"), "--input", master.path, "--output", output,
@@ -98,10 +120,36 @@ const runCLI: Runner = (master, eq, output, owner, signal) => new Promise((resol
   });
 });
 
+const runCLI: Runner = async (master, eq, output, owner, signal) => {
+  const scratch = path.join(path.dirname(output), "scratch");
+  await mkdir(scratch, { mode: 0o700 });
+  const limit = new AbortController();
+  const combined = AbortSignal.any([signal, limit.signal]);
+  let checking: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    checking ??= checkScratch(scratch).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") limit.abort(error);
+    }).finally(() => { checking = undefined; });
+  }, 1000);
+  timer.unref();
+  try {
+    const receipt = await spawnRenderer(master, eq, output, owner, combined);
+    limit.signal.throwIfAborted();
+    return receipt;
+  } catch (error) {
+    limit.signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearInterval(timer);
+    await checking;
+    await rm(scratch, { recursive: true, force: true });
+  }
+};
+
 export class MiningJobCache {
   private entries = new Map<string, Entry>();
   private jobs = new Map<string, Job>();
-  private failures = new Map<string, number>();
+  private failures = new Map<string, { until: number; status: JobFailure }>();
   private tail: Promise<unknown> = Promise.resolve();
   private pumping = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -127,6 +175,10 @@ export class MiningJobCache {
       await manager.restore();
       return manager;
     } catch (error) { await lock.close(); throw error; }
+  }
+
+  private reservation(frames: number) {
+    return outputSize(frames) + OVERHEAD + (this.run === runCLI ? SCRATCH_BYTES : 0);
   }
 
   private folder(key: string) { return path.join(this.dir, "entry-" + key); }
@@ -174,7 +226,7 @@ export class MiningJobCache {
     const disk = await statfs(this.dir, { bigint: true });
     let free = Number(disk.bavail * disk.bsize);
     let used = [...this.entries.values()].reduce((n, e) => n + e.meta.bytes + OVERHEAD, 0);
-    if (reserve > this.limit) throw unavailable();
+    if (reserve > this.limit) throw new StorageLimit();
     const idle = [...this.entries].filter(([, e]) => !e.readers.size && e.protectUntil <= Date.now()).sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     const fits = () => used + reserve <= this.limit && free >= this.minFree + reserve && this.entries.size + Number(reserve > 0) <= MAX_ENTRIES;
     for (const [key, e] of idle) {
@@ -184,7 +236,7 @@ export class MiningJobCache {
       const space = await statfs(this.dir, { bigint: true });
       free = Number(space.bavail * space.bsize);
     }
-    if (!fits()) throw unavailable();
+    if (!fits()) throw new StorageLimit();
   }
 
   private scheduleExpiry() {
@@ -245,9 +297,10 @@ export class MiningJobCache {
         this.scheduleExpiry();
         return { status: "pending" };
       }
-      if ((this.failures.get(key) ?? 0) > Date.now()) return { status: "unavailable" };
+      const failed = this.failures.get(key);
+      if (failed && failed.until > Date.now()) return { status: failed.status };
       if (this.jobs.size >= MAX_JOBS) return { status: "busy" };
-      if (outputSize(master.frames) + OVERHEAD > this.limit) throw unavailable();
+      if (this.reservation(master.frames) > this.limit) return { status: "storage" };
       this.jobs.set(key, { master: { ...master }, eq, check, deadline: Date.now() + JOB_MS, cancel: new AbortController() });
       this.scheduleExpiry();
       void this.pump().catch(() => {
@@ -255,7 +308,7 @@ export class MiningJobCache {
         // fresh request retries cleanup under the exclusive directory lock.
         for (const [id, waiting] of this.jobs) {
           waiting.cancel.abort();
-          this.failures.set(id, Date.now() + 10_000);
+          this.failures.set(id, { until: Date.now() + 10_000, status: "unavailable" });
         }
         this.jobs.clear();
         this.scheduleExpiry();
@@ -275,7 +328,7 @@ export class MiningJobCache {
             if (!await job.check() || job.cancel.signal.aborted || Math.min(job.deadline, job.master.retainUntilMs) <= Date.now()) throw unavailable();
           };
           await eligible();
-          await this.serial(() => this.makeRoom(outputSize(job.master.frames) + OVERHEAD));
+          await this.serial(() => this.makeRoom(this.reservation(job.master.frames)));
           await mkdir(stage, { mode: 0o700 });
           const receipt = await this.run(job.master, job.eq, wave, this.lock.fd, job.cancel.signal);
           if (!validReceipt(receipt, key) || receipt.frames !== job.master.frames) throw unavailable();
@@ -283,7 +336,7 @@ export class MiningJobCache {
           await this.serial(async () => {
             await eligible();
             const space = await statfs(this.dir, { bigint: true });
-            if (space.bavail * space.bsize < BigInt(this.minFree + OVERHEAD)) throw unavailable();
+            if (space.bavail * space.bsize < BigInt(this.minFree + OVERHEAD)) throw new StorageLimit();
             const { frames, bytes, eq, sourceSha256, sha256, version } = receipt;
             const meta = { frames, bytes, eq, sourceSha256, sha256, version, retainUntilMs: job.master.retainUntilMs };
             await writeFile(path.join(stage, "record.json"), JSON.stringify(meta), { flag: "wx", mode: 0o600 });
@@ -294,9 +347,11 @@ export class MiningJobCache {
             this.entries.set(key, { meta, identity, readers: new Set(), retention: new AbortController(),
               protectUntil: Math.min(meta.retainUntilMs, now + 15_000), lastUsed: now });
           });
-        } catch {
+        } catch (error) {
           if (this.failures.size >= MAX_ENTRIES) this.failures.delete(this.failures.keys().next().value!);
-          this.failures.set(key, Date.now() + 10_000);
+          const status = Date.now() >= job.deadline ? "timeout"
+            : error instanceof StorageLimit || (error as NodeJS.ErrnoException)?.code === "ENOSPC" ? "storage" : "unavailable";
+          this.failures.set(key, { until: Date.now() + 10_000, status });
         } finally {
           this.jobs.delete(key);
           await rm(stage, { recursive: true, force: true });

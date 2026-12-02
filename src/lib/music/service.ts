@@ -117,6 +117,14 @@ export async function getPlaySource(trackId: string, options?: ApiPlaySourceRequ
   }
 }
 
+// Playback eligibility only. Never fetch or hand this URL to the renderer.
+export async function hasFullMiningPlayback(trackId: string) {
+  if (envEnabled("MUSIC_SOURCE_MOCK_ENABLED")) return false;
+  const source = await getAdapter().getPlaySource(trackId, { level: "hires", unblockMode: "auto" });
+  return source.trackId === trackId && !!source.url && source.preview === false && !source.restrictionReason &&
+    !!source.access && (source.resolvedVia === "primary" || source.resolvedVia === "unblock");
+}
+
 export async function getTrackLyric(trackId: string): Promise<TrackLyric> {
   try {
     return await getAdapter().getTrackLyric(trackId);

@@ -1,13 +1,14 @@
 import { createStore } from '../../lib/store';
+import { loadKernels, resetKernelCache } from './kernels';
 import { buildSoundGraph, type SoundGraph } from './graph';
 
-// Only the dedicated ordinary-EQ element may be attached here. A media source
+// Only the dedicated processing element may be attached here. A media source
 // cannot be disconnected back to native output once createMediaElementSource runs.
 export const WORKLET_URL = '/audio/mining-dsp.worklet.js';
 /** 冻结试听里两路共用的主输出增益，给声场和均衡留余量；纯原声（两项都关）时回到 1 */
 export const PROCESSED_MASTER = 0.70;
 
-export type DspFailure = 'unsupported' | 'worklet' | 'cors' | 'suspended' | 'error';
+export type DspFailure = 'unsupported' | 'worklet' | 'cors' | 'suspended' | 'error' | 'kernel';
 
 export const soundStore = createStore<{
   dsp: 'off' | 'starting' | 'on'; failure: DspFailure | null; eq: boolean;
@@ -29,11 +30,24 @@ let master: GainNode | null = null;
 let bound: HTMLMediaElement | null = null;
 let building: Promise<boolean> | null = null;
 let enabled = false;
+let spatial = false;
+let broken = false;
+let source: MediaElementAudioSourceNode | null = null;
+let handover: GainNode | null = null;
+export function holdOutput(held: boolean) {
+  if (handover && ctx) handover.gain.setValueAtTime(held ? 0 : 1, ctx.currentTime);
+}
+let onFailure: ((reason: DspFailure) => void) | undefined;
+export function onProcessingFailure(listener: (reason: DspFailure) => void) { onFailure = listener; }
+export function spatialAvailable() { return !!graph?.mining && !broken; }
 
 function ensureContext(Ctx = AudioContextCtor()) {
   if (ctx || !Ctx) return;
   try {
     ctx = new Ctx({ latencyHint: 'playback' });
+    ctx.addEventListener('statechange', () => {
+      if (ctx?.state !== 'running' && soundStore.get().dsp === 'on') onFailure?.('suspended');
+    });
   } catch {
     ctx = null;
   }
@@ -62,8 +76,16 @@ export function primeOnGesture(wanted: () => boolean) {
   for (const type of ['click', 'keyup']) document.addEventListener(type, wake, { passive: true });
 }
 
-// Build only the original graph's ordinary tonal and contour branch.
+// Native catalog playback needs only ordinary EQ. The live alternative also loads the frozen spatial graph.
 export function attach(el: HTMLMediaElement): Promise<boolean> {
+  if (broken || (spatial && graph && !graph.mining)) {
+    source?.disconnect();
+    graph?.dispose();
+    master?.disconnect();
+    handover?.disconnect();
+    graph = null; master = null; handover = null; tap = null; broken = false;
+    resetKernelCache();
+  }
   if (graph && bound === el) return Promise.resolve(true);
   if (building) return building;
   const Ctx = AudioContextCtor();
@@ -85,12 +107,18 @@ export function attach(el: HTMLMediaElement): Promise<boolean> {
     }
     try {
       if (!ctx) throw new Error('no context');
-      graph = buildSoundGraph(ctx, null, { route: 0, eq: Number(enabled) });
+      const bank = process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' ? null : (await loadKernels()).bank;
+      graph = buildSoundGraph(ctx, bank, {
+        route: Number(spatial), eq: Number(enabled),
+        onProcessorError: () => { broken = true; onFailure?.('worklet'); },
+      });
       master = ctx.createGain();
-      master.gain.value = enabled ? PROCESSED_MASTER : 1;
+      master.gain.value = (enabled || spatial) ? PROCESSED_MASTER : 1;
       graph.output.connect(master);
-      master.connect(ctx.destination);
-      const source = ctx.createMediaElementSource(el);
+      handover = ctx.createGain();
+      master.connect(handover);
+      handover.connect(ctx.destination);
+      source ??= ctx.createMediaElementSource(el);
       source.connect(graph.input);
       bound = el;
       return true;
@@ -119,19 +147,23 @@ export async function resume(): Promise<boolean> {
 
 /** 处理链在出声了（处理元素真的开始播放、context 在跑）由播放器调用 */
 export function markRunning() {
+  graph?.start(() => !!bound && !bound.paused);
   soundStore.set({ dsp: 'on', failure: null, eq: enabled });
 }
 
 export function markBypassed(failure: DspFailure | null = null) {
+  graph?.stop();
   if (ctx && ctx.state === 'running') void ctx.suspend().catch(() => {});
   soundStore.set({ dsp: 'off', failure, eq: false });
 }
 
-export function setEq(on: boolean) {
+export function setEq(on: boolean, mining = false) {
+  spatial = mining;
   enabled = on;
   if (!graph || !ctx || !master) return;
+  graph.route(Number(mining));
   graph.eq(Number(on));
-  const gain = on ? PROCESSED_MASTER : 1;
+  const gain = on || mining ? PROCESSED_MASTER : 1;
   const t = ctx.currentTime;
   master.gain.cancelScheduledValues(t);
   if (ctx.state !== 'running') master.gain.setValueAtTime(gain, t);

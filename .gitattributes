@@ -1,1 +1,6 @@
 *.sh text eol=lf
+
+# The renderer verifies these release bytes against the frozen DSP fingerprints.
+src/frontend/player/sound/graph.ts text eol=lf
+public/audio/mining-dsp.worklet.js text eol=lf
+public/audio/mining-kernels.json text eol=lf

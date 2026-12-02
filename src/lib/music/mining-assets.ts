@@ -137,7 +137,13 @@ export async function miningSource(request: Request, id: string, eqParam: string
         response.headers.set("Retry-After", "1");
         return response;
       }
-      if (job.status !== "ready") throw unavailable();
+      if (job.status !== "ready") {
+        const messages = { busy: "Mining 处理队列已满，请稍后重试。", storage: "Mining 缓存空间不足或正在使用，请稍后重试。",
+          timeout: "Mining 整曲处理超时，请稍后重试。", unavailable: "本曲的 Mining 成品暂不可用。" };
+        const response = failure({ code: 3107, message: messages[job.status], status: 503, traceId });
+        response.headers.set("Cache-Control", "private, no-store");
+        return response;
+      }
       result = { frames: allowed.master.frames, sha256: job.sha256, audience: allowed.audience };
     } else {
       const asset = await openPublishedAsset(id, eq);

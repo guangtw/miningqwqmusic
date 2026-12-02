@@ -16,6 +16,8 @@ vi.mock('@/src/frontend/lib/account', () => ({
   }, pushRecent: () => {},
 }));
 vi.mock('@/src/frontend/lib/offlineAudio', () => ({
+  recordAudibleCache: (track: { id: string }, local: unknown, eligible?: { quality: string; source: unknown; mode: string }) =>
+    eligible ? f.start(track, eligible.quality, eligible.source, eligible.mode) : local ? Promise.resolve() : f.invalidate(track.id),
   findOfflineAudio: f.find, cachePlayedAudio: f.start, removeOfflineAudio: f.remove, invalidateTrackCache: f.invalidate,
   hasOfflineAudio: () => f.ready, supportsOfflineAudio: f.handshake,
   offlineEntryTrack: (e: OfflinePlayback) => ({ id: e.trackId, name: e.name, artists: [], durationMs: e.durationMs }),
@@ -121,6 +123,8 @@ it('bypasses local copies and clears only track cache on a manual stable-source 
   expect(Media.current.src).toBe(entry.url);
   expect(player.switchToStableSource(track.id)).toBe(true);
   await vi.advanceTimersByTimeAsync(500);
+  expect(f.invalidate).not.toHaveBeenCalled();
+  Media.current.dispatchEvent(new Event('playing'));
   expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
   expect(f.source.mock.calls[1].slice(4)).toEqual(['force_off']);
   expect(f.find).toHaveBeenCalledTimes(1);
@@ -133,8 +137,9 @@ it('invalidates restricted audio and never recovers local content on an HTTP aut
   f.source.mockResolvedValueOnce({ ...source, preview: true, access: 'paid' });
   player.playList([track]);
   await vi.advanceTimersByTimeAsync(500);
-  expect(f.invalidate).toHaveBeenCalledWith(track.id);
+  expect(f.invalidate).not.toHaveBeenCalled();
   Media.current.dispatchEvent(new Event('playing'));
+  expect(f.invalidate).toHaveBeenCalledWith(track.id);
   expect(f.start).not.toHaveBeenCalled();
   const { ApiError } = await import('@/src/frontend/api');
   f.source.mockRejectedValue(new ApiError('播放未获授权', 3001, 403));

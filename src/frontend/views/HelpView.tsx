@@ -1,3 +1,4 @@
+import { catalogPlayback } from '../config/site';
 import { useEffect, useSyncExternalStore } from 'react';
 import { qualityOf } from '../config/site';
 import { QualityMark } from '../components/QualityMark';
@@ -131,7 +132,7 @@ export function HelpView({ topic }: { topic: string }) {
               <QualityMark option={opt('hires')} size="md" />
               <QualityMark option={opt('lossless')} size="md" />
             </span>
-            <span>放错的情况少；想要高音质又少踩坑，选这两档。Mining 声场使用单独发布的云端音频</span>
+            <span>放错的情况少；想要高音质又少踩坑，选这两档。{catalogPlayback ? 'Mining 声场使用单独发布的云端音频' : 'Mining 声场使用当前播放音源在本机处理'}</span>
             {(chosen === 'hires' || chosen === 'lossless') && <em className="mono">你现在选的</em>}
           </div>
           <div className="qa-level">

@@ -198,6 +198,38 @@ export async function cachePlayedAudio(track: Track, requested: PlayQualityLevel
   if (object(result) && result.id) changed();
 }
 
+// Enqueue at the output event, before any asynchronous bridge/authorization work.
+// Web Locks orders tabs sharing this origin; native stores own file publication.
+const audibleWrites = new Map<string, Promise<void>>();
+export function recordAudibleCache(track: Track, local?: OfflinePlayback,
+  eligible?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode }): Promise<void> {
+  if (!bridge()) return Promise.resolve();
+  const account = offlineAccountGeneration();
+  const update = async () => {
+    checkGeneration(account);
+    if (local) {
+      const library = await listOfflineAudio();
+      for (const row of library.entries) {
+        if (row.kind === 'cache' && row.trackId === track.id && row.id !== local.id) {
+          checkGeneration(account);
+          await removeOfflineAudio(row.id);
+        }
+      }
+      return;
+    }
+    await invalidateTrackCache(track.id);
+    checkGeneration(account);
+    if (eligible) await cachePlayedAudio(track, eligible.quality, eligible.source, eligible.mode);
+  };
+  if (navigator.locks) return navigator.locks.request('mining-audio-cache-' + track.id, update);
+  const previous = audibleWrites.get(track.id) ?? Promise.resolve();
+  const pending = previous.catch(() => {}).then(update).finally(() => {
+    if (audibleWrites.get(track.id) === pending) audibleWrites.delete(track.id);
+  });
+  audibleWrites.set(track.id, pending);
+  return pending;
+}
+
 export function offlineEntryTrack(row: OfflineEntry): Track {
   return { id: row.trackId, name: row.name, durationMs: row.durationMs,
     artists: row.artist ? [{ id: '', name: row.artist }] : [] };

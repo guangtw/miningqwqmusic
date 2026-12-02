@@ -1,11 +1,11 @@
 import * as sound from './sound/engine';
 import { createAudio } from './createAudio';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
-import { api } from '../config/site';
+import { api, catalogPlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
 import {
-  cachePlayedAudio, findOfflineAudio, hasOfflineAudio, invalidateTrackCache, offlineEntryTrack,
+  recordAudibleCache, findOfflineAudio, hasOfflineAudio, offlineEntryTrack,
   removeOfflineAudio, supportsOfflineAudio, type OfflineEntry, type OfflinePlayback,
 } from '../lib/offlineAudio';
 import { getSettings, updateSettings, type SoundMode } from '../lib/settings';
@@ -33,6 +33,7 @@ export interface PlayerState {
   /** 当前是试听片段 */
   preview: boolean;
   mining: MiningStatus;
+  miningDetail: string | null;
   /** EQ variant actually loaded in the decoder. null for ordinary audio. */
   activeMiningEq: boolean | null;
   /** 后端报告的音质（可低于偏好）；未取到地址或缺少字段时为 null。 */
@@ -60,7 +61,7 @@ export const playerStore = createStore<PlayerState>({
   mode: saved.mode ?? 'order',
   lyric: null,
   preview: false,
-  mining: 'idle',
+  mining: 'idle', miningDetail: null,
   activeMiningEq: null,
   level: null,
   unblockMode: 'auto',
@@ -76,8 +77,8 @@ let eqMetadata = false;
 let eqCursor: { position: number; advanced: boolean } | null = null;
 let pendingEqStart: object | null = null;
 let preparation: AbortController | null = null;
-const eqDeniedHosts = new Set<string>();
-const sourceHost = (url: string) => { try { return new URL(url, location.href).host; } catch { return url; } };
+const eqDeniedSources = new Set<string>();
+
 audio.preload = 'auto';
 // iOS Safari 的 volume 是只读的（永远读回 1），那里没法渐变，播放暂停照旧立刻生效
 audio.volume = 0.5;
@@ -149,7 +150,10 @@ async function softPlay(): Promise<void> {
   pendingEqStart = null;
   if (!running) return bypassEq('suspended');
   await playDecoder();
-  if (audio === eqAudio && token === loadToken && audible()) sound.markRunning();
+  if (audio === eqAudio && token === loadToken && audible()) {
+    sound.markRunning();
+    if (liveMiningSelected()) set({ mining: 'ready', activeMiningEq: getSettings().eq });
+  }
 }
 
 function playDecoder(): Promise<void> {
@@ -178,7 +182,9 @@ let loaded: {
   expiresAt: number;
   mining: boolean;
   publicMining?: boolean;
+  offlinePick?: boolean;
   quality?: PlayQualityLevel;
+  outputRecorded?: boolean;
   corsSuspect?: string;
   local?: OfflinePlayback;
   cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
@@ -284,6 +290,7 @@ function miningSelected() {
 }
 
 // An explicit offline-shelf pick is an ordinary recording even with Mining saved as the online preference.
+const liveMiningSelected = () => !catalogPlayback && miningSelected() && !loaded?.offlinePick;
 function ordinaryEqSelected() {
   return !miningSelected() || (!!loaded?.local && get().mining === 'idle');
 }
@@ -315,19 +322,23 @@ function activate(el: HTMLAudioElement) {
   applyVolume();
 }
 
-async function ordinaryDecoder(url: string): Promise<HTMLAudioElement> {
+async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioElement> {
   const plain = () => audio === eqAudio ? plainAudio() : audio;
-  if (!getSettings().eq || process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') return plain();
+  if ((!getSettings().eq && !spatial) || process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') return plain();
   if (!sound.dspSupported()) { sound.markBypassed('unsupported'); return plain(); }
-  if (eqDeniedHosts.has(sourceHost(url))) { sound.markBypassed('cors'); return plain(); }
+  if (eqDeniedSources.has(url)) { sound.markBypassed('cors'); return plain(); }
   if (!eqAudio) {
     eqAudio = plainAudio();
     eqAudio.crossOrigin = 'anonymous';
   }
-  sound.setEq(true);
+  sound.setEq(getSettings().eq, spatial);
   const attached = await sound.attach(eqAudio);
-  if (attached && !getSettings().eq && audio !== eqAudio) sound.markBypassed();
-  return attached && getSettings().eq ? eqAudio : plain();
+  if (attached && spatial && !sound.spatialAvailable()) {
+    sound.markBypassed('kernel');
+    return plain();
+  }
+  if (attached && !spatial && !getSettings().eq && audio !== eqAudio) sound.markBypassed();
+  return attached && (spatial || getSettings().eq) ? eqAudio : plain();
 }
 
 function bypassEq(failure: sound.DspFailure) {
@@ -339,11 +350,16 @@ function bypassEq(failure: sound.DspFailure) {
   sound.markBypassed(failure);
   audio.src = url;
   audio.currentTime = position;
+  if (liveMiningSelected()) set({ mining: 'unavailable', activeMiningEq: null });
   if (intendedPlaying) return playDecoder();
 }
 
+if (!catalogPlayback) sound.onProcessingFailure(reason => {
+  if (audio === eqAudio && loaded) void bypassEq(reason)?.catch(() => set({ playing: false }));
+});
+
 sound.primeOnGesture(() => process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1'
-  && ordinaryEqSelected() && !loaded?.mining && getSettings().eq);
+  && (liveMiningSelected() || (ordinaryEqSelected() && !loaded?.mining && getSettings().eq)));
 
 // ---- <audio> 事件 ----
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
@@ -363,6 +379,13 @@ export function advanceOnEnd() {
     next(true);
   }
 }
+function recordOutput() {
+  const track = currentTrack();
+  if (!track || !loaded || loaded.id !== track.id || loaded.outputRecorded || remoteTarget || audio.paused || !('MiningOffline' in window)) return;
+  loaded.outputRecorded = true;
+  void recordAudibleCache(track, loaded.local, loaded.cache).catch(() => {});
+}
+
 function wire(el: HTMLAudioElement) {
   const on = (type: string, fn: () => void) => el.addEventListener(type, () => {
     if (el === audio && !outgoing()) fn();
@@ -376,7 +399,7 @@ function wire(el: HTMLAudioElement) {
     }
     syncPosition();
   });
-  on('seeking', () => { if (el === eqAudio) eqCursor = null; });
+  on('seeking', () => { if (el === eqAudio) { eqCursor = null; sound.resetDetectors(); } });
   on('loadedmetadata', () => { if (el === eqAudio) eqMetadata = true; });
   on('durationchange', () => {
     if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
@@ -388,13 +411,7 @@ function wire(el: HTMLAudioElement) {
     if (audio.paused) return;
     set({ loading: false, playing: !pausing });
     const t = currentTrack();
-    if (t && loaded?.id === t.id && loaded.cache && !remoteTarget) {
-      const { source, quality, mode } = loaded.cache;
-      loaded.cache = undefined;
-      if (getSettings().sound === 'original') {
-        void cachePlayedAudio(t, quality, source, mode).catch(() => undefined);
-      }
-    }
+    recordOutput();
     if (t && !recentPushed) {
       recentPushed = true;
       pushRecent(t);
@@ -405,14 +422,13 @@ function wire(el: HTMLAudioElement) {
     if (!audio.getAttribute('src')) return;
     const at = audio.currentTime * 1000;
     if (loaded?.mining) {
-      intendedPlaying = false;
       const position = Number.isFinite(at) ? at : get().position;
-      unload();
-      set({ mining: 'unavailable', position, loading: false, playing: false });
-      toast('这首歌的 Mining 音频加载失败，可以重试。');
+      toast('Mining 音频加载失败，正在恢复本曲原音质。');
+      void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying,
+        remote: !!remoteTarget, forceOriginal: true, miningFallback: 'Mining 音频解码失败。' });
       return;
     }
-    if (preparation && miningSelected()) {
+    if (preparation && catalogPlayback && miningSelected()) {
       // The previous rendition itself failed. Freshly resolve the selected track;
       // its failed ordinary decoder must not be renewed as a hidden Mining fallback.
       const play = intendedPlaying;
@@ -421,15 +437,16 @@ function wire(el: HTMLAudioElement) {
       return;
     }
     if (audio === eqAudio && !eqMetadata) {
-      const host = sourceHost(audio.getAttribute('src')!);
-      eqDeniedHosts.add(host);
-      if (loaded) loaded.corsSuspect = host;
+      const url = audio.getAttribute('src')!;
+      eqDeniedSources.clear();
+      eqDeniedSources.add(url);
+      if (loaded) loaded.corsSuspect = url;
       void bypassEq('cors')?.catch(() => set({ playing: false }));
       return;
     }
     if (loaded?.corsSuspect) {
       // If the direct decoder also fails, the URL itself may have expired.
-      eqDeniedHosts.delete(loaded.corsSuspect);
+      eqDeniedSources.delete(loaded.corsSuspect);
       loaded.corsSuspect = undefined;
     }
     const local = loaded?.local;
@@ -488,9 +505,7 @@ async function loadPlayback(
     const source = original ? await music.playUrl(trackId, quality, token, signal, mode, 'v1')
       : await music.playUrl(trackId, quality, token, signal, mode);
     signal.throwIfAborted();
-    if (supported && (source.preview || source.access === 'paid' || source.access === 'vip')) {
-      void invalidateTrackCache(trackId).catch(() => undefined);
-    } else if (original && source.trackId === trackId && source.offline && source.access === 'free') {
+    if (!source.preview && original && source.trackId === trackId && source.offline && source.access === 'free') {
       const local = await lookup({ md5: source.offline.md5 });
       if (local) return { source: { ...source, url: local.url, level: local.level, levelInferred: undefined }, local };
       return { source, cache: source.offline };
@@ -505,12 +520,47 @@ async function loadPlayback(
   }
 }
 
+type PendingMining = {
+  controller: AbortController;
+  source: ReturnType<typeof music.miningSource>;
+  deadline: number;
+};
+
+// A warm descriptor can use the native asset immediately. On a cold/slow
+// lookup, start ordinary playback independently after at most 120 ms.
+type StartupSource = { playback: PlaybackLoad; mining: boolean; pending?: PendingMining };
+async function firstMiningSource(trackId: string, eq: boolean, signal: AbortSignal,
+  ordinary: (signal: AbortSignal) => Promise<PlaybackLoad>): Promise<StartupSource> {
+  const controller = new AbortController();
+  const pending: PendingMining = { controller, deadline: Date.now() + 45_000,
+    source: music.miningSource(trackId, eq, AbortSignal.any([controller.signal, signal])) };
+  const cloud = pending.source.then(source => ({ playback: { source }, mining: true }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const warm = await Promise.race([cloud.catch(() => null),
+      new Promise<null>(ok => { timer = setTimeout(() => ok(null), 120); })]);
+    if (warm) return warm;
+  } finally { clearTimeout(timer); }
+  signal.throwIfAborted();
+  const direct = new AbortController();
+  const original = ordinary(AbortSignal.any([direct.signal, signal]));
+  try {
+    const first = await Promise.any([cloud,
+      original.then(playback => ({ playback, mining: false, pending }))]);
+    if (first.mining) direct.abort();
+    return first;
+  } catch {
+    // Both lookups failed. Apply the ordinary source error/rights policy.
+    return { playback: await original, mining: false };
+  }
+}
+
 /** 取播放地址并装进 <audio>；resumeAt 用于续签后从原位置继续 */
 async function resolveAndPlay(
   index: number,
   opts: {
     autoplay?: boolean; resumeAt?: number; startAt?: number; skipped?: number; remote?: boolean;
-    bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
+    miningFallback?: string; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
   } = {},
 ): Promise<void> {
   const { queue } = get();
@@ -518,7 +568,9 @@ async function resolveAndPlay(
   if (!track) return;
   cancelPreparation();
   // An explicit pick from the offline shelf plays that saved original rendition.
-  const mining = !opts.offlineEntry && !opts.forceOriginal && miningSelected();
+  const spatial = !opts.offlineEntry && !opts.forceOriginal && !catalogPlayback && miningSelected();
+  let mining = !opts.offlineEntry && !opts.forceOriginal && catalogPlayback && miningSelected();
+  const renewingQuality = spatial && opts.resumeAt != null && loaded?.id === track.id ? loaded.quality : undefined;
   loadController?.abort();
   if (!mining && Date.now() < retryNotBefore && !opts.offlineEntry && !(hasOfflineAudio() && !navigator.onLine && !opts.remote && !opts.bypassOffline)) {
     unload();
@@ -566,34 +618,49 @@ async function resolveAndPlay(
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
   set({ loading: true, unblockMode, canSwitchToStableSource: false,
-    activeMiningEq: null, mining: mining ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
+    activeMiningEq: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
 
   try {
     // Coalesce same-tick changes before starting either request.
     await Promise.resolve();
     if (token !== loadToken || signal.aborted) return;
-    const requestedQuality = opts.offlineEntry?.quality ?? getSettings().quality;
+    const requestedQuality = opts.offlineEntry?.quality ?? renewingQuality ?? getSettings().quality;
     const allowOffline = !opts.remote && !opts.bypassOffline && stableSourceTrackId !== track.id;
     if ((fresh || !get().lyric) && navigator.onLine) loadLyric(track.id, token, signal);
-    const { source: src, local, cache }: PlaybackLoad = mining
-      ? { source: await music.miningSource(track.id, getSettings().eq, signal) }
-      : await loadPlayback(track.id, requestedQuality, unblockMode, signal, allowOffline, opts.offlineEntry);
+    let pendingMining: PendingMining | undefined;
+    const ordinary = (requestSignal: AbortSignal) => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal,
+      !mining && allowOffline, opts.offlineEntry);
+    let playback: PlaybackLoad;
+    if (mining) {
+      mining = false; // Both lookups failing is an ordinary source failure, with no second request.
+      const first = await firstMiningSource(track.id, getSettings().eq, signal,
+        requestSignal => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal, allowOffline));
+      mining = first.mining;
+      playback = first.playback;
+      pendingMining = first.pending;
+    } else playback = await ordinary(signal);
+    const { source: src, local, cache } = playback;
     if (token !== loadToken) return;
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
     await silenced;
     if (token !== loadToken || !pendingLoad) return;
-    const decoder = mining ? (audio === eqAudio ? plainAudio() : audio) : await ordinaryDecoder(src.url);
+    const decoder = mining ? (audio === eqAudio ? plainAudio() : audio) : await ordinaryDecoder(src.url, spatial);
     if (token !== loadToken || !pendingLoad) {
       if (decoder === eqAudio && audio !== eqAudio && miningSelected()) sound.markBypassed();
       return;
     }
     activate(decoder);
     if (audio === eqAudio) { eqMetadata = false; eqCursor = null; if (fresh) sound.resetDetectors(); }
+    if (mining) {
+      await waitForMedia(audio, src.url, signal);
+      if (signal.aborted || token !== loadToken || !pendingLoad) return;
+    }
     const at = pendingLoad.position;
     pendingLoad = null;
-    loaded = { id: track.id, mining, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: mining || local ? Infinity : expiryOf(src), local,
+    loaded = { id: track.id, mining, offlinePick: !!opts.offlineEntry || !!opts.forceOriginal, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: mining || local ? Infinity : expiryOf(src), local,
       cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
-    audio.src = src.url;
+    if (spatial && decoder !== eqAudio) set({ mining: 'unavailable' });
+    if (!mining) audio.src = src.url;
     if (mining) set({ duration: src.durationMs!, mining: 'ready', activeMiningEq: getSettings().eq });
     const alignRemote = () => {
       if (!remoteTarget || token !== loadToken) return;
@@ -621,10 +688,13 @@ async function resolveAndPlay(
     }
     lastQualityNotice = qualityNotice;
     if (remoteTarget) alignRemote();
-    if (intendedPlaying) await softPlay().catch(() => {
+    const active = loaded;
+    const starting = intendedPlaying ? softPlay() : Promise.resolve();
+    if (pendingMining) void prepareSelection(pendingMining);
+    await starting.catch(() => {
       if (token === loadToken && audio.paused) set({ playing: false });
     });
-    if (token !== loadToken) return;
+    if (token !== loadToken || active !== loaded) return;
     if (remoteTarget) alignRemote();
     set({ loading: false, canSwitchToStableSource: (!!local && navigator.onLine)
       || (src.resolvedVia === 'unblock' && src.access === 'free' && !src.preview) });
@@ -633,10 +703,9 @@ async function resolveAndPlay(
     if (signal.aborted || (e as Error).name === 'AbortError') return;
     const position = pendingLoad?.position ?? get().position;
     if (mining) {
-      unload();
-      intendedPlaying = false;
-      set({ mining: 'unavailable', position, loading: false, playing: false });
-      toast((e as Error).message || '本曲的 Mining 音频暂不可用。');
+      toast((e as Error).message || 'Mining 暂不可用，正在恢复本曲原音质。');
+      await resolveAndPlay(index, { ...opts, resumeAt: position, autoplay: intendedPlaying,
+        forceOriginal: true, miningFallback: (e as Error).message || 'Mining 成品暂不可用。' });
       return;
     }
     if (e instanceof ApiError && (e.code === 2002 || e.status === 429)) {
@@ -1015,6 +1084,10 @@ if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in 
 
 function cancelPreparation() {
   preparation?.abort();
+  if (preparation && !catalogPlayback) {
+    if (eqAudio && eqAudio !== audio && eqAudio.getAttribute('src')) discard(eqAudio);
+    sound.holdOutput(false);
+  }
   preparation = null;
 }
 
@@ -1057,19 +1130,22 @@ function confirmStart(el: HTMLAudioElement, signal: AbortSignal) {
   });
 }
 
-async function prepareSelection() {
+async function prepareSelection(pending?: PendingMining) {
   const previous = loaded;
   if (!previous || previous.id !== currentTrack()?.id) return;
   cancelPreparation();
   const eq = getSettings().eq;
+  const canSwitchToStableSource = get().canSwitchToStableSource;
   if (previous.mining && get().activeMiningEq === eq) { set({ mining: 'ready' }); return; }
-  const controller = new AbortController();
+  const controller = pending?.controller ?? new AbortController();
+  const deadline = pending?.deadline ?? Date.now() + 45_000;
+  const timeout = setTimeout(() => controller.abort(new Error('Mining 准备超过 45 秒。')), Math.max(0, deadline - Date.now()));
   preparation = controller;
   const { signal } = controller;
   let candidate: HTMLAudioElement | null = null;
-  set({ mining: 'resolving', canSwitchToStableSource: false });
+  set({ mining: 'resolving', miningDetail: null, canSwitchToStableSource: false });
   try {
-    const source = await music.miningSource(previous.id, eq, signal);
+    const source = await (pending?.source ?? music.miningSource(previous.id, eq, signal));
     if (signal.aborted) return;
     candidate = plainAudio();
     await waitForMedia(candidate, source.url, signal);
@@ -1089,14 +1165,17 @@ async function prepareSelection() {
     candidate = null;
     loaded = { id: previous.id, mining: true, publicMining: source.audience === 'public', expiresAt: Infinity };
     intendedPlaying = play;
+    if (play) recordOutput();
     set({ position, duration: source.durationMs, mining: 'ready', activeMiningEq: eq, level: null,
       preview: false, resolvedVia: null, access: null, playing: play && !audio.paused, loading: false, canSwitchToStableSource: false });
   } catch (e) {
-    if (!signal.aborted && loaded === previous) {
-      set({ mining: 'unavailable' });
-      toast((e as Error).message || '本曲的 Mining 云端音频暂不可用。');
+    if (preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
+      const message = (signal.reason?.message ?? (e as Error).message) || '本曲的 Mining 云端音频暂不可用。';
+      set({ mining: 'unavailable', miningDetail: message, canSwitchToStableSource });
+      toast(message);
     }
   } finally {
+    clearTimeout(timeout);
     if (candidate) discard(candidate);
     if (preparation === controller) preparation = null;
   }
@@ -1130,10 +1209,84 @@ async function applyOrdinaryEq() {
   if (play) await softPlay().catch(() => { if (decoder === audio) set({ playing: false }); });
 }
 
+// Prepare the same authorized URL while the current decoder continues to play.
+async function applyLiveSound() {
+  cancelPreparation();
+  const previous = loaded;
+  if (!previous || pendingLoad) return;
+  const spatial = liveMiningSelected();
+  const eq = getSettings().eq;
+  const url = audio.getAttribute('src');
+  if (!url) return;
+  if (expiringSoon() && (spatial || eq)) {
+    return resolveAndPlay(get().index, { resumeAt: audioTime(), autoplay: isPlaybackIntended(), remote: !!remoteTarget });
+  }
+  if (audio === eqAudio) {
+    if (spatial && !sound.spatialAvailable()) return bypassEq('kernel');
+    sound.setEq(eq, spatial);
+    const ready = spatial && sound.soundStore.get().dsp === 'on';
+    set({ mining: spatial ? (ready ? 'ready' : 'resolving') : 'idle', activeMiningEq: ready ? eq : null });
+    return;
+  }
+  set({ mining: spatial ? 'resolving' : 'idle', activeMiningEq: null });
+  if (!eq && !spatial) return;
+  const controller = new AbortController();
+  preparation = controller;
+  const { signal } = controller;
+  let candidate: HTMLAudioElement | undefined;
+  try {
+    const decoder = await ordinaryDecoder(url, spatial);
+    if (signal.aborted || loaded !== previous) return;
+    if (decoder !== eqAudio) {
+      if (spatial) set({ mining: 'unavailable' });
+      return;
+    }
+    candidate = decoder;
+    sound.holdOutput(true);
+    candidate.muted = true;
+    await waitForMedia(candidate, url, signal);
+    if (signal.aborted || loaded !== previous) return;
+    if (!await sound.resume()) throw new Error('suspended');
+    if (signal.aborted || loaded !== previous) return;
+    candidate.currentTime = audio.currentTime;
+    if (isPlaybackIntended()) await confirmStart(candidate, signal);
+    if (signal.aborted || loaded !== previous) return;
+    const play = intendedPlaying && !pausing;
+    const position = audio.currentTime;
+    if (!play) candidate.pause();
+    candidate.currentTime = position;
+    eqCursor = null;
+    eqMetadata = true;
+    gain = 1;
+    sound.resetDetectors();
+    activate(candidate);
+    sound.holdOutput(false);
+    if (play && audio.paused) await softPlay();
+    else if (play) sound.markRunning();
+    if (!signal.aborted && loaded === previous && audio === candidate) {
+      set({ position: position * 1000, playing: play && !audio.paused, loading: false,
+        mining: spatial ? (play ? 'ready' : 'resolving') : 'idle', activeMiningEq: spatial && play ? eq : null });
+    }
+  } catch (e) {
+    if (!signal.aborted && loaded === previous) {
+      const failure = (e as Error).message === 'suspended' ? 'suspended' : candidate?.error ? 'cors' : 'error';
+      if (audio === eqAudio) await bypassEq(failure);
+      else sound.markBypassed(failure);
+      if (spatial) set({ mining: 'unavailable', activeMiningEq: null });
+    }
+  } finally {
+    if (preparation === controller) {
+      if (candidate && candidate !== audio) discard(candidate);
+      sound.holdOutput(false);
+      preparation = null;
+    }
+  }
+}
+
 function reloadSelection() {
   const s = get();
   if ((!loaded && !pendingLoad && s.mining !== 'unavailable') || !currentTrack(s)) return;
-  if (miningSelected() && loaded && loaded.id === currentTrack(s)?.id) return void prepareSelection();
+  if (miningSelected() && loaded && loaded.id === currentTrack(s)?.id) return void (catalogPlayback ? prepareSelection() : applyLiveSound());
   const autoplay = pendingLoad || s.loading ? intendedPlaying : audible();
   void resolveAndPlay(s.index, { resumeAt: audioTime(), autoplay });
 }
@@ -1145,12 +1298,18 @@ export function setSound(mode: SoundMode) {
 export function setEq(on: boolean) {
   if (getSettings().eq === on) return;
   updateSettings({ eq: on });
+  if (!catalogPlayback) {
+    if (loaded) void applyLiveSound();
+    else if (pendingLoad) reloadSelection();
+    return;
+  }
   if (ordinaryEqSelected()) void applyOrdinaryEq();
   else reloadSelection();
 }
 
 export function retrySound() {
   const s = get();
+  if (!catalogPlayback && loaded) { eqDeniedSources.clear(); return void applyLiveSound(); }
   if (ordinaryEqSelected()) return void applyOrdinaryEq();
   if (s.mining === 'unavailable') {
     if (loaded && loaded.id === currentTrack()?.id) return void prepareSelection();
@@ -1172,7 +1331,7 @@ export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original'
     cancelPreparation();
     set({ mining: 'idle', canSwitchToStableSource: (!!loaded.local && navigator.onLine)
       || (s.resolvedVia === 'unblock' && s.access === 'free' && !s.preview) });
-    void applyOrdinaryEq();
+    void (catalogPlayback ? applyOrdinaryEq() : applyLiveSound());
     return;
   }
   reloadSelection();
@@ -1184,7 +1343,6 @@ export function switchToStableSource(expectedTrackId?: string): boolean {
   const track = currentTrack(s);
   if (!loaded || !track || (expectedTrackId != null && expectedTrackId !== track.id) || s.loading || !s.canSwitchToStableSource) return false;
   stableSourceTrackId = track.id;
-  if (hasOfflineAudio()) void invalidateTrackCache(track.id).catch(() => undefined);
   void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: s.playing });
   return true;
 }

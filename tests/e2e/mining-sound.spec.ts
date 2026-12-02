@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { devices, expect, test, type Page } from '@playwright/test';
 import { captureOutput, graphEvidence, installProbe, mediaState, systemAction, visibility } from './mining-output';
 
@@ -8,6 +10,29 @@ const tracks = ['201', '202'].map((id, i) => ({
 test.use({ serviceWorkers: 'block' });
 const fixture = process.env.PLAYWRIGHT_MINING_FIXTURE === '1';
 const asset = /\/mining\/[01]-[0-9a-f]{64}\.wav$/;
+
+function probeWav(webAudio: boolean) {
+  const rate = webAudio ? 48000 : 8000;
+  const samples = Buffer.alloc(44 + rate * 2 * 10);
+  samples.write('RIFF');
+  samples.writeUInt32LE(samples.length - 8, 4);
+  samples.write('WAVEfmt ', 8);
+  samples.writeUInt32LE(16, 16);
+  samples.writeUInt16LE(1, 20);
+  samples.writeUInt16LE(1, 22);
+  samples.writeUInt32LE(rate, 24);
+  samples.writeUInt32LE(rate * 2, 28);
+  samples.writeUInt16LE(2, 32);
+  samples.writeUInt16LE(16, 34);
+  samples.write('data', 36);
+  samples.writeUInt32LE(samples.length - 44, 40);
+  for (let i = 0; i < rate * 10; i++) {
+    const angle = 2 * Math.PI * i / rate;
+    const probe = webAudio ? 7000 * Math.sin(7200 * angle) + 2200 * Math.sin(1900 * angle) : 0;
+    samples.writeInt16LE(Math.round(5000 * Math.sin(440 * angle) + probe), 44 + i * 2);
+  }
+  return samples;
+}
 
 async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean } = {}) {
   const { reportedLevel = 'hires', levelInferred = false, trackId, webAudio = false } = options;
@@ -30,25 +55,7 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
 
   // All ordinary catalog/provider traffic is stubbed. Mining descriptors and
   // immutable assets are actually served by the application's Next routes.
-  const rate = webAudio ? 48000 : 8000;
-  const samples = Buffer.alloc(44 + rate * 2 * 10);
-  samples.write('RIFF');
-  samples.writeUInt32LE(samples.length - 8, 4);
-  samples.write('WAVEfmt ', 8);
-  samples.writeUInt32LE(16, 16);
-  samples.writeUInt16LE(1, 20);
-  samples.writeUInt16LE(1, 22);
-  samples.writeUInt32LE(rate, 24);
-  samples.writeUInt32LE(rate * 2, 28);
-  samples.writeUInt16LE(2, 32);
-  samples.writeUInt16LE(16, 34);
-  samples.write('data', 36);
-  samples.writeUInt32LE(samples.length - 44, 40);
-  for (let i = 0; i < rate * 10; i++) {
-    const angle = 2 * Math.PI * i / rate;
-    const probe = webAudio ? 7000 * Math.sin(7200 * angle) + 2200 * Math.sin(1900 * angle) : 0;
-    samples.writeInt16LE(Math.round(5000 * Math.sin(440 * angle) + probe), 44 + i * 2);
-  }
+  const samples = probeWav(webAudio);
   await page.route('**/ordinary-synthetic.wav', route => {
     const r = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = r ? Number(r[1]) : 0;
@@ -122,7 +129,8 @@ for (const inferred of [false, true]) {
   });
 }
 
-test('unavailable Mining stays selected and silent until an explicit ordinary quality choice', async ({ page, isMobile }) => {
+test('unavailable cloud Mining keeps ordinary playback audible', async ({ page, isMobile }) => {
+  test.skip(process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '1', 'Catalog-specific playback policy');
   // Track 203 has no Mining grant even in the opt-in catalog.
   const log = await prepare(page, { sound: 'mining' }, { trackId: '203' });
   await play(page);
@@ -131,8 +139,8 @@ test('unavailable Mining stays selected and silent until an explicit ordinary qu
   const mining = panel(page).getByRole('radio', { name: /Mining 声场/ });
   await expect(mining).toHaveAttribute('aria-checked', 'true');
   await expect(panel(page).locator('.q-sound')).toContainText(/不可用|未准备/);
-  expect((await mediaState(page))?.paused ?? true).toBe(true);
-  expect(log.original).toHaveLength(0);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  expect(log.original).toHaveLength(1);
   await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
   await expect.poll(() => log.original.length).toBe(1);
   expect(log.localDSP).toEqual([]);
@@ -162,12 +170,88 @@ test('ordinary EQ changes the measured frequency balance and remains audible if 
   await eq.click();
   await expect.poll(async () => (await graphEvidence(page)).eqDb ?? 0).toBeLessThan(-0.45);
   await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
-  await expect(panel(page).locator('.q-sound')).toContainText(/不可用/);
+  const live = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '1';
+  await expect(panel(page).locator('.q-sound')).toContainText(live ? /Mining 声场和智能均衡已启用/ : /不可用/);
   await expectPlaying(page, /ordinary-synthetic.wav$/);
-  await expect(quality(page, isMobile)).toHaveAttribute('aria-label', /Hi-Res/);
+  await expect(quality(page, isMobile)).toHaveAttribute('aria-label', live ? /Mining/ : /Hi-Res/);
   expect((await graphEvidence(page)).activeBound).toBe(true);
   expect(log.original).toHaveLength(1);
   await info.attach('ordinary-eq-response', { contentType: 'application/json', body: JSON.stringify({ measured, bypassed }) });
+});
+
+for (const allow of [true, false]) {
+  test(`live Mining follows a redirect and ${allow ? 'uses the processed decoder' : 'restores native playback when CORS is denied'}`, async ({ page, isMobile }) => {
+    test.skip(process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1');
+    await prepare(page, { sound: 'mining', eq: false }, { webAudio: true });
+    const data = probeWav(true);
+    const server = createServer((req, res) => {
+      if (req.url === '/redirect') {
+        res.writeHead(302, { 'Access-Control-Allow-Origin': '*', Location: `http://localhost:${(server.address() as AddressInfo).port}/song.wav` });
+        return res.end();
+      }
+      const start = Number(req.headers.range?.match(/^bytes=(\d+)-/)?.[1] ?? 0);
+      res.writeHead(req.headers.range ? 206 : 200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes',
+        ...(allow ? { 'Access-Control-Allow-Origin': '*' } : {}),
+        ...(req.headers.range ? { 'Content-Range': `bytes ${start}-${data.length-1}/${data.length}` } : {}) });
+      res.end(data.subarray(start));
+    });
+    await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/redirect`;
+      await page.route('**/play-url?**', route => route.fulfill({ json: { code: 0, data: {
+        url, trackId: '201', preview: false, access: 'free', level: 'exhigh', ttlSeconds: 600,
+      } } }));
+      await play(page);
+      await controls(page, isMobile);
+      await quality(page, isMobile).click();
+      await expect(panel(page).locator('.q-sound')).toContainText(allow ? 'Mining 声场已启用' : '保留当前普通音质');
+      await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(0.5);
+      expect((await graphEvidence(page)).activeBound).toBe(allow);
+      if (!allow) expect(await quality(page, isMobile).getAttribute('aria-label')).toContain('极高');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(ok => server.close(() => ok()));
+    }
+  });
+}
+
+// Uses the independently rendered 276-second stereo fixture from the resource benchmark.
+test('full rendered recording supports suffix ranges, lyric seeks and uninterrupted native playback', async ({ page, isMobile }, info) => {
+  test.skip(process.env.PLAYWRIGHT_MINING_FULL_TRACK !== '1');
+  test.setTimeout(355000);
+  const log = await prepare(page, { sound: 'mining' }, { trackId: '201' });
+  await play(page);
+  await expectPlaying(page, /\/201\/mining\/0-/);
+  const initial = (await mediaState(page))!;
+  expect(initial.duration).toBe(276);
+  const tail = await page.request.get(initial.url, { headers: { Range: 'bytes=-288000' } });
+  expect(tail.status()).toBe(206);
+  expect(tail.headers()['content-range']).toBe('bytes 79200044-79488043/79488044');
+  expect((await tail.body()).length).toBe(288000);
+  await controls(page, isMobile);
+  const bar = slider(page);
+  const rect = (await bar.boundingBox())!;
+  await transport(page).click();
+  await bar.click({ position: { x: rect.width * 0.993, y: rect.height / 2 } });
+  await expect.poll(async () => (await mediaState(page))!.time).toBeGreaterThan(270);
+  await expect.poll(async () => (await mediaState(page))!.paused).toBe(true);
+  await bar.click({ position: { x: 0, y: rect.height / 2 } });
+  await expect.poll(async () => (await mediaState(page))!.time).toBeLessThan(1);
+  await transport(page).click();
+  const read = () => captureOutput(page, 0.25);
+  const head = await read();
+  await visibility(page, true);
+  await expect.poll(async () => (await mediaState(page))!.time, { timeout: 155000, intervals: [1000] }).toBeGreaterThan(137);
+  const middle = await read();
+  await visibility(page, false);
+  await expect.poll(async () => (await mediaState(page))!.time, { timeout: 155000, intervals: [1000] }).toBeGreaterThan(273);
+  const end = await read();
+  for (const sample of [head, middle, end]) expect(sample.markers[0].rms).toBeGreaterThan(0.01);
+  await expect.poll(async () => (await mediaState(page))!.paused, { timeout: 8000 }).toBe(true);
+  expect((await mediaState(page))!.time).toBeCloseTo(276, 1);
+  expect(log.original).toHaveLength(0);
+  expect(log.resolver).toHaveLength(1);
+  await info.attach('full-recording', { contentType: 'application/json', body: JSON.stringify({ head, middle, end }) });
 });
 
 test.describe('rendered catalog', () => {

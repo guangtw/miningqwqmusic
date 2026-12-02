@@ -1,3 +1,4 @@
+import { catalogPlayback } from '../config/site';
 import { deviceLibrary } from '../lib/deviceLibrary';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { music } from '../api';
@@ -72,7 +73,7 @@ export function SettingsPanel() {
                   <EqSwitch />
                   <SoundStatus />
                 </div>
-                <p className="help">切换音质后从当前位置继续。Mining 需要本曲有对应的云端音频，其他档位按账号权限和音源播放。</p>
+                <p className="help">切换音质后从当前位置继续。{catalogPlayback ? 'Mining 使用本曲的云端音频。' : 'Mining 在本机处理当前音源，沿用原有播放权限。'}</p>
               </div>
             </div>
             <SourceField />

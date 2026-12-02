@@ -79,7 +79,7 @@ describe.skipIf(process.platform !== "linux")("on-demand Mining workers", () => 
     const secondHash = await ready(second);
     // Both recent selections get time to make another Range request.
     expect(await cache.prepare(master(3), false, ok)).toEqual({ status: "pending" });
-    await vi.waitFor(async () => expect(await cache!.prepare(master(3), false, ok)).toEqual({ status: "unavailable" }));
+    await vi.waitFor(async () => expect(await cache!.prepare(master(3), false, ok)).toEqual({ status: "storage" }));
     clock.mockReturnValue(now + 20_000);
     await ready(master(3));
     await expect(cache.acquire(second, false, secondHash)).rejects.toThrow();

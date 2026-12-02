@@ -56,7 +56,7 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promi
   const cancel = () => controller.abort();
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   signal.addEventListener('abort', cancel, { once: true });
-  const timeoutMs = 200_000;
+  const timeoutMs = 45_000;
   const deadline = Date.now() + timeoutMs;
   const timer = setTimeout(cancel, timeoutMs);
   try {

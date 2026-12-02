@@ -10,6 +10,9 @@ import { GET as readMedia, HEAD as headMedia } from "@/app/api/music/track/[id]/
 const jobs = vi.hoisted(() => ({ prepareMining: vi.fn(), openPreparedMining: vi.fn() }));
 vi.mock("@/src/lib/music/mining-jobs", () => jobs);
 
+const fullPlayback = vi.hoisted(() => vi.fn());
+vi.mock("@/src/lib/music/service", () => ({ hasFullMiningPlayback: fullPlayback }));
+
 const trackId = "201";
 const frames = 16001;
 const sampleRate = 48000;
@@ -74,6 +77,7 @@ function audio(method: "HEAD" | "GET", headers?: HeadersInit, name = filename, i
 }
 
 beforeEach(async () => {
+  fullPlayback.mockReset().mockResolvedValue(true);
   masterDir = await mkdtemp(path.join(tmpdir(), "mining-route-master-"));
   legacyDir = await mkdtemp(path.join(tmpdir(), "mining-route-legacy-"));
   vi.stubEnv("MINING_MASTER_DIR", masterDir);
@@ -182,6 +186,16 @@ it("checks the current scoped listener separately on every resolve, HEAD, and Ra
   expect(network).toHaveBeenCalledTimes(6);
 });
 
+it("rejects a VIP whose song becomes preview-only before a suffix range", async () => {
+  await writeGrant({ audience: "playback-authorized", rights: "licensed" });
+  expect((await descriptor(session)).status).toBe(200);
+  fullPlayback.mockResolvedValue(false);
+  expect((await audio("GET", { ...session, range: "bytes=-1024" })).status).toBe(404);
+  expect((await audio("HEAD", session)).status).toBe(404);
+  expect((await descriptor(session)).status).toBe(503);
+  expect(jobs.openPreparedMining).not.toHaveBeenCalled();
+});
+
 it("rejects unsigned identity claims, invalid sessions, and session service errors before touching the job or asset", async () => {
   await writeGrant({ rights: "licensed", audience: "playback-authorized" });
   for (const headers of [{}, { authorization: "Bearer forged", "x-playback-authorized": "true" }] as HeadersInit[]) {
@@ -281,7 +295,7 @@ it("rechecks the grant after an asynchronous job lookup or cache open and releas
 });
 
 it("returns unavailable on exhausted or failed on-demand jobs even with a published legacy asset", async () => {
-  for (const status of ["busy", "unavailable"]) {
+  for (const status of ["busy", "storage", "timeout", "unavailable"]) {
     jobs.prepareMining.mockResolvedValueOnce({ status });
     const response = await descriptor();
     expect(response.status).toBe(503);

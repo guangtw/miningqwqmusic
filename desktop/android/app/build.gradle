@@ -9,6 +9,8 @@ android {
     buildFeatures.buildConfig true
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/stageAssets"))
 
+    sourceSets.test.resources.srcDir('../../../tests/fixtures/playback')
+
     namespace 'cn.miningqwq.music'
     compileSdk 35
 

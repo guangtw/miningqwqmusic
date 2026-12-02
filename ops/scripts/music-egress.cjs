@@ -56,8 +56,11 @@ class EgressGate {
     try {
       fs.writeFileSync(this.stateFile + '.tmp', JSON.stringify(data), { mode: 0o600 });
       fs.renameSync(this.stateFile + '.tmp', this.stateFile);
+      if (this.storageFailed) console.info(JSON.stringify({ event: 'music_egress_storage_recovered' }));
+      this.storageFailed = false;
       return true;
     } catch {
+      this.nextStorageProbe = Date.now() + 60000;
       if (!this.storageFailed) console.error(JSON.stringify({ event: 'music_egress_storage_failed' }));
       this.storageFailed = true;
       for (const job of [...this.queue]) this.remove(job, waitError(60));
@@ -82,6 +85,7 @@ class EgressGate {
     const { scope = 'netease', endpoint = 'netease', priority = 1, owner = '', signal } = options;
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (scope !== 'netease') return Promise.resolve().then(task);
+    if (this.storageFailed && Date.now() >= this.nextStorageProbe) this.save();
     if (this.storageFailed || this.state('netease').until > Date.now() || this.state(endpoint).until > Date.now() || this.queue.length >= 64) {
       this.counts.rejected++; return Promise.reject(waitError());
     }

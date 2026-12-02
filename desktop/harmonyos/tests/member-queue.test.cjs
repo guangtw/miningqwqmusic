@@ -170,3 +170,19 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
   assert.equal(stops, 1);
   assert.deepEqual(states, ['playing', 'paused', 'buffering', 'paused']);
 });
+
+test('matches shared queue navigation cases', async () => {
+  const cases = fs.readFileSync(path.resolve(__dirname, '../../../tests/fixtures/playback/navigation.csv'), 'utf8').trim().split('\n').slice(1);
+  for (const line of cases) {
+    const [action, repeat, index, positionMs, expected] = line.split(',');
+    const h = rig();
+    await h.start({repeat, index: Number(index), position: Number(positionMs)});
+    const player = h.players.at(-1);
+    if (action === 'ended') player.events.call('ended', true);
+    else h.queue.command(action === 'next' ? 'nexttrack' : 'previoustrack', 0);
+    await new Promise(setImmediate);
+    if (action === 'previous' && Number(positionMs) > 4000) assert.equal(player.position, 0);
+    const cursor = h.queue.take();
+    assert.equal(cursor.playing ? String(cursor.index) : 'stop', expected, line);
+  }
+});

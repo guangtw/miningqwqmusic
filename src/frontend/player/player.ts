@@ -1,3 +1,4 @@
+import { nextQueueIndex, type PlayMode } from './queueNavigation';
 import { memberBridge, type MemberCursor } from './memberBridge';
 import * as sound from './sound/engine';
 import { createAudio } from './createAudio';
@@ -18,7 +19,7 @@ import { toast } from '../lib/toast';
 import { getPlayQualityLabel, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { MiningStatus } from '../lib/soundStatus';
 
-export type PlayMode = 'order' | 'loop' | 'one' | 'shuffle';
+export type { PlayMode } from './queueNavigation';
 
 export interface PlayerState {
   queue: Track[];
@@ -213,7 +214,7 @@ let loadToken = 0;
 /** 本次加载是否已经因为地址失效重取过一次 */
 let renewedOnce = false;
 let recentPushed = false;
-const history: number[] = [];
+const history: string[] = [];
 let canAutoAdvance = () => true;
 let intendedPlaying = false;
 let retryNotBefore = 0;
@@ -904,7 +905,7 @@ async function resolveAndPlay(
       await new Promise(resolve => setTimeout(resolve, 1000));
       if (token !== loadToken) return;
       if (!intendedPlaying) { pendingLoad = null; set({ loading: false, playing: false }); return; }
-      const retry = resolveAndPlay(nextIndex(index), { ...opts, startAt: undefined, skipped });
+      const retry = resolveAndPlay(nextQueueIndex(queue, index, get().mode, upNext), { ...opts, startAt: undefined, skipped });
       emit('playback');
       return retry;
     }
@@ -921,16 +922,6 @@ function loadLyric(id: string, token: number, signal?: AbortSignal) {
     .lyric(id, signal)
     .then((lyric) => token === loadToken && set({ lyric }))
     .catch(() => token === loadToken && set({ lyric: { trackId: id, lines: [] } }));
-}
-
-function nextIndex(from: number): number {
-  const { queue, mode } = get();
-  if (mode === 'shuffle' && queue.length > 1) {
-    let i = from;
-    while (i === from) i = Math.floor(Math.random() * queue.length);
-    return i;
-  }
-  return (from + 1) % queue.length;
 }
 
 // ---- 对外操作 ----
@@ -985,10 +976,11 @@ export async function playTrackById(id: string) {
 export function addNext(track: Track) {
   const { queue } = get();
   const cur = currentTrack();
-  const q = queue.filter((t) => t.id === cur?.id || t.id !== track.id);
-  const at = cur ? q.findIndex((t) => t.id === cur.id) + 1 : 0;
+  const currentIndex = get().index;
+  const q = queue.filter((item, index) => index === currentIndex || item.id !== track.id);
+  const at = cur ? queue.slice(0, currentIndex).filter(item => item.id !== track.id).length + 1 : 0;
   q.splice(at, 0, track);
-  if (track.id !== cur?.id) upNext.add(track.id);
+  upNext.add(track.id);
   set({ queue: q, index: cur ? at - 1 : get().index });
   toast(`《${track.name}》会在下一首播放。`);
   emit('queue');
@@ -996,7 +988,8 @@ export function addNext(track: Track) {
 
 export function jumpTo(i: number, startAt?: number) {
   if (i !== get().index) leave(i < get().index ? 'back' : 'jump');
-  if (get().index >= 0) history.push(get().index);
+  const previous = currentTrack();
+  if (get().mode === 'shuffle' && previous) history.push(previous.id);
   void resolveAndPlay(i, { startAt });
   emit('playback');
 }
@@ -1044,8 +1037,8 @@ export function next(auto = false) {
     return;
   }
   if (!auto) leave('skip');
-  history.push(index);
-  step = { index: nextIndex(index), dir: 1, at: performance.now() };
+  if (mode === 'shuffle' && queue[index]) history.push(queue[index].id);
+  step = { index: nextQueueIndex(queue, index, get().mode, upNext), dir: 1, at: performance.now() };
   void resolveAndPlay(step.index);
   emit('playback');
 }
@@ -1058,9 +1051,13 @@ export function prev() {
     emit('seek');
     return;
   }
-  const back = mode === 'shuffle' ? history.pop() : undefined;
+  let back = -1;
+  while (mode === 'shuffle' && history.length && back < 0) {
+    const previous = history.pop();
+    back = queue.findIndex(track => track.id === previous);
+  }
   leave('back');
-  step = { index: back ?? (index - 1 + queue.length) % queue.length, dir: -1, at: performance.now() };
+  step = { index: back >= 0 ? back : (index - 1 + queue.length) % queue.length, dir: -1, at: performance.now() };
   void resolveAndPlay(step.index);
   emit('playback');
 }

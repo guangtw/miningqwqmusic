@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const f = vi.hoisted(() => ({ source: vi.fn() }));
 vi.mock('@/src/frontend/api', () => ({
@@ -92,4 +93,32 @@ it('keeps the user volume when the volume changes mid-fade', async () => {
   player.setVolume(0.5);
   expect(audio.volume).toBeCloseTo(0.5);
   expect(player.playerStore.get().volume).toBe(0.5);
+});
+
+it('honors a manual next selection while shuffling', async () => {
+  const { player } = await playing();
+  player.setMode('shuffle');
+  player.addNext({ ...track, id: 'manual' });
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.95);
+  try {
+    player.next();
+    expect(player.currentTrack()?.id).toBe('manual');
+  } finally { random.mockRestore(); }
+});
+
+const navigation = readFileSync('tests/fixtures/playback/navigation.csv', 'utf8');
+it.each(navigation.trim().split('\n').slice(1))('matches shared queue navigation: %s', async line => {
+  const [action, mode, selected, position, expected] = line.split(',');
+  const player = await import('@/src/frontend/player/player');
+  player.setMode(mode as 'order' | 'loop' | 'one');
+  player.playList([track, { ...track, id: 'two' }], Number(selected));
+  await vi.advanceTimersByTimeAsync(1000);
+  FakeAudio.last.currentTime = Number(position) / 1000;
+  if (action === 'previous') player.prev();
+  else if (action === 'ended') player.advanceOnEnd();
+  else player.next();
+  await vi.advanceTimersByTimeAsync(1000);
+  const state = player.playerStore.get();
+  expect(state.playing ? String(state.index) : 'stop').toBe(expected);
+  if (action === 'previous' && Number(position) > 4000) expect(FakeAudio.last.currentTime).toBe(0);
 });

@@ -1,0 +1,10 @@
+action,mode,index,positionMs,nextIndex
+next,order,1,0,0
+next,one,1,0,0
+previous,loop,0,0,1
+previous,order,1,4000,0
+previous,order,1,4001,1
+ended,order,0,1200,1
+ended,order,1,1200,stop
+ended,loop,1,1200,0
+ended,one,1,1200,1

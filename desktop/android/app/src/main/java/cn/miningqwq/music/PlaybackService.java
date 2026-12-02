@@ -58,11 +58,6 @@ public final class PlaybackService extends Service {
     private String repeat = "order";
     private float nativeVolume = 1;
     private long initialPosition;
-    private boolean advance(boolean natural) {
-        if (natural && repeat.equals("one")) return queue.current() != null;
-        if (queue.next()) return true;
-        return repeat.equals("loop") && queue.first();
-    }
     private boolean heldFocus, resumeOnGain, mining, ordinaryRecorded;
     private String lastError = "";
     private long previousHead = -1, lastHeadAdvance;
@@ -101,7 +96,7 @@ public final class PlaybackService extends Service {
                 publishNative();
             }
             @Override public void onEnded() {
-                if (advance(true)) startSelected();
+                if (queue.advance(repeat, true)) startSelected();
                 else stopNative();
             }
             @Override public void onError(String reason) { lastError = reason; stopNative(); }
@@ -296,8 +291,14 @@ public final class PlaybackService extends Service {
         if (item == null) return;
         switch (action) {
             case "stop": stopNative(); return;
-            case "next": if (advance(false)) startSelected(); return;
-            case "previous": if (queue.previous()) startSelected(); return;
+            case "next": if (queue.advance(repeat, false)) startSelected(); return;
+            case "previous":
+                if (queue.restartOnPrevious(pcm.positionMs())) {
+                    nativeCommand("seek", 0);
+                } else if (queue.previous()) {
+                    startSelected();
+                }
+                return;
             case "seek":
                 queue.seek();
                 pcm.seek(Math.max(0, item.durationMs > 0 ? Math.min(position, item.durationMs) : position));

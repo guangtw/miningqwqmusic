@@ -741,3 +741,17 @@ test('native Windows and Android clients hide installer entries and cannot open 
     } finally { await shell.close(); }
   }
 });
+
+test('search shows songs while the optional toplist artwork is still loading', async ({ page }) => {
+  await backend(page);
+  let unblock!: () => void;
+  const wait = new Promise<void>(resolve => { unblock = resolve; });
+  await page.route('**/api/music/toplist', async route => {
+    await wait;
+    await route.fulfill({ json: { code: 0, data: [] } });
+  });
+  try {
+    await page.goto('/#/search?q=晨光');
+    await expect(page.locator('.search-songs .track')).toHaveCount(2);
+  } finally { unblock(); }
+});

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, readFileSync, unlinkSync, rmdirSync } from "node:fs";
+import { mkdirSync, rmSync, mkdtempSync, readFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -64,4 +64,18 @@ it("retains rate-limit deadlines across process restarts without retaining crede
     await vi.advanceTimersByTimeAsync(120000);
     await expect(restored.run(async () => "healthy")).resolves.toBe("healthy");
   } finally { unlinkSync(stateFile); rmdirSync(directory); }
+});
+
+it('probes failed state storage before admitting traffic again', async () => {
+  vi.useFakeTimers();
+  const root = mkdtempSync(join(tmpdir(), 'echo-egress-recovery-'));
+  const dir = join(root, 'state');
+  const gate = new EgressGate({ stateFile: join(dir, 'gate.json') });
+  try {
+    await expect(gate.run(async () => 1)).rejects.toMatchObject({ code: 'ECHO_ADMISSION' });
+    mkdirSync(dir);
+    await expect(gate.run(async () => 1)).rejects.toMatchObject({ code: 'ECHO_ADMISSION' });
+    await vi.advanceTimersByTimeAsync(60000);
+    await expect(gate.run(async () => 1)).resolves.toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

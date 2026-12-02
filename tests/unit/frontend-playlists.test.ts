@@ -108,8 +108,47 @@ describe('playlist sync', () => {
     await vi.waitFor(() => expect(libraryStore.get().pendingPlaylists[pl.id]).toBe('upsert'));
 
     online = true;
-    await pls.mergeCloudPlaylists({}, false);
+    await pls.mergeCloudPlaylists({});
     expect(libraryStore.get().importedPlaylists[pl.id]?.name).toBe('离线新建');
     expect(libraryStore.get().pendingPlaylists[pl.id]).toBeUndefined();
   });
+});
+
+it('retries a newer edit when its predecessor succeeded but its own request failed', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const fetcher = vi.fn()
+    .mockImplementationOnce(async () => { await gate; return ok({ revision: 1 }); })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(ok({ revision: 2 }));
+  vi.stubGlobal('fetch', fetcher);
+  const { authStore, libraryStore } = await import('@/src/frontend/lib/account');
+  authStore.set({ status: 'authenticated', token: 'token', user: { id: 'A', email: 'a@example.test' } });
+  const playlists = await import('@/src/frontend/lib/playlists');
+  const original = playlists.createPlaylist('original');
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  playlists.updatePlaylistInfo(original.id, { name: 'edited' });
+  release();
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  expect(libraryStore.get().pendingPlaylists[original.id]).toBe('upsert');
+  await playlists.mergeCloudPlaylists({ [original.id]: original });
+  expect(libraryStore.get().importedPlaylists[original.id].name).toBe('edited');
+  expect(libraryStore.get().pendingPlaylists[original.id]).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it('retains both cloud signatures after overlapping playlist saves', async () => {
+  const releases: Array<() => void> = [];
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    await new Promise<void>(resolve => releases.push(resolve));
+    return ok({ revision: 1 });
+  }));
+  const { authStore, libraryStore } = await import('@/src/frontend/lib/account');
+  authStore.set({ status: 'authenticated', token: 'token', user: { id: 'A', email: 'a@example.test' } });
+  const { createPlaylist } = await import('@/src/frontend/lib/playlists');
+  const first = createPlaylist('one'), second = createPlaylist('two');
+  await vi.waitFor(() => expect(releases).toHaveLength(2));
+  releases[0]();
+  releases[1]();
+  await vi.waitFor(() => expect(Object.keys(libraryStore.get().cloudSigs).sort()).toEqual([first.id, second.id].sort()));
 });

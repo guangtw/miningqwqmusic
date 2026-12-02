@@ -4,7 +4,13 @@ on:
   push:
     tags: ['windows-v*']
   pull_request:
-    paths: ['desktop/windows/**', '.github/workflows/windows-release.yml']
+    paths:
+      - 'desktop/windows/**'
+      - 'src/frontend/styles/tokens.css'
+      - 'src/frontend/styles/app.css'
+      - 'src/frontend/styles/motion.css'
+      - 'src/frontend/styles/refresh.css'
+      - '.github/workflows/windows-release.yml'
   workflow_dispatch:
 
 permissions:

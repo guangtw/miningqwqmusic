@@ -351,7 +351,7 @@ describe('playlist order and cover', () => {
       updatedAt: 1,
     };
     const records = Object.fromEntries(pls.toRecords(pl).map((r) => [r.id, r]));
-    await pls.mergeCloudPlaylists(records, false);
+    await pls.mergeCloudPlaylists(records);
     libraryStore.set({ revision: 3 });
     calls.length = 0;
     return { calls, libraryStore, pls, records };
@@ -434,7 +434,7 @@ describe('playlist order and cover', () => {
     online = true;
     const cloud = snapshotOf([track(1), track(2), track(3), track(4)], 6, pls.toRecords);
     libraryStore.set({ revision: 6 });
-    await pls.mergeCloudPlaylists(cloud.importedPlaylists, false);
+    await pls.mergeCloudPlaylists(cloud.importedPlaylists);
     await vi.waitFor(() => expect(libraryStore.get().pendingPlaylists['mine-a']).toBeUndefined());
     // 本机的顺序 + 云端新加的接在后面
     expect(sentIds).toEqual(['t3', 't1', 't2', 't4']);

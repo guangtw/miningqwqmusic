@@ -110,7 +110,7 @@ describe('frontend account bridge', () => {
   });
 
   it('keeps a failed cloud deletion and retries it without resurrecting the favorite', async () => {
-    localStorage.setItem('cph.library', JSON.stringify({ favorites: { '101': track }, favoriteOrder: ['101'], recent: [] }));
+    localStorage.setItem('cph.library.v3.user.u1/favorite/101', JSON.stringify({ value: track }));
     let offline = true;
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/library/snapshot')) return success({ favorites: { '101': track }, recent: [], revision: 1 });
@@ -164,4 +164,103 @@ it('clearing a queue invalidates an in-flight play URL response', async () => {
   expect(audio.src).toBe('');
   expect(audio.paused).toBe(true);
   expect(player.playerStore.get().index).toBe(-1);
+});
+
+it('isolates account libraries and preserves unowned legacy records for the guest', async () => {
+  localStorage.setItem('cph.library', JSON.stringify({ favorites: { '101': track } }));
+  const a = await import('@/src/frontend/lib/account');
+  const snapshot = { favorites: {}, recent: [], importedPlaylists: {}, revision: 5 };
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/login')) return success({ accessToken: 'tokenB', user: { id: 'B', email: 'b@example.test' } });
+    if (url.endsWith('/snapshot')) return success(snapshot);
+    if (url.endsWith('/favorites')) calls.push(new Headers(init.headers).get('authorization')!);
+    return success({ revision: 1 });
+  }));
+  a.authStore.set({ status: 'authenticated', token: 'tokenA', user: { id: 'A', email: 'a@example.test' } });
+  await a.toggleFavorite({ ...track, id: 'A-only' });
+  await a.logout();
+  expect(a.libraryStore.get().favoriteOrder).toEqual(['101']);
+  await a.login('b@example.test', 'test');
+  await vi.waitFor(() => expect(a.libraryStore.get().revision).toBe(5));
+  expect(a.libraryStore.get().favoriteOrder).toEqual([]);
+  expect(calls).toEqual(['Bearer tokenA']);
+});
+
+it('adopts remote deletions when restoring the same session', async () => {
+  const a = await import('@/src/frontend/lib/account');
+  const user = { id: 'A', email: 'a@example.test' };
+  const writes = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/snapshot')) return success({ favorites: {}, recent: [], revision: 3 });
+    if (url.endsWith('/favorites')) { writes(); return success({ revision: 2 }); }
+    return success({ accessToken: 'fresh', user });
+  }));
+  a.authStore.set({ status: 'authenticated', user, token: 'token' });
+  await a.toggleFavorite(track);
+  await a.restoreSession();
+  await vi.waitFor(() => expect(a.libraryStore.get().favoriteOrder).toEqual([]));
+  expect(writes).toHaveBeenCalledOnce();
+});
+
+it('refreshes outside the cookie lock before signing out all sessions', async () => {
+  const account = await import('@/src/frontend/lib/account');
+  const user = { id: 'A', email: 'a@example.test' };
+  let held = false;
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    async request(_name: string, run: () => Promise<unknown>) {
+      if (held) throw new Error('recursive lock');
+      held = true;
+      try { return await run(); } finally { held = false; }
+    },
+  } });
+  try {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(url);
+      return success({ accessToken: 'fresh', user });
+    }));
+    account.authStore.set({ user, status: 'authenticated', token: 'x.' + btoa('{"exp":1}') + '.x' });
+    await account.logoutAll();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatch(/refresh$/);
+    expect(account.authStore.get().status).toBe('guest');
+  } finally { Reflect.deleteProperty(navigator, 'locks'); }
+});
+
+it('uploads unowned favorites only after the user imports them and keeps the transfer across reloads', async () => {
+  localStorage.setItem('cph.library', JSON.stringify({ favorites: { '101': track }, favoriteOrder: ['101'] }));
+  const account = await import('@/src/frontend/lib/account');
+  const user = { id: 'owner', email: 'owner@example.test' };
+  const snapshot = { favorites: {}, recent: [], importedPlaylists: {}, revision: 1 };
+  const upload = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/snapshot')) return success(snapshot);
+    upload();
+    return success({ revision: 2 });
+  }));
+  account.authStore.set({ status: 'authenticated', token: 'test', user });
+  expect(account.hasDeviceLibrary()).toBe(true);
+  expect(account.libraryStore.get().favoriteOrder).toEqual([]);
+  await account.importDeviceLibrary();
+  expect(upload).toHaveBeenCalledOnce();
+  expect(account.hasDeviceLibrary()).toBe(false);
+  const { readLibrary } = await import('@/src/frontend/lib/libraryStorage');
+  expect(readLibrary('owner').favoriteOrder).toEqual(['101']);
+  expect(readLibrary().favoriteOrder).toEqual([]);
+});
+
+it('persists offline playlist edits without rewriting unrelated playlists', async () => {
+  const account = await import('@/src/frontend/lib/account');
+  const playlists = await import('@/src/frontend/lib/playlists');
+  const first = playlists.createPlaylist('one', '', [track]);
+  playlists.createPlaylist('two', '', [track]);
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
+  playlists.updatePlaylistInfo(first.id, { name: 'renamed' });
+  expect(writes.mock.calls.map(([key]) => key)).toEqual(['cph.library.v3.guest/playlist/' + first.id]);
+  vi.resetModules();
+  const reloaded = await import('@/src/frontend/lib/account');
+  expect(reloaded.libraryStore.get().importedPlaylists[first.id].name).toBe('renamed');
+  expect(reloaded.libraryStore.get().pendingPlaylists[first.id]).toBe('upsert');
+  expect(Object.keys(account.libraryStore.get().importedPlaylists)).toHaveLength(2);
 });

@@ -10,7 +10,7 @@ import { OfflineShelf } from '../components/OfflineShelf';
 import { useOfflineLibrary } from '../lib/useOfflineLibrary';
 import { TrackList } from '../components/TrackList';
 import { Vinyl } from '../components/Vinyl';
-import { authStore, displayName, libraryStore, pullLibrary } from '../lib/account';
+import { authStore, displayName, hasDeviceLibrary, importDeviceLibrary, libraryStore, pullLibrary } from '../lib/account';
 import { tintVars, useTint } from '../lib/palette';
 import { heartStore, startHeartbeat } from '../lib/heartMode';
 import { kindOf, playlistCover } from '../lib/playlists';
@@ -99,10 +99,18 @@ const minutes = (tracks: Track[]) => Math.round(tracks.reduce((n, t) => n + (t.d
 const TAB_KEY = 'cph.library.tab';
 
 export function Library() {
+  const owner = useStore(authStore, s => s.user?.id);
+  return <LibraryPage key={owner ?? 'guest'} />;
+}
+
+function LibraryPage() {
   const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
   const files = useStore(deviceTracks, s => s.tracks);
   const status = useStore(authStore, (s) => s.status);
   const user = useStore(authStore, (s) => s.user);
+  const [deviceImport, setDeviceImport] = useState(() => !localOnly && user && hasDeviceLibrary() ? 'available' : 'hidden');
+  const [importError, setImportError] = useState('');
+  const pending = useStore(libraryStore, s => Object.keys(s.pendingFavorites).length + Object.keys(s.pendingPlaylists).length);
   const favorites = useStore(libraryStore, (s) => s.favorites);
   const order = useStore(libraryStore, (s) => s.favoriteOrder);
   const recent = useStore(libraryStore, (s) => s.recent);
@@ -133,9 +141,7 @@ export function Library() {
     else void pullLibrary();
   }, [localOnly]);
 
-  // 进入页面时固定一次顺序，取消收藏不会让行立刻消失
-  const [favSnapshot] = useState(() => order.map((id) => favorites[id]).filter(Boolean));
-  const favList = !localOnly && favSnapshot.length ? favSnapshot : order.map((id) => favorites[id]).filter(Boolean);
+  const favList = useMemo(() => order.map(id => favorites[id]).filter(Boolean), [order, favorites]);
   const list = tab === 'device' ? files : tab === 'favorites' ? favList : recent;
 
   const shelf = localOnly ? files : favList.length ? favList : recent;
@@ -165,7 +171,19 @@ export function Library() {
         ) : status === 'authenticated' && user ? (
           <div className="account-line">
             <Avatar user={user} size={28} />
-            <span className="muted small account-mail">{user.email} · 已同步</span>
+            <span className="muted small account-mail">{user.email}{pending ? ` · ${pending} 项待同步` : ''}</span>
+            {deviceImport !== 'hidden' && <button className="text-btn" disabled={deviceImport === 'busy'} onClick={async () => {
+              setDeviceImport('busy');
+              setImportError('');
+              try {
+                await importDeviceLibrary();
+                setDeviceImport('hidden');
+              } catch (error) {
+                setImportError((error as Error).message);
+                setDeviceImport('available');
+              }
+            }}>将本机收藏和歌单导入此账号</button>}
+            {importError && <span role="alert">{importError}</span>}
             <a className="text-btn" href={href.account()}>
               个人中心
             </a>

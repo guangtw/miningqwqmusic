@@ -1,3 +1,4 @@
+import dynamic from 'next/dynamic';
 import { useEffect } from 'react';
 import { RecordStoreShell } from './RecordStoreShell';
 import { DmNotice } from './components/DmNotice';
@@ -5,7 +6,7 @@ import { ShareDialog } from './components/ShareDialog';
 import { ListenDrawer, ListenInviteCard } from './components/ListenDrawer';
 import { LoginDialog } from './components/LoginDialog';
 import { ImportDialog, PlaylistDialog } from './components/PlaylistDialogs';
-import { Empty } from './components/States';
+import { Empty, Loading } from './components/States';
 import { TrackMenu } from './components/TrackMenu';
 import { restoreSession, watchSessionRecovery } from './lib/account';
 import { watchAccountEvents } from './lib/events';
@@ -17,7 +18,6 @@ import { Charts } from './views/Charts';
 import { AlbumView, ArtistView, PlaylistView } from './views/Collection';
 import { Home } from './views/Home';
 import { AccountView } from './views/AccountView';
-import { AdminView } from './views/Admin';
 import { Library } from './views/Library';
 import { ChatView } from './views/Chat';
 import { FriendsView } from './views/Friends';
@@ -29,6 +29,8 @@ import { HelpView } from './views/HelpView';
 import { DownloadView } from './views/DownloadView';
 import { isNativeClient } from './lib/clientDownloads';
 import { SharedPlaylistView } from './views/SharedPlaylist';
+
+const AdminView = dynamic(() => import('./views/Admin').then(module => module.AdminView), { loading: () => <Loading /> });
 
 function ClientDownloadRoute({ topic }: { topic: string }) {
   const native = isNativeClient();

@@ -1,10 +1,10 @@
 import { ApiError, coverOf, type AccountUser, type AuthPayload, type AuthTokenData, type LibraryRevisionResult, type LibrarySnapshot, type Track } from '../api';
 import type { PlaybackAuthorization } from '@/src/types/account';
 import type { OtpChallengeResponse } from '@/src/types/membership';
-import type { ImportedPlaylist } from '@/src/types/music';
+import { readLibrary, persistLibrary, type LibraryState } from './libraryStorage';
 import { path, request, type RequestInitEx } from '../api/http';
 import { api } from '../config/site';
-import { readJSON, writeJSON } from './storage';
+import { writeJSON } from './storage';
 import { createStore } from './store';
 import { mergeCloudPlaylists } from './playlists';
 import { toast } from './toast';
@@ -136,16 +136,20 @@ export async function accessToken(force = false): Promise<string | null> {
 export async function authed<T>(urlPath: string, init: RequestInitEx = {}): Promise<T> {
   init.signal?.throwIfAborted();
   const generation = authGeneration;
+  const owner = authStore.get().user?.id;
+  const changed = () => generation !== authGeneration || (owner != null && owner !== authStore.get().user?.id);
   if (authStore.get().status === 'checking' || expiresSoon(authStore.get().token)) await refresh();
+  if (changed()) throw new Error('账号已切换。');
   const sentToken = authStore.get().token;
   init.signal?.throwIfAborted();
   try {
     return await request<T>(urlPath, { ...init, token: sentToken });
   } catch (e) {
     if (!(e instanceof ApiError) || e.status !== 401) throw e;
-    if (generation !== authGeneration) throw e;
+    if (changed()) throw e;
     // A late 401 from the old token must not rotate an already renewed cookie.
     if (sentToken === authStore.get().token && !(await refresh())) throw refreshError ?? e;
+    if (changed()) throw e;
     return request<T>(urlPath, { ...init, token: authStore.get().token });
   }
 }
@@ -164,27 +168,29 @@ export async function restoreSession() {
   } catch {
     // me 失败不影响已拿到的 token
   }
-  if (generation === authGeneration) void pullLibrary({ merge: true });
+  if (generation === authGeneration) void pullLibrary({ force: true });
+}
+
+async function interactiveLogin(url: string, body: unknown) {
+  const generation = ++authGeneration;
+  await sessionLock(async () => {
+    if (generation !== authGeneration) return;
+    const data = await request<AuthPayload>(url, { method: 'POST', body });
+    if (generation !== authGeneration) return;
+    const guest = !libraryOwner ? (storageWarning ? libraryStore.get() : readLibrary()) : null;
+    apply(data);
+    if (guest && libraryOwner) importGuestEdits(guest);
+    publishAuth('login');
+  });
+  if (generation === authGeneration) void pullLibrary({ force: true });
 }
 
 export async function login(email: string, password: string) {
-  lastPull = 0;
-  const generation = ++authGeneration;
-  const data = await sessionLock(() => request<AuthPayload>(p.authLogin, { method: 'POST', body: { email, password } }));
-  if (generation !== authGeneration) return;
-  apply(data);
-  publishAuth('login');
-  void pullLibrary({ merge: true });
+  await interactiveLogin(p.authLogin, { email, password });
 }
 
 export async function register(email: string, password: string, nickname?: string) {
-  lastPull = 0;
-  const generation = ++authGeneration;
-  const data = await sessionLock(() => request<AuthPayload>(p.authRegister, { method: 'POST', body: { email, password, nickname: nickname || undefined } }));
-  if (generation !== authGeneration) return;
-  apply(data);
-  publishAuth('login');
-  void pullLibrary({ merge: true });
+  await interactiveLogin(p.authRegister, { email, password, nickname: nickname || undefined });
 }
 
 // ---------------- 邮箱辅助登录 ----------------
@@ -206,13 +212,7 @@ export const requestLoginCode = (email: string) => request<OtpChallengeResponse>
 
 /** 验证成功和密码登录走同一个收尾；失败不动现有会话 */
 export async function loginWithCode(challengeId: string, code: string) {
-  lastPull = 0;
-  const generation = ++authGeneration;
-  const data = await sessionLock(() => request<AuthPayload>(p.authEmailVerify, { method: 'POST', body: { challengeId, code } }));
-  if (generation !== authGeneration) return;
-  apply(data);
-  publishAuth('login');
-  void pullLibrary({ merge: true });
+  await interactiveLogin(p.authEmailVerify, { challengeId, code });
 }
 
 export async function logout() {
@@ -224,9 +224,7 @@ export async function logout() {
 
 /** 退出所有设备：撤销这个账号的全部会话（包括这台），其他标签页跟着退出 */
 export async function logoutAll() {
-  await sessionLock(() => authed(p.authLogoutAll, { method: 'POST' }));
-  clearSession();
-  publishAuth('logout');
+  await endSessionRequest(p.authLogoutAll);
 }
 
 /**
@@ -259,9 +257,17 @@ export const requestPasswordCode = () => authed<OtpChallengeResponse>(p.authEmai
  * 锁里不能用 authed：它可能要刷新 token，而刷新要等这把锁，所以 token 在锁外备好，401 时也出锁刷新后再试。
  */
 export async function changePasswordWithCode(challengeId: string, code: string, newPassword: string) {
+  return endSessionRequest(p.authEmailPasswordConfirm, { challengeId, code, newPassword });
+}
+
+async function endSessionRequest(url: string, body?: unknown) {
+  const generation = authGeneration;
+  const owner = authStore.get().user?.id;
   const send = (token: string | null) =>
     sessionLock(async () => {
-      await request<{ ok: true; requiresLogin: true }>(p.authEmailPasswordConfirm, { method: 'POST', body: { challengeId, code, newPassword }, token });
+      if (generation !== authGeneration || owner !== authStore.get().user?.id) throw new Error('账号已切换。');
+      await request(url, { method: 'POST', body, token });
+      if (generation !== authGeneration) return;
       clearSession();
       publishAuth('logout');
     });
@@ -294,7 +300,8 @@ export function watchSessionRecovery() {
       if (type === 'logout') {
         clearSession();
       } else if (type === 'login') {
-        ++authGeneration;
+        clearSession();
+        authStore.set({ status: 'checking' });
         const pending = refreshing;
         void (pending ?? Promise.resolve()).then(() => restoreSession());
       }
@@ -316,40 +323,81 @@ export const displayName = (u: AccountUser) => u.nickname || u.email.split('@')[
 
 // ================= 唱片架（收藏 / 最近播放） =================
 
-interface LibraryState {
-  favorites: Record<string, Track>;
-  /** 收藏顺序，最新的在前 */
-  favoriteOrder: string[];
-  recent: Track[];
-  revision: number;
-  /** Keep failed/offline favorite mutations until the server acknowledges them. */
-  pendingFavorites: Record<string, boolean>;
-  /** 歌单（自建 + 链接导入），分卷已拼好；云端格式见 playlists.ts */
-  importedPlaylists: Record<string, ImportedPlaylist>;
-  /** 本机改了还没同步上去的歌单 */
-  pendingPlaylists: Record<string, 'upsert' | 'delete' | 'reorder'>;
-  /** 每张歌单在云端占了哪些记录（分卷 id） */
-  cloudParts: Record<string, string[]>;
-  /** 云端每条记录的内容签名，没变的分卷保存时跳过 */
-  cloudSigs: Record<string, string>;
-}
-
-const LIB_KEY = 'cph.library';
-const saved = readJSON<Partial<LibraryState>>(LIB_KEY, {});
-
-export const libraryStore = createStore<LibraryState>({
-  favorites: saved.favorites ?? {},
-  favoriteOrder: saved.favoriteOrder ?? Object.keys(saved.favorites ?? {}),
-  recent: saved.recent ?? [],
-  revision: saved.revision ?? 0,
-  pendingFavorites: saved.pendingFavorites ?? {},
-  importedPlaylists: saved.importedPlaylists ?? {},
-  pendingPlaylists: saved.pendingPlaylists ?? {},
-  cloudParts: saved.cloudParts ?? {},
-  cloudSigs: saved.cloudSigs ?? {},
+let libraryOwner: string | undefined;
+let persisted = readLibrary();
+export const libraryStore = createStore(persisted);
+let storageWarning = false;
+libraryStore.subscribe(() => {
+  const next = libraryStore.get();
+  try {
+    persistLibrary(libraryOwner, persisted, next);
+    persisted = next;
+    storageWarning = false;
+  } catch {
+    if (!storageWarning) toast('设备存储不可用，尚未同步的修改可能在关闭页面后丢失。');
+    storageWarning = true;
+  }
 });
 
-libraryStore.subscribe(() => writeJSON(LIB_KEY, libraryStore.get()));
+authStore.subscribe(() => {
+  const auth = authStore.get();
+  const owner = auth.status === 'authenticated' ? auth.user?.id : undefined;
+  if (owner === libraryOwner) return;
+  libraryOwner = owner;
+  lastPull = 0;
+  persisted = readLibrary(owner);
+  libraryStore.set(persisted);
+});
+
+// Only guest edits explicitly made since migration accompany an interactive login.
+function importGuestEdits(guest: LibraryState, includeLegacy = false) {
+  const state = libraryStore.get();
+  const next = { ...state, favorites: { ...state.favorites }, favoriteOrder: [...state.favoriteOrder],
+    importedPlaylists: { ...state.importedPlaylists }, pendingFavorites: { ...state.pendingFavorites },
+    pendingPlaylists: { ...state.pendingPlaylists } };
+  const remaining = { ...guest, pendingFavorites: { ...guest.pendingFavorites }, pendingPlaylists: { ...guest.pendingPlaylists },
+    favorites: { ...guest.favorites }, importedPlaylists: { ...guest.importedPlaylists } };
+  const added: string[] = [];
+  for (const id of guest.favoriteOrder) {
+    if ((!includeLegacy && !guest.pendingFavorites[id]) || !guest.favorites[id]) continue;
+    next.favorites[id] = guest.favorites[id];
+    next.pendingFavorites[id] = true;
+    added.push(id);
+    delete remaining.favorites[id];
+    delete remaining.pendingFavorites[id];
+  }
+  next.favoriteOrder = [...new Set([...added, ...next.favoriteOrder])];
+  for (const id of Object.keys(guest.importedPlaylists)) {
+    if (!includeLegacy && !guest.pendingPlaylists[id]) continue;
+    if (state.importedPlaylists[id] || state.pendingPlaylists[id] === 'delete') continue;
+    next.importedPlaylists[id] = guest.importedPlaylists[id];
+    next.pendingPlaylists[id] = 'upsert';
+    delete remaining.importedPlaylists[id];
+    delete remaining.pendingPlaylists[id];
+  }
+  libraryStore.set(next);
+  remaining.favoriteOrder = guest.favoriteOrder.filter(id => id in remaining.favorites);
+  if (!storageWarning) {
+    try { persistLibrary(undefined, guest, remaining); } catch { toast('本机游客记录未能清理。'); }
+  }
+}
+
+export function hasDeviceLibrary() {
+  const guest = readLibrary();
+  return guest.favoriteOrder.length > 0 || Object.keys(guest.importedPlaylists).length > 0;
+}
+
+export async function importDeviceLibrary() {
+  const owner = libraryOwner;
+  if (!owner) return;
+  // Fetch first so a legacy playlist cannot replace a newer cloud copy of the same ID.
+  const snap = await authed<LibrarySnapshot>(p.librarySnapshot);
+  if (owner !== libraryOwner) return;
+  const guest = readLibrary();
+  for (const id of Object.keys(snap.importedPlaylists ?? {})) delete guest.importedPlaylists[id];
+  importGuestEdits(guest, true);
+  await pullLibrary({ force: true });
+}
 
 /** 云端只存精简后的曲目，避免把大字段带上去 */
 const slim = (t: Track): Track => ({
@@ -361,7 +409,7 @@ const slim = (t: Track): Track => ({
   coverUrl: coverOf(t),
 });
 
-const signedIn = () => authStore.get().status === 'authenticated';
+const signedIn = () => !!libraryOwner && authStore.get().status === 'authenticated';
 
 export const isFavorite = (id: string) => id in libraryStore.get().favorites;
 
@@ -378,19 +426,36 @@ export async function toggleFavorite(track: Track) {
   });
   toast(was ? '已从唱片架取下。' : `《${track.name}》放上唱片架了。`);
 
-  if (!signedIn()) return;
-  const userId = authStore.get().user?.id;
-  try {
-    const r = was
-      ? await authed<LibraryRevisionResult>(path(p.libraryFavorite, { id: track.id }), { method: 'DELETE' })
-      : await authed<LibraryRevisionResult>(p.libraryFavorites, { method: 'POST', body: { track: slim(track) } });
-    if (!signedIn() || authStore.get().user?.id !== userId) return;
-    const pendingFavorites = { ...libraryStore.get().pendingFavorites };
-    if (pendingFavorites[track.id] === !was) delete pendingFavorites[track.id];
-    libraryStore.set({ revision: r.revision, pendingFavorites });
-  } catch (e) {
-    toast(`云端同步失败：${(e as Error).message}`);
-  }
+  await syncFavorite(track.id);
+}
+
+const favoriteWrites = new Map<string, Promise<void>>();
+function syncFavorite(id: string, quiet = false) {
+  const owner = libraryOwner;
+  if (!owner) return Promise.resolve();
+  const key = JSON.stringify([owner, id]);
+  const generation = authGeneration;
+  const send = async () => {
+    if (libraryOwner !== owner || generation !== authGeneration) return;
+    const { pendingFavorites, favorites } = libraryStore.get();
+    const liked = pendingFavorites[id];
+    if (liked === undefined) return;
+    try {
+      const result = liked
+        ? await authed<LibraryRevisionResult>(p.libraryFavorites, { method: 'POST', body: { track: favorites[id] } })
+        : await authed<LibraryRevisionResult>(path(p.libraryFavorite, { id }), { method: 'DELETE' });
+      if (libraryOwner !== owner || generation !== authGeneration) return;
+      const current = libraryStore.get();
+      const remaining = { ...current.pendingFavorites };
+      if (remaining[id] === liked && current.favorites[id] === favorites[id]) delete remaining[id];
+      libraryStore.set({ revision: Math.max(current.revision, result.revision ?? 0), pendingFavorites: remaining });
+    } catch (error) {
+      if (!quiet && libraryOwner === owner) toast(`云端同步失败：${(error as Error).message}`);
+    }
+  };
+  const next = (favoriteWrites.get(key) ?? Promise.resolve()).then(send);
+  favoriteWrites.set(key, next);
+  return next.finally(() => { if (favoriteWrites.get(key) === next) favoriteWrites.delete(key); });
 }
 
 export function pushRecent(track: Track) {
@@ -401,18 +466,19 @@ export function pushRecent(track: Track) {
 
 let lastPull = 0;
 
-/** 拉云端唱片架。merge=true（刚登录）时把本机独有的收藏补传上去 */
-export async function pullLibrary(opts: { merge?: boolean; force?: boolean } = {}) {
-  if (!signedIn()) return;
-  if (!opts.force && !opts.merge && Date.now() - lastPull < api.libraryPullIntervalMs) return;
+/** 用云端快照刷新唱片架，并重放本账号仍待确认的操作。 */
+export async function pullLibrary(opts: { force?: boolean } = {}) {
+  if (!signedIn() || !libraryOwner) return;
+  if (!opts.force && Date.now() - lastPull < api.libraryPullIntervalMs) return;
   try {
     const userId = authStore.get().user?.id;
+    const generation = authGeneration;
     const snap = await authed<LibrarySnapshot>(p.librarySnapshot);
     if (!signedIn() || authStore.get().user?.id !== userId) return;
+    if (generation !== authGeneration || snap.revision < libraryStore.get().revision) return;
     lastPull = Date.now();
     const local = libraryStore.get();
-    const localOnly = local.favoriteOrder.filter((id) => local.pendingFavorites[id] === true ||
-      (opts.merge && !(id in snap.favorites)));
+    const localOnly = local.favoriteOrder.filter((id) => local.pendingFavorites[id] === true);
 
     const favorites = { ...snap.favorites };
     for (const id of localOnly) favorites[id] = local.favorites[id];
@@ -421,23 +487,16 @@ export async function pullLibrary(opts: { merge?: boolean; force?: boolean } = {
     const order = [...localOnly, ...local.favoriteOrder.filter((id) => id in snap.favorites), ...cloudOrder];
 
     const seen = new Set<string>();
-    const recent = [...snap.recent, ...(opts.merge ? local.recent : [])]
+    const recent = snap.recent
       .filter((t) => !seen.has(t.id) && !!seen.add(t.id))
       .slice(0, api.recentLimit);
 
     libraryStore.set({ favorites, favoriteOrder: [...new Set(order)].filter((id) => id in favorites), recent, revision: snap.revision });
-    void mergeCloudPlaylists(snap.importedPlaylists ?? {}, !!opts.merge);
+    await mergeCloudPlaylists(snap.importedPlaylists ?? {});
 
-    const pending = { ...Object.fromEntries(localOnly.map((id) => [id, true])), ...local.pendingFavorites };
-    for (const [id, liked] of Object.entries(pending)) {
-      if (!signedIn() || authStore.get().user?.id !== userId) return;
-      try {
-        if (liked) await authed(p.libraryFavorites, { method: 'POST', body: { track: favorites[id] } });
-        else await authed(path(p.libraryFavorite, { id }), { method: 'DELETE' });
-        const pendingFavorites = { ...libraryStore.get().pendingFavorites };
-        if (pendingFavorites[id] === liked) delete pendingFavorites[id];
-        libraryStore.set({ pendingFavorites });
-      } catch { /* Retain pending device edits for the next synchronization. */ }
+    for (const id of Object.keys(local.pendingFavorites)) {
+      if (libraryOwner !== userId || generation !== authGeneration) return;
+      await syncFavorite(id, true);
     }
   } catch {
     // 拉取失败保留本地数据，下次再试

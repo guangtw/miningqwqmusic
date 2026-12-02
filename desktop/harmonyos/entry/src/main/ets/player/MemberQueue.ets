@@ -226,7 +226,10 @@ export class MemberQueue {
     if (!q) return;
     if (!this.sessionMatches()) { this.take(); return; }
     if (action === 'nexttrack') this.advance(false);
-    if (action === 'previoustrack') this.select((this.cursor.index + q.tracks.length - 1) % q.tracks.length, 0);
+    if (action === 'previoustrack') {
+      if ((this.player?.positionMs(this.cursor.position) ?? this.cursor.position) > 4000) this.command('seekto', 0);
+      else this.select((this.cursor.index + q.tracks.length - 1) % q.tracks.length, 0);
+    }
     if (action === 'play') { this.cursor.playing = true; this.player?.play(); }
     if (action === 'pause') { this.cursor.playing = false; this.player?.pause(); }
     if (action === 'seekto' && Number.isFinite(ms)) {

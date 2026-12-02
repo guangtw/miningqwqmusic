@@ -259,6 +259,42 @@ async function run() {
     assert.equal(rows.some(item => item.id === download.id), false);
     await page.evaluate(() => window.dispatchEvent(new Event('mining-offline-online')));
     await page.waitForURL(origin + '/');
+    // The EQ decoder calls play() before promotion. A lock-screen seek and status
+    // must still go to the old owner until the site commits its handoff.
+    const clocks = await page.evaluate(async uri => {
+      navigator.mediaSession.setActionHandler('play', () => {});
+      const main = Object.assign(new Audio(uri), { miningTransportOwner: true, muted: true });
+      const probe = Object.assign(new Audio(uri), { miningTransportOwner: false, muted: true });
+      const reports = [];
+      const send = window.MiningAndroid.postMessage.bind(window.MiningAndroid);
+      window.MiningAndroid.postMessage = data => {
+        const report = JSON.parse(data);
+        if (report.type === 'playback') reports.push(report);
+        return send(data);
+      };
+      const seek = async (owner, target) => {
+        const done = new Promise(resolve => owner.addEventListener('seeked', resolve, { once: true }));
+        window.dispatchEvent(new CustomEvent('android-media-command', { detail: { action: 'seek', position: target } }));
+        await Promise.race([done, new Promise((_, reject) => setTimeout(() => reject(Error('Wrong seek target')), 2000))]);
+        return reports.at(-1).position;
+      };
+      await main.play();
+      main.pause();
+      await probe.play();
+      probe.pause();
+      const before = [await seek(main, 4000), probe.currentTime];
+      main.miningTransportOwner = false;
+      probe.miningTransportOwner = true;
+      window.dispatchEvent(new CustomEvent('mining-transport-owner', { detail: probe }));
+      const after = [await seek(probe, 8000), main.currentTime];
+      main.removeAttribute('src'); probe.removeAttribute('src');
+      main.load(); probe.load();
+      return { before, after };
+    }, 'data:audio/wav;base64,' + wave.toString('base64'));
+    assert.equal(clocks.before[0], 4000);
+    assert.ok(clocks.before[1] < 1);
+    assert.deepEqual(clocks.after, [8000, 4]);
+    console.log('PASS media seek and position follow the output owner before and after decoder promotion');
     // A native object alone does not enable the page. Reject an incompatible capability response.
     settings.version = 2;
     const priorLists = commands.filter(item => item.type === 'offline-list').length;

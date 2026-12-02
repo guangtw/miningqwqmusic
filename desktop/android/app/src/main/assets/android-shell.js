@@ -244,16 +244,29 @@
       }
     };
     const events = ['loadstart', 'playing', 'waiting', 'pause', 'seeked', 'durationchange', 'ended', 'emptied', 'error'];
+    function follow(element) {
+      if (element === active) return;
+      if (active) {
+        for (const name of events) active.removeEventListener(name, publish);
+        active.removeEventListener('timeupdate', syncLine);
+      }
+      active = element;
+      source = undefined;
+      active.addEventListener('timeupdate', syncLine);
+      for (const name of events) active.addEventListener(name, publish);
+    }
+    addEventListener('mining-transport-owner', ({ detail }) => {
+      if (detail instanceof HTMLAudioElement && detail.miningTransportOwner === true) {
+        follow(detail);
+        publish();
+      }
+    });
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
-      if (this instanceof HTMLAudioElement && (handlers.has('play') || document.querySelector('.player .play-btn')) && this !== active) {
-        if (active) {
-          for (const name of events) active.removeEventListener(name, publish);
-          active.removeEventListener('timeupdate', syncLine);
-        }
-        active = this;
-        active.addEventListener('timeupdate', syncLine);
-        for (const name of events) active.addEventListener(name, publish);
+      if (this instanceof HTMLAudioElement) {
+        const owner = this.miningTransportOwner;
+        if (owner === true || (owner === undefined && !active?.miningTransportOwner &&
+            (handlers.has('play') || document.querySelector('.player .play-btn')))) follow(this);
       }
       return play.call(this);
     };

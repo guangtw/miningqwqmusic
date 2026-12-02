@@ -71,7 +71,7 @@ export const playerStore = createStore<PlayerState>({
 });
 
 // Mining and ordinary passthrough use plain decoders. Only eqAudio is ever bound to Web Audio.
-let audio = createAudio();
+let audio = Object.assign(createAudio(), { miningTransportOwner: true });
 let eqAudio: HTMLAudioElement | null = null;
 let eqMetadata = false;
 let eqCursor: { position: number; advanced: boolean } | null = null;
@@ -317,7 +317,7 @@ function discard(el: HTMLAudioElement) {
 }
 
 function plainAudio() {
-  const el = createAudio();
+  const el = Object.assign(createAudio(), { miningTransportOwner: false });
   el.preload = 'auto';
   wire(el);
   return el;
@@ -327,7 +327,11 @@ function activate(el: HTMLAudioElement) {
   if (el === audio) return;
   const old = audio;
   const muted = old.muted;
-  audio = el;
+  old.miningTransportOwner = false;
+  audio = Object.assign(el, { miningTransportOwner: true });
+  if ('MiningAndroid' in window) {
+    window.dispatchEvent(new CustomEvent('mining-transport-owner', { detail: el }));
+  }
   pendingEqStart = null;
   ++fadeId;
   pausing = false;

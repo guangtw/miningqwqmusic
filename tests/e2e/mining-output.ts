@@ -11,7 +11,7 @@ interface ProbeWindow extends Window {
   playedMedia?: HTMLMediaElement;
   graph: {
     contexts: number; processors: string[]; sources: HTMLMediaElement[];
-    input?: AnalyserNode; output?: AnalyserNode;
+    input?: AnalyserNode; output?: AnalyserNode; mixer?: AudioWorkletNode;
   };
   clickAt?: number;
   firstPlayingMs?: number;
@@ -23,7 +23,7 @@ export function installProbe(page: Page, webAudio = false) {
     const state = window as unknown as ProbeWindow;
     const graph: ProbeWindow['graph'] = { contexts: 0, processors: [], sources: [] };
     state.graph = graph;
-    if (webAudio) {
+    if (webAudio && typeof AudioContext !== 'undefined' && typeof AudioWorkletNode !== 'undefined') {
       window.AudioContext = new Proxy(window.AudioContext, {
         construct(target, args) {
           graph.contexts++;
@@ -33,7 +33,9 @@ export function installProbe(page: Page, webAudio = false) {
       window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, {
         construct(target, args) {
           graph.processors.push(args[1]);
-          return Reflect.construct(target, args);
+          const node = Reflect.construct(target, args) as AudioWorkletNode;
+          if (args[1] === 'aligned-comparison') graph.mixer = node;
+          return node;
         },
       });
       const connect = AudioNode.prototype.connect;
@@ -55,7 +57,7 @@ export function installProbe(page: Page, webAudio = false) {
         graph.input = tap(source);
         return source;
       };
-    } else {
+    } else if (!webAudio) {
       for (const key of ['AudioContext', 'webkitAudioContext', 'AudioWorkletNode', 'OfflineAudioContext']) {
         Object.defineProperty(window, key, { configurable: true, value: undefined });
       }
@@ -99,8 +101,12 @@ export function graphEvidence(page: Page) {
       return reference > -75 && high > -75 ? high - reference : null;
     }
     const input = balance(graph.input), output = balance(graph.output);
+    const samples = new Float32Array(512);
+    graph.output?.getFloatTimeDomainData(samples);
     return {
       contexts: graph.contexts, processors: graph.processors,
+      wetMix: graph.mixer?.parameters.get('blend')?.value,
+      rms: Math.sqrt(samples.reduce((sum, v) => sum + v*v, 0) / samples.length),
       activeBound: !!playedMedia && graph.sources.includes(playedMedia),
       eqDb: input != null && output != null ? output - input : null,
     };

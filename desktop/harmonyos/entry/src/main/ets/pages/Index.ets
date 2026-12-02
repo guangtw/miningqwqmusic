@@ -227,6 +227,9 @@ struct MusicSurface {
   }
 
   private createPlayer(handler: webview.NativeMediaPlayerHandler, info: webview.MediaInfo): NativeAudio | null {
+    // ArkWeb must own the dedicated Web Audio element so its decoded PCM reaches the graph.
+    // The ordinary element continues through the existing AVPlayer and AVSession.
+    if (info.attributes['data-mining-pcm'] === '1') return null;
     const source = info.mediaSrcList.find(item => item.type === webview.SourceType.URL && item.source.startsWith('https://'));
     if (info.mediaType !== webview.MediaType.AUDIO || !source) return null;
     const reserved = this.media?.isReserved(source.source) ?? false;

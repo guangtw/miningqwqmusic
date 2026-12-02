@@ -2,6 +2,7 @@
 // 构建时可用 VITE_* 环境变量覆盖其中几项（见 .env.example）。
 import { PLAY_QUALITY_LABELS, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { DiscoverItemType, PlayQualityLevel } from '../api/types';
+import { isAndroid, isIOS } from '../lib/device';
 
 const env = {
   VITE_SITE_NAME: process.env.NEXT_PUBLIC_SITE_NAME,
@@ -288,7 +289,10 @@ export const qualities = allQualities.filter((q) => q.tier !== 'retired');
 export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
 
 // Deliver licensed, rendered media by default. A separate build can use client-side processing.
-export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1';
+const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() ||
+  /OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
+export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '0' ||
+  (process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' && !mobilePlayback);
 export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',

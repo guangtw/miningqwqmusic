@@ -1,5 +1,6 @@
 import { createStore } from '../../lib/store';
 import { loadKernels, resetKernelCache } from './kernels';
+import { catalogPlayback } from '../../config/site';
 import { buildSoundGraph, type SoundGraph } from './graph';
 
 // Only the dedicated processing element may be attached here. A media source
@@ -107,7 +108,7 @@ export function attach(el: HTMLMediaElement): Promise<boolean> {
     }
     try {
       if (!ctx) throw new Error('no context');
-      const bank = process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' ? null : (await loadKernels()).bank;
+      const bank = catalogPlayback ? null : (await loadKernels()).bank;
       graph = buildSoundGraph(ctx, bank, {
         route: Number(spatial), eq: Number(enabled),
         onProcessorError: () => { broken = true; onFailure?.('worklet'); },
@@ -149,6 +150,33 @@ export async function resume(): Promise<boolean> {
 export function markRunning() {
   graph?.start(() => !!bound && !bound.paused);
   soundStore.set({ dsp: 'on', failure: null, eq: enabled });
+}
+
+// Confirm decoded signal before handing over the user's audible path. This also detects native
+// media delegates that advance currentTime while supplying silence to Web Audio.
+export async function hasOutput(signal: AbortSignal): Promise<boolean> {
+  if (!ctx || !master || ctx.state !== 'running') return false;
+  const measured = master;
+  const split = ctx.createChannelSplitter(2);
+  const meters = [ctx.createAnalyser(), ctx.createAnalyser()];
+  const samples = new Float32Array(512);
+  measured.connect(split);
+  meters.forEach((meter, ch) => { meter.fftSize = samples.length; split.connect(meter, ch); });
+  const end = performance.now() + 1800;
+  try {
+    while (!signal.aborted && ctx.state === 'running' && performance.now() < end) {
+      for (const meter of meters) {
+        meter.getFloatTimeDomainData(samples);
+        if (samples.some(x => Math.abs(x) > .0001)) return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+    return false;
+  } finally {
+    measured.disconnect(split);
+    split.disconnect();
+    meters.forEach(meter => meter.disconnect());
+  }
 }
 
 export function markBypassed(failure: DspFailure | null = null) {

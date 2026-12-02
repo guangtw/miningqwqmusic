@@ -1,6 +1,7 @@
 // The site's player registers its queue and playback actions with the browser Media Session API.
 // Keep these handlers in the document so lock-screen controls follow the same application logic.
 export const INSTALL_CONTROLS = `(() => {
+  window.miningArkPcm = true;
   if (self !== top || window.echoMusicCommand) return;
   const handlers = new Map();
   let track = null;

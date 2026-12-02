@@ -4,6 +4,13 @@ android {
     namespace 'cn.miningqwq.music'
     compileSdk 35
 
+    if (project.hasProperty('miningProbeAssets')) {
+        buildTypes.debug.applicationIdSuffix '.pcmprobe'
+        sourceSets.debug.manifest.srcFile '../probe/AndroidManifest.xml'
+        sourceSets.debug.assets.srcDir project.property('miningProbeAssets')
+        androidResources.noCompress += 'flac'
+    }
+
     defaultConfig {
         applicationId 'cn.miningqwq.music'
         minSdk 26

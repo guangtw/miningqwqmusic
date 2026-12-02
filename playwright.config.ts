@@ -25,7 +25,12 @@ export default defineConfig({
     url: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${testPort}`,
     reuseExistingServer: !process.env.PLAYWRIGHT_ISOLATED
   },
-  projects: process.env.PLAYWRIGHT_MINING_WEBKIT_POLICY ? [{
+  projects: process.env.PLAYWRIGHT_MOBILE_WEBKIT_PROBE ? [{
+    name: 'webkit-mobile-probe',
+    use: { ...devices['iPhone 13'], deviceScaleFactor: 1, serviceWorkers: 'block' },
+    testMatch: ['mining-sound.spec.ts'],
+    grep: /@mobile-lifecycle|@mobile-gate/,
+  }] : process.env.PLAYWRIGHT_MINING_WEBKIT_POLICY ? [{
     name: 'webkit-iphone-cold',
     testMatch: ['mining-sound.spec.ts'],
     grep: /@webkit-cold/,

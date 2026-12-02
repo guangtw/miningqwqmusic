@@ -19,6 +19,7 @@ export function describeSound(mining: boolean, eq: boolean, state: MiningStatus,
   if (!catalogPlayback) {
     if (state === 'ready') return { text: (actual?.miningEq ?? eq) ? 'Mining 声场和智能均衡已启用。' : 'Mining 声场已启用。', tone: 'on', retry: false };
     if (state === 'unavailable') {
+      if (actual?.detail) return { text: actual.detail + '保留当前普通音质。', tone: 'warn', retry: false };
       const causes: Record<string, string> = { cors: '音源未能跨域解码', kernel: '声场卷积核不可用', unsupported: '设备不支持音频处理', suspended: '音频处理已挂起', worklet: '音频处理模块不可用' };
       const cause = causes[actual?.eqFailure ?? ''] ?? '本机处理未能启动';
       return { text: `${cause}，Mining 未生效。${actual?.loaded ? '保留当前普通音质。' : ''}`, tone: 'warn', retry: true };

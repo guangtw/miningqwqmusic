@@ -1,7 +1,11 @@
 import { createServer } from 'node:http';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { devices, expect, test, type Page } from '@playwright/test';
 import { captureOutput, graphEvidence, installProbe, mediaState, systemAction, visibility } from './mining-output';
+import { installMobilePcmProbe } from './mobile-pcm-probe';
 
 const tracks = ['201', '202'].map((id, i) => ({
   id, name: ['第一段标记', '第二段标记'][i], artists: [{ id: 'a1', name: '测试' }],
@@ -9,6 +13,8 @@ const tracks = ['201', '202'].map((id, i) => ({
 }));
 test.use({ serviceWorkers: 'block' });
 const fixture = process.env.PLAYWRIGHT_MINING_FIXTURE === '1';
+const liveBuild = (mobile: boolean) => process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '1' ||
+  (mobile && process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '0');
 const asset = /\/mining\/[01]-[0-9a-f]{64}\.wav$/;
 
 function probeWav(webAudio: boolean) {
@@ -33,6 +39,100 @@ function probeWav(webAudio: boolean) {
   }
   return samples;
 }
+
+test('three simultaneous playlist picks measure mobile PCM @mobile-lab', async ({ browser }, info) => {
+  const dir = process.env.MOBILE_PROBE_DIR, mode = process.env.MOBILE_PROBE_MODE;
+  test.skip(!dir || !['original', 'A', 'B'].includes(mode ?? ''));
+  test.setTimeout(120000);
+  const run = await mkdtemp(join(dir!, 'web-' + mode + '-'));
+  const jobs = new Map<string, { startMs?: number; readyMs?: number; hash?: string; error?: string }>();
+  let serial = Promise.resolve();
+  let firstRequest = 0;
+  async function range(route: import('@playwright/test').Route, path: string) {
+    const data = await readFile(path);
+    const r = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+    const lo = Number(r?.[1] ?? 0), hi = Math.min(data.length - 1, Number(r?.[2] || data.length - 1));
+    return route.fulfill({ status: r ? 206 : 200, contentType: path.endsWith('flac') ? 'audio/flac' : 'audio/wav',
+      headers: { 'Accept-Ranges': 'bytes', ...(r ? { 'Content-Range': `bytes ${lo}-${hi}/${data.length}` } : {}) },
+      body: data.subarray(lo, hi + 1) });
+  }
+  const ids = ['201', '202', '203'];
+  const contexts = await Promise.all(ids.map(() => browser.newContext({ ...devices['Pixel 7'],
+    baseURL: String(info.project.use.baseURL), serviceWorkers: 'block' })));
+  try {
+    const clients = await Promise.all(ids.map(async (id, i) => {
+      const page = await contexts[i].newPage();
+      const log = await prepare(page, { sound: mode === 'original' ? 'original' : 'mining', eq: false },
+        { trackId: id, webAudio: true });
+      await installMobilePcmProbe(page);
+      await page.route('**/play-url?**', route => route.fulfill({ json: { code: 0, data: { trackId: id,
+        url: '/lab/' + id + '.flac', preview: false, access: 'free', level: 'lossless', ttlSeconds: 600,
+        resolvedVia: 'primary', authorizationScope: 'authorized' } } }));
+      await page.route('**/lab/*.flac', route => range(route, join(dir!, id + '.flac')));
+      await page.route('**/mining/0-*.wav', route => range(route, join(run, id + '.wav')));
+      await page.route('**/mining?**', async route => {
+        if (mode !== 'A') return route.abort();
+        if (!jobs.has(id)) {
+          const entry: NonNullable<ReturnType<typeof jobs.get>> = {};
+          firstRequest ||= performance.now();
+          jobs.set(id, entry);
+          serial = serial.then(async () => {
+            entry.startMs = performance.now() - firstRequest;
+            const child = spawn(process.execPath, ['ops/scripts/render-mining.mjs', '--input', join(dir!, id + '.wav'),
+              '--eq', 'off', '--output', join(run, id + '.wav')], { env: { ...process.env, MINING_RENDER_LOCK_DIR: run }, windowsHide: true });
+            let result = '', error = '';
+            child.stdout.on('data', s => { result += s; });
+            child.stderr.on('data', s => { error += s; });
+            const code = await new Promise<number | null>((ok, fail) => { child.on('error', fail); child.on('close', ok); });
+            if (code !== 0) throw new Error(error);
+            entry.hash = JSON.parse(result).sha256;
+            entry.readyMs = performance.now() - firstRequest;
+          }).catch(error => { entry.error = String(error); });
+        }
+        const job = jobs.get(id)!;
+        if (job.error) return route.fulfill({status: 503, body: job.error});
+        const frames = 480073;
+        const data = job.hash ? { trackId: id, eq: false, preview: false, frames, durationMs: frames / 48, sampleRate: 48000,
+          renderVersion: 'mining-b-48k-v1', audience: 'playback-authorized', url: '/api/music/track/' + id + '/mining/0-' + job.hash + '.wav' }
+          : { state: 'preparing', retryAfterMs: 1000 };
+        return route.fulfill({ status: job.hash ? 200 : 202, json: { code: 0, data } });
+      });
+      await page.goto('/#/playlist/p1');
+      const start = page.getByRole('button', { name: '放上唱机' }).first();
+      await start.evaluate(el => el.addEventListener('click', () => Reflect.set(window, 'clickAt', performance.now()), { capture: true, once: true }));
+      return { page, log, start };
+    }));
+    await Promise.all(clients.map(client => client.start.click()));
+    const results = await Promise.all(clients.map(async ({ page, log }, i) => {
+      await page.waitForFunction(key => Number.isFinite(Reflect.get(window, 'pcm')[key]),
+        mode === 'original' ? 'dryMs' : 'wetMs', { timeout: 35000 });
+      return { id: ids[i], ...await page.evaluate(() => Reflect.get(window, 'pcm')),
+        ...(await mediaState(page)), ordinaryRequests: log.original.length, miningRequests: log.resolver.length };
+    }));
+    const session = await browser.newBrowserCDPSession();
+    const cpu = async () => new Map((await session.send('SystemInfo.getProcessInfo')).processInfo.map(p => [p.id, p.cpuTime]));
+    const before = await cpu(), began = performance.now();
+    await Promise.all(clients.map(({page}, i) => page.waitForFunction(t =>
+      Reflect.get(window, 'playedMedia')?.currentTime >= t, (results[i].time ?? 0) + 3)));
+    const after = await cpu();
+    const browserCpuSeconds = [...after].reduce((sum, [pid, seconds]) => sum + Math.max(0, seconds - (before.get(pid) ?? 0)), 0);
+    const evidence = { mode, engine: browser.version(), results, jobs: Object.fromEntries(jobs),
+      playbackWindowMs: performance.now() - began, browserCpuSeconds };
+    await writeFile(join(run, 'receipt.json'), JSON.stringify(evidence, null, 2));
+    console.log(JSON.stringify(evidence));
+    if (mode === 'B') {
+      expect(jobs.size).toBe(0);
+      for (const result of results) {
+        expect(result.dryMs).toBeGreaterThan(0);
+        expect(result.wetMs).toBeGreaterThan(result.dryMs);
+        expect(result.miningRequests).toBe(0);
+      }
+    }
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await serial;
+  }
+});
 
 async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean } = {}) {
   const { reportedLevel = 'hires', levelInferred = false, trackId, webAudio = false } = options;
@@ -91,7 +191,7 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
     if (p.endsWith('/search-assist')) return ok({ defaultKeyword: '夜', hotKeywords: [], suggestions: [] });
     if (p.includes('/playlist/')) return ok(playlist);
     if (p.endsWith('/quality-options')) return ok({ trackId: id, availableLevels: ['standard', 'exhigh', 'lossless', 'hires'], fallbackMap: {} });
-    if (p.endsWith('/play-url')) return ok({ trackId: id, url: ordinaryUrl, preview: false, ttlSeconds: 600, access: 'free', ...(reportedLevel ? { level: reportedLevel, levelInferred } : {}) });
+    if (p.endsWith('/play-url')) return ok({ trackId: id, url: ordinaryUrl, preview: false, ttlSeconds: 600, access: 'free', resolvedVia: 'primary', authorizationScope: 'authorized', ...(reportedLevel ? { level: reportedLevel, levelInferred } : {}) });
     if (p.endsWith('/lyric')) return ok({ trackId: id, lines: [{ timeMs: 0, text: '起点' }, { timeMs: 5000, text: '中点' }] });
     if (p.endsWith('/insight')) return ok({ trackId: id, creators: [], alternatives: [] });
     if (p.includes('/scene/')) return ok({ tags: [], resources: [] });
@@ -122,6 +222,59 @@ async function expectPlaying(page: Page, pattern: RegExp) {
   }, { timeout: 15000 }).toBe(true);
 }
 
+for (const denied of ['guest', 'preview', 'restricted']) {
+  test(`local Mining retains the ordinary decoder for ${denied} @mobile-gate`, async ({ page, isMobile }) => {
+    test.skip(!liveBuild(isMobile));
+    const log = await prepare(page, { sound: 'mining', eq: false }, { webAudio: true });
+    await page.route('**/play-url?**', route => route.fulfill({ json: { code: 0, data: { trackId: '201',
+      url: '/ordinary-synthetic.wav', preview: denied === 'preview', level: 'exhigh', access: 'free',
+      restrictionReason: denied === 'restricted' ? 'restricted' : undefined,
+      resolvedVia: 'primary', authorizationScope: denied === 'guest' ? 'guest' : 'authorized' } } }));
+    await play(page);
+    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    await controls(page, isMobile);
+    await quality(page, isMobile).click();
+    await expect(panel(page).locator('.q-sound')).toContainText('保留当前普通音质');
+    expect((await graphEvidence(page)).activeBound).toBe(false);
+    expect(log.localDSP).toEqual([]);
+  });
+}
+
+test('processed playlist survives pause, seek, page visibility and natural next @mobile-lifecycle', async ({ page, isMobile }, info) => {
+  test.skip(!liveBuild(isMobile));
+  const log = await prepare(page, { sound: 'mining', eq: true }, { webAudio: true });
+  // Distinct URLs prove the next track actually replaced the first one.
+  await page.route('**/play-url?**', route => {
+    const id = new URL(route.request().url()).pathname.split('/')[4];
+    return route.fulfill({ json: { code: 0, data: { trackId: id, url: '/track-' + id + '/ordinary-synthetic.wav',
+      preview: false, level: 'lossless', access: 'free', resolvedVia: 'primary', authorizationScope: 'authorized' } } });
+  });
+  const wet = async (id: string) => {
+    await expectPlaying(page, new RegExp(id + '/ordinary-synthetic.wav$'));
+    await expect.poll(async () => {
+      const graph = await graphEvidence(page);
+      return graph.activeBound && graph.wetMix === 1 && graph.rms > .001;
+    }).toBe(true);
+  };
+  await play(page);
+  await wet('201');
+  await systemAction(page, 'pause');
+  await expect.poll(async () => (await mediaState(page))?.paused).toBe(true);
+  await systemAction(page, 'play');
+  await wet('201');
+  // Exercise the ordinary player's own seek path through the system media session.
+  await page.evaluate(() => Reflect.get(window, 'systemActions').get('seekto')({action: 'seekto', seekTime: 0}));
+  await visibility(page, true);
+  await wet('201');
+  await expect.poll(async () => (await mediaState(page))?.time ?? 0, { timeout: 13000 }).toBeGreaterThan(8.5);
+  await wet('201');
+  await wet('202');
+  await visibility(page, false);
+  await wet('202');
+  expect(log.resolver).toEqual([]);
+  await info.attach('end-and-next', { contentType: 'application/json', body: JSON.stringify({ log, last: await mediaState(page) }) });
+});
+
 test('retired preference resolves to ordinary Hi-Res and the Mining option remains accessible', async ({ page, isMobile }) => {
   const log = await prepare(page, { quality: 'jymaster' });
   await play(page);
@@ -145,7 +298,7 @@ for (const inferred of [false, true]) {
 }
 
 test('unavailable cloud Mining keeps ordinary playback audible', async ({ page, isMobile }) => {
-  test.skip(process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '1', 'Catalog-specific playback policy');
+  test.skip(liveBuild(isMobile), 'Catalog-specific playback policy');
   // Track 203 has no Mining grant even in the opt-in catalog.
   const log = await prepare(page, { sound: 'mining' }, { trackId: '203' });
   await play(page);
@@ -185,7 +338,7 @@ test('ordinary EQ changes the measured frequency balance and remains audible if 
   await eq.click();
   await expect.poll(async () => (await graphEvidence(page)).eqDb ?? 0).toBeLessThan(-0.45);
   await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
-  const live = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '1';
+  const live = liveBuild(isMobile);
   await expect(panel(page).locator('.q-sound')).toContainText(live ? /Mining 声场和智能均衡已启用/ : /不可用/);
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   await expect(quality(page, isMobile)).toHaveAttribute('aria-label', live ? /Mining/ : /Hi-Res/);
@@ -196,7 +349,7 @@ test('ordinary EQ changes the measured frequency balance and remains audible if 
 
 for (const allow of [true, false]) {
   test(`live Mining follows a redirect and ${allow ? 'uses the processed decoder' : 'restores native playback when CORS is denied'}`, async ({ page, isMobile }) => {
-    test.skip(process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1');
+    test.skip(!liveBuild(isMobile));
     await prepare(page, { sound: 'mining', eq: false }, { webAudio: true });
     const data = probeWav(true);
     const server = createServer((req, res) => {
@@ -214,7 +367,7 @@ for (const allow of [true, false]) {
     try {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/redirect`;
       await page.route('**/play-url?**', route => route.fulfill({ json: { code: 0, data: {
-        url, trackId: '201', preview: false, access: 'free', level: 'exhigh', ttlSeconds: 600,
+        url, trackId: '201', preview: false, access: 'free', level: 'exhigh', ttlSeconds: 600, resolvedVia: 'primary', authorizationScope: 'authorized',
       } } }));
       await play(page);
       await controls(page, isMobile);

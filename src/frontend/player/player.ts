@@ -152,12 +152,15 @@ async function softPlay(): Promise<void> {
   await playDecoder();
   if (audio === eqAudio && token === loadToken && audible()) {
     sound.markRunning();
-    if (liveMiningSelected()) set({ mining: 'ready', activeMiningEq: getSettings().eq });
+    if (liveMiningSelected() && loaded?.liveAllowed) {
+      set({ mining: 'ready', activeMiningEq: getSettings().eq });
+      recordOutput();
+    }
   }
 }
 
 function playDecoder(): Promise<void> {
-  if (!canFade || loaded?.mining || document.hidden) {
+  if (!canFade || loaded?.mining || liveMiningSelected() || document.hidden) {
     ++fadeId;
     pausing = false;
     gain = 1;
@@ -183,9 +186,11 @@ let loaded: {
   mining: boolean;
   publicMining?: boolean;
   offlinePick?: boolean;
+  liveAllowed?: boolean;
+  prepareAfterOriginal?: boolean;
   quality?: PlayQualityLevel;
-  outputRecorded?: boolean;
   awaitingVolume?: boolean;
+  outputRecorded?: 'original' | 'processed';
   corsSuspect?: string;
   local?: OfflinePlayback;
   cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
@@ -331,6 +336,7 @@ async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioE
   if (!eqAudio) {
     eqAudio = plainAudio();
     eqAudio.crossOrigin = 'anonymous';
+    if ('miningArkPcm' in window) eqAudio.setAttribute('data-mining-pcm', '1');
   }
   sound.setEq(getSettings().eq, spatial);
   const attached = await sound.attach(eqAudio);
@@ -382,11 +388,15 @@ export function advanceOnEnd() {
 }
 function recordOutput() {
   const track = currentTrack();
-  if (!track || !loaded || loaded.id !== track.id || loaded.outputRecorded || remoteTarget || audio.paused || !('MiningOffline' in window)) return;
+  if (!track || !loaded || loaded.id !== track.id || remoteTarget || audio.paused || !('MiningOffline' in window)) return;
   loaded.awaitingVolume = audio.muted || audio.volume === 0;
   if (loaded.awaitingVolume) return;
-  loaded.outputRecorded = true;
-  void recordAudibleCache(track, loaded.local, loaded.cache).catch(() => {});
+  const processed = loaded.mining || (audio === eqAudio && liveMiningSelected() && get().mining === 'ready');
+  const version = processed ? 'processed' : 'original';
+  if (loaded.outputRecorded === version) return;
+  loaded.outputRecorded = version;
+  // No processed-file sink yet. Revoke the old original cache once wet output takes over.
+  void recordAudibleCache(track, processed ? undefined : loaded.local, processed ? undefined : loaded.cache).catch(() => {});
 }
 
 function wire(el: HTMLAudioElement) {
@@ -394,6 +404,10 @@ function wire(el: HTMLAudioElement) {
     if (el === audio && !outgoing()) fn();
   });
   on('timeupdate', () => {
+    if (loaded?.prepareAfterOriginal && !el.paused && !el.seeking && el.currentTime > 0) {
+      loaded.prepareAfterOriginal = false;
+      if (liveMiningSelected()) void applyLiveSound();
+    }
     // A stalled ordinary Web Audio element can roll its media clock backwards.
     if (el === eqAudio && !el.paused && !el.seeking && el.readyState >= 3) {
       if (!eqCursor || el.currentTime > eqCursor.position) {
@@ -656,7 +670,8 @@ async function resolveAndPlay(
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
     await silenced;
     if (token !== loadToken || !pendingLoad) return;
-    const decoder = mining ? (audio === eqAudio ? plainAudio() : audio) : await ordinaryDecoder(src.url, spatial);
+    // A cold local graph must never sit between the play gesture and ordinary playback.
+    const decoder = mining || spatial ? (audio === eqAudio ? plainAudio() : audio) : await ordinaryDecoder(src.url);
     if (token !== loadToken || !pendingLoad) {
       if (decoder === eqAudio && audio !== eqAudio && miningSelected()) sound.markBypassed();
       return;
@@ -670,8 +685,11 @@ async function resolveAndPlay(
     const at = pendingLoad.position;
     pendingLoad = null;
     loaded = { id: track.id, mining, offlinePick: !!opts.offlineEntry || !!opts.forceOriginal, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: mining || local ? Infinity : expiryOf(src), local,
+      prepareAfterOriginal: spatial,
+      liveAllowed: !local && src.trackId === track.id && src.authorizationScope === 'authorized' &&
+        src.preview === false && !src.restrictionReason && !!src.access &&
+        (src.resolvedVia === 'primary' || src.resolvedVia === 'unblock'),
       cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
-    if (spatial && decoder !== eqAudio) set({ mining: 'unavailable' });
     if (!mining) audio.src = src.url;
     if (mining) set({ duration: src.durationMs!, mining: 'ready', activeMiningEq: getSettings().eq });
     const alignRemote = () => {
@@ -1226,10 +1244,19 @@ async function applyLiveSound() {
   cancelPreparation();
   const previous = loaded;
   if (!previous || pendingLoad) return;
+  previous.prepareAfterOriginal = false;
   const spatial = liveMiningSelected();
   const eq = getSettings().eq;
   const url = audio.getAttribute('src');
   if (!url) return;
+  if (spatial && 'recordStoreMedia' in window && !('miningArkPcm' in window)) {
+    set({ mining: 'unavailable', miningDetail: '此鸿蒙客户端需要更新才能处理声场。', activeMiningEq: null });
+    return;
+  }
+  if (spatial && !previous.liveAllowed) {
+    set({ mining: 'unavailable', miningDetail: '此播放源未确认会员完整播放资格。', activeMiningEq: null });
+    return;
+  }
   if (expiringSoon() && (spatial || eq)) {
     return resolveAndPlay(get().index, { resumeAt: audioTime(), autoplay: isPlaybackIntended(), remote: !!remoteTarget });
   }
@@ -1238,6 +1265,7 @@ async function applyLiveSound() {
     sound.setEq(eq, spatial);
     const ready = spatial && sound.soundStore.get().dsp === 'on';
     set({ mining: spatial ? (ready ? 'ready' : 'resolving') : 'idle', activeMiningEq: ready ? eq : null });
+    recordOutput();
     return;
   }
   set({ mining: spatial ? 'resolving' : 'idle', activeMiningEq: null });
@@ -1261,7 +1289,16 @@ async function applyLiveSound() {
     if (!await sound.resume()) throw new Error('suspended');
     if (signal.aborted || loaded !== previous) return;
     candidate.currentTime = audio.currentTime;
-    if (isPlaybackIntended()) await confirmStart(candidate, signal);
+    if (isPlaybackIntended()) {
+      await confirmStart(candidate, signal);
+      if (signal.aborted || loaded !== previous) return;
+      candidate.muted = false; // The downstream handover gain still holds this decoder silent.
+      if (spatial && !await sound.hasOutput(signal)) throw new Error('no-pcm');
+    } else if (spatial) {
+      // A paused decoder cannot prove PCM. Keep its exact cursor and verify on the next play.
+      previous.prepareAfterOriginal = true;
+      return;
+    }
     if (signal.aborted || loaded !== previous) return;
     const play = intendedPlaying && !pausing;
     const position = audio.currentTime;
@@ -1278,6 +1315,7 @@ async function applyLiveSound() {
     if (!signal.aborted && loaded === previous && audio === candidate) {
       set({ position: position * 1000, playing: play && !audio.paused, loading: false,
         mining: spatial ? (play ? 'ready' : 'resolving') : 'idle', activeMiningEq: spatial && play ? eq : null });
+      recordOutput();
     }
   } catch (e) {
     if (!signal.aborted && loaded === previous) {

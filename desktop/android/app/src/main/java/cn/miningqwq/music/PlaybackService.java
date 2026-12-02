@@ -9,6 +9,9 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
+import android.media.AudioManager;
+import android.media.AudioFocusRequest;
+import android.media.AudioAttributes;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Binder;
@@ -18,8 +21,13 @@ import android.os.Looper;
 import android.util.Base64;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
+import org.json.JSONException;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
-/** Android transport and foreground lifetime for the single WebView audio player. */
+/** Foreground service for WebView controls or a service-owned member playback queue. */
 public final class PlaybackService extends Service {
     interface Commands { void send(String action, long position); }
     final class LocalBinder extends Binder { PlaybackService service() { return PlaybackService.this; } }
@@ -39,6 +47,21 @@ public final class PlaybackService extends Service {
     private Commands commands;
     private boolean foreground, starting;
     private int state;
+    private final NativeQueue queue = new NativeQueue();
+    private NativePcmPlayer pcm;
+    private AudioManager audio;
+    private AudioFocusRequest focus;
+    private boolean heldFocus, resumeOnGain, mining;
+    private String lastError = "";
+    private long previousHead = -1, lastHeadAdvance;
+    private String quality, mode, route = "dry", nativeStatus = "idle";
+    private final Runnable nativeTick = new Runnable() {
+        @Override public void run() {
+            if (queue.current() == null) return;
+            publishNative();
+            if (!queue.paused()) handler.postDelayed(this, 500);
+        }
+    };
     private final Runnable demote = () -> {
         if (foreground) stopForeground(STOP_FOREGROUND_DETACH);
         foreground = false;
@@ -47,6 +70,19 @@ public final class PlaybackService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        audio = getSystemService(AudioManager.class);
+        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setOnAudioFocusChangeListener(this::focusChanged, handler).setWillPauseWhenDucked(true).build();
+        pcm = new NativePcmPlayer(new NativePcmPlayer.Listener() {
+            @Override public void onRoute(String value) { route = value; publishNative(); }
+            @Override public void onEnded() {
+                if (queue.next()) startSelected();
+                else stopNative();
+            }
+            @Override public void onError(String reason) { lastError = reason; stopNative(); }
+        });
         notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "音乐播放", NotificationManager.IMPORTANCE_LOW));
         openApp = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class)
@@ -67,7 +103,7 @@ public final class PlaybackService extends Service {
     void detach(Commands owner) {
         if (commands != owner) return;
         commands = null;
-        clear();
+        if (queue.current() == null) clear();
     }
 
     void clear() {
@@ -84,6 +120,10 @@ public final class PlaybackService extends Service {
     }
 
     void update(JSONObject snapshot) {
+        if (queue.current() == null) updateSession(snapshot);
+    }
+
+    private void updateSession(JSONObject snapshot) {
         if (snapshot.optString("id").isEmpty()) { clear(); return; }
         boolean changed = track == null || !snapshot.optString("id").equals(track.optString("id"));
         boolean coverChanged = changed || !snapshot.optString("cover").equals(track.optString("cover"));
@@ -160,7 +200,138 @@ public final class PlaybackService extends Service {
     }
 
     private void command(String action, long position) {
-        if (commands != null && track != null) commands.send(action, position);
+        if (queue.current() != null) {
+            nativeCommand(action, position);
+        } else if (commands != null && track != null) {
+            commands.send(action, position);
+        }
+    }
+
+    JSONObject nativeRequest(JSONObject request) throws JSONException, IOException {
+        String action = request.getString("action");
+        if ("replace".equals(action)) {
+            if (queue.generation() != request.getLong("generation")) throw new IllegalStateException("Stale queue");
+            JSONArray tracks = request.getJSONArray("tracks");
+            int selected = request.getInt("index");
+            if (tracks.length() == 0 || tracks.length() > NativeQueue.MAX_TRACKS
+                    || selected < 0 || selected >= tracks.length()) throw new IllegalArgumentException("Invalid queue");
+            List<NativeQueue.Track> items = new ArrayList<>();
+            String nextQuality = request.getString("quality"), nextMode = request.getString("mode");
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject item = tracks.getJSONObject(i);
+                NativeQueue.Track entry = new NativeQueue.Track(item.getString("id"), item.getString("title"), item.getLong("durationMs"));
+                NativeOfflineAudio.playbackEndpoint(entry.id, nextQuality, nextMode);
+                items.add(entry);
+            }
+            if (!gainFocus()) throw new IOException("Audio focus unavailable");
+            lastError = "";
+            quality = nextQuality;
+            mode = nextMode;
+            mining = request.optBoolean("mining");
+            queue.replace(items, selected);
+            startSelected();
+        } else if (!"state".equals(action)) {
+            if (!queue.accepts(request.getLong("generation"))) throw new IllegalStateException("Stale transport");
+            nativeCommand(action, request.optLong("position"));
+        }
+        return nativeSnapshot();
+    }
+
+    private boolean gainFocus() {
+        heldFocus = heldFocus || audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return heldFocus;
+    }
+
+    private void focusChanged(int change) {
+        if (queue.current() == null) return;
+        if (change == AudioManager.AUDIOFOCUS_GAIN) {
+            if (resumeOnGain) nativeCommand("play", 0);
+        } else {
+            boolean resume = change != AudioManager.AUDIOFOCUS_LOSS && (!queue.paused() || resumeOnGain);
+            nativeCommand("pause", 0);
+            resumeOnGain = resume;
+            if (change == AudioManager.AUDIOFOCUS_LOSS) heldFocus = false;
+        }
+    }
+
+    private void nativeCommand(String action, long position) {
+        resumeOnGain = false;
+        NativeQueue.Track item = queue.current();
+        if (item == null) return;
+        switch (action) {
+            case "stop": stopNative(); return;
+            case "next": if (queue.next()) startSelected(); return;
+            case "previous": if (queue.previous()) startSelected(); return;
+            case "seek":
+                queue.seek();
+                pcm.seek(Math.max(0, item.durationMs > 0 ? Math.min(position, item.durationMs) : position));
+                resetClock();
+                break;
+            case "play":
+                if (!gainFocus()) return;
+                queue.pause(false);
+                pcm.pause(false);
+                break;
+            case "pause":
+                queue.pause(true);
+                pcm.pause(true);
+                break;
+            default: throw new IllegalArgumentException("Unknown transport action");
+        }
+        handler.removeCallbacks(nativeTick);
+        nativeTick.run();
+    }
+
+    private void startSelected() {
+        resumeOnGain = false;
+        queue.pause(false);
+        resetClock();
+        try {
+            pcm.start(new MemberPlaybackSource(queue.current().id, quality, mode),
+                    mining ? () -> StageAssets.load(getAssets()) : null);
+        } catch (IOException invalid) {
+            stopNative();
+            return;
+        }
+        handler.removeCallbacks(nativeTick);
+        nativeTick.run();
+    }
+
+    private JSONObject nativeSnapshot() throws JSONException {
+        NativeQueue.Track item = queue.current();
+        long position = pcm.positionMs();
+        return new JSONObject().put("generation", queue.generation()).put("index", queue.index())
+                .put("id", item == null ? "" : item.id).put("title", item == null ? "" : item.title)
+                .put("duration", item == null ? 0 : item.durationMs).put("position", position).put("route", route)
+                .put("error", lastError).put("status", item == null ? "idle" : queue.paused() ? "paused" : nativeStatus);
+    }
+
+    private void resetClock() {
+        previousHead = -1;
+        lastHeadAdvance = android.os.SystemClock.elapsedRealtime();
+        nativeStatus = "buffering";
+        route = "dry";
+    }
+
+    private void publishNative() {
+        if (queue.current() == null) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        long head = pcm.positionMs();
+        if (head != previousHead) lastHeadAdvance = now;
+        previousHead = head;
+        nativeStatus = pcm.hasOutput() && now - lastHeadAdvance < 750 ? "playing" : "buffering";
+        try { updateSession(nativeSnapshot()); }
+        catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private void stopNative() {
+        handler.removeCallbacks(nativeTick);
+        pcm.stop();
+        queue.stop();
+        if (heldFocus) audio.abandonAudioFocusRequest(focus);
+        heldFocus = resumeOnGain = false;
+        route = "dry";
+        clear();
     }
 
     private Notification.Action button(int icon, String label, String action) {
@@ -206,6 +377,8 @@ public final class PlaybackService extends Service {
     @Override public IBinder onBind(Intent intent) { return binder; }
     @Override public void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        pcm.close();
+        if (heldFocus) audio.abandonAudioFocusRequest(focus);
         session.release();
         notifications.cancel(CARD);
         super.onDestroy();

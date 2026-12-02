@@ -160,6 +160,16 @@ public final class MainActivity extends Activity {
                                 JSONObject capabilities = NativePlaybackCapabilities.snapshot();
                                 reply.postMessage(new JSONObject().put("ack", payload.optString("ack"))
                                         .put("ok", true).put("data", capabilities).toString());
+                            } else if (payload.optString("type").equals("native-queue")) {
+                                JSONObject result = new JSONObject().put("ack", payload.optString("ack"));
+                                try {
+                                    if (!BuildConfig.INTERNAL_NATIVE_QUEUE || playback == null)
+                                        throw new IllegalStateException("Transport unavailable");
+                                    result.put("data", playback.nativeRequest(payload)).put("ok", true);
+                                } catch (IOException | JSONException | RuntimeException failure) {
+                                    result.put("ok", false).put("error", "Native transport unavailable");
+                                }
+                                reply.postMessage(result.toString());
                             } else if (payload.optString("type").equals("persist-session")) {
                                 // Refresh rotates and revokes the previous server token. Commit
                                 // its replacement before the page treats the request as complete.

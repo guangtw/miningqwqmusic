@@ -1,6 +1,14 @@
 plugins { id 'com.android.application' }
 
+def stageAssets = tasks.register('prepareStageAssets', Sync) {
+    from('../../../public/audio') { include 'mining-kernels.json', 'mining-kernels.NOTICE.txt' }
+    into layout.buildDirectory.dir('generated/stageAssets')
+}
+
 android {
+    buildFeatures.buildConfig true
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/stageAssets"))
+
     namespace 'cn.miningqwq.music'
     compileSdk 35
 
@@ -33,7 +41,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            buildConfigField 'boolean', 'INTERNAL_NATIVE_QUEUE', project.hasProperty('nativeQueueValidation') ? 'true' : 'false'
+        }
         release {
+            buildConfigField 'boolean', 'INTERNAL_NATIVE_QUEUE', 'false'
             if (rootProject.file('signing.properties').exists()) {
                 signingConfig signingConfigs.release
             }
@@ -45,6 +57,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+tasks.named('preBuild') { dependsOn(stageAssets) }
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'

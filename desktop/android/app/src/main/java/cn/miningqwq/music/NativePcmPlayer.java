@@ -46,6 +46,7 @@ public final class NativePcmPlayer implements AutoCloseable {
     private volatile int generation;
     private volatile boolean paused, closed;
     private volatile long cursor;
+    private volatile boolean hasOutput;
     private volatile AudioTrack currentTrack;
     private Source source;
     private StageFactory factory;
@@ -64,6 +65,7 @@ public final class NativePcmPlayer implements AutoCloseable {
         int ticket = ++generation;
         silenceCurrent();
         cursor = position;
+        hasOutput = false;
         Source chosen = source; StageFactory stage = factory;
         worker.execute(() -> run(chosen, stage, ticket, position));
     }
@@ -78,6 +80,7 @@ public final class NativePcmPlayer implements AutoCloseable {
         AudioTrack track = currentTrack;
         if (track != null) try { track.pause(); track.flush(); } catch (IllegalStateException ignored) {}
     }
+    public boolean hasOutput() { return hasOutput; }
     public long positionMs() { return cursor; }
     public synchronized void stop() { ++generation; silenceCurrent(); source = null; cursor = 0; }
     @Override public synchronized void close() {
@@ -232,7 +235,11 @@ public final class NativePcmPlayer implements AutoCloseable {
         }
     }
     private synchronized void update(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) {
-        if (active(ticket)) cursor = pcm.positionMs(start, head.update(track.getPlaybackHeadPosition()), written);
+        if (active(ticket)) {
+            long played = head.update(track.getPlaybackHeadPosition());
+            if (played > 0) hasOutput = true;
+            cursor = pcm.positionMs(start, played, written);
+        }
     }
     private boolean ready(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) throws InterruptedException {
         synchronized (this) {

@@ -93,11 +93,12 @@ void main() {
   float a = texture2D(uMap, vUV, vBlur).a;
   float halo = texture2D(uMap, vUV, 4.2 + vBlur * 0.5).a;
   float s = vSung;
-  vec3 col = mix(uDim, uLit, s) * (1.0 + vCrest * 0.22);
+  vec3 col = mix(uDim, uLit, s) * (1.0 + vCrest * 0.12);
   float A = a * mix(uDimAlpha, 1.0, s) * vAlpha * uOpacity;
   float G = halo * (0.18 + 0.82 * s) * uGlowAmt * vAlpha * uOpacity;
-  vec3 rgb = col * A + uGlow * G * (0.8 + vCrest * 0.6);
-  gl_FragColor = vec4(rgb, A + G * 0.35);
+  // 光晕一半是淡淡的封面色，一半是压暗背后的阴影：字浮在亮砖上也读得清，又不像霓虹灯
+  vec3 rgb = col * A + uGlow * G * (0.45 + vCrest * 0.35);
+  gl_FragColor = vec4(rgb, A + G * 0.75);
 }
 `;
 
@@ -288,7 +289,7 @@ export class LyricLine3D {
       uGlow: { value: new THREE.Color(1, 0.6, 0.4) },
       uDimAlpha: { value: 0.5 },
       uOpacity: { value: 1 },
-      uGlowAmt: { value: 0.32 },
+      uGlowAmt: { value: 0.26 },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.uniforms,

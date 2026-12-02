@@ -156,6 +156,7 @@ export class ImmersiveStage {
   private disposed = false;
   private dpr = 1;
   private dprCap = 2;
+  private software = false;
   private slowFor = 0;
   private frameMs = 16;
   /** 每帧最多推进的秒数；软件渲染截图时调大，让动画能走完 */
@@ -217,14 +218,16 @@ export class ImmersiveStage {
     // 否则每帧要卡主线程几百毫秒，连按钮都点不动
     const software = isSoftwareRenderer(this.renderer.getContext());
     this.host.dataset.renderer = software ? 'software' : 'gpu';
+    this.software = software;
     this.dprCap = software ? 0.5 : 2;
-    this.dpr = Math.min(window.devicePixelRatio || 1, this.dprCap);
+    this.dpr = this.budgetDpr();
     this.renderer.setPixelRatio(this.dpr);
 
-    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: software ? 0 : 4 });
+    // 高分屏的像素已经够细，不再叠多重采样；只有 1 倍屏开 2 倍多重采样压住砖缝的锯齿
+    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: !software && this.dpr <= 1.25 ? 2 : 0 });
     this.composer = new EffectComposer(this.renderer, target);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.38, 0.45, 0.92);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.26, 0.4, 0.96);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.final = new ShaderPass(finalShader);
@@ -297,18 +300,33 @@ export class ImmersiveStage {
     this.host.dataset.gl = 'lost';
   };
 
+  /** 按像素预算定分辨率：大屏不必跑满 2 倍，帧率比多出来的那点锐度重要 */
+  private budgetDpr() {
+    const device = window.devicePixelRatio || 1;
+    const css = Math.max(1, (this.host.clientWidth || window.innerWidth) * (this.host.clientHeight || window.innerHeight));
+    const budget = Math.sqrt(2_600_000 / css);
+    return Math.max(Math.min(0.5, this.dprCap), Math.min(device, this.dprCap, budget));
+  }
+
   resize() {
     const w = Math.max(1, this.host.clientWidth);
     const h = Math.max(1, this.host.clientHeight);
-    this.renderer.setSize(w, h, false);
-    this.composer.setPixelRatio(this.dpr);
-    this.composer.setSize(w, h);
-    this.bloom.resolution.set(w / 2, h / 2);
+    this.dpr = Math.min(this.dpr, this.budgetDpr());
+    this.applySize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.layout = this.computeLayout(w, h);
-    this.backdrop.groundUniforms.uPx.value = h * this.dpr;
     this.applyLayout();
+  }
+
+  private applySize() {
+    const w = Math.max(1, this.host.clientWidth);
+    const h = Math.max(1, this.host.clientHeight);
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(this.dpr);
+    this.composer.setSize(w, h);
+    this.backdrop.groundUniforms.uPx.value = h * this.dpr;
   }
 
   private computeLayout(w: number, h: number): Layout {
@@ -325,8 +343,8 @@ export class ImmersiveStage {
         target: new THREE.Vector3(0, -0.02, 0),
         dist,
         field: new THREE.Vector3(fx, 0.04, 0),
-        fieldYaw: 0.2,
-        lyric: new THREE.Vector3(fx + 0.15, -0.28, lyricZ),
+        fieldYaw: 0.3,
+        lyric: new THREE.Vector3(fx + 0.15, -0.14, lyricZ),
         lyricMax: Math.min(visW * 0.7, 4.2) * ((dist - lyricZ) / dist),
         lyricSize: 0.2,
         cards: cardsRoom ? new THREE.Vector3(visW / 2 - 0.62, 0.02, -0.15) : null,
@@ -342,7 +360,7 @@ export class ImmersiveStage {
       target: new THREE.Vector3(0, 0, 0),
       dist,
       field: new THREE.Vector3(0, fy, 0),
-      fieldYaw: 0.06,
+      fieldYaw: 0.2,
       lyric: new THREE.Vector3(0, fy - 1.02, lyricZ),
       lyricMax: visW * 0.9 * ((dist - lyricZ) / dist),
       lyricSize: 0.165,
@@ -353,8 +371,9 @@ export class ImmersiveStage {
   private applyLayout() {
     const L = this.layout;
     if (!L) return;
+    // 封面摆好就不动：转视角的是镜头，不是封面
     this.field.mesh.position.copy(L.field);
-    this.field.mesh.rotation.set(-0.05, L.fieldYaw, 0);
+    this.field.mesh.rotation.set(L.wide ? -0.04 : -0.1, L.fieldYaw, 0);
     this.lyricRoot.position.copy(L.lyric);
     this.backdrop.groundUniforms.uPool.value.set(L.field.x, L.field.y - 1.6, L.field.z - 0.6);
     this.cards.group.visible = !!L.cards;
@@ -400,8 +419,8 @@ export class ImmersiveStage {
       return L > 1e-4 ? out.multiplyScalar(lum / L) : out.setScalar(lum);
     };
     this.tintTarget.deep.copy(atLum(p.deep, 0.0045, 0.6));
-    this.tintTarget.accent.copy(atLum(p.accent, 0.22, 0.85));
-    this.tintTarget.horizon.copy(atLum(p.accent, 0.03, 0.7));
+    this.tintTarget.accent.copy(atLum(p.accent, 0.18, 0.7));
+    this.tintTarget.horizon.copy(atLum(p.avg.clone().lerp(p.accent, 0.5), 0.012, 0.45));
     this.tintTarget.pool.copy(atLum(p.avg.clone().lerp(p.accent, 0.5), 0.09, 0.8));
     this.glow.setHSL(hsl.h, Math.min(0.75, hsl.s), 0.6);
     this.glow.copy(atLum(this.glow, 0.32));
@@ -474,7 +493,7 @@ export class ImmersiveStage {
       };
     }
     return {
-      x: -side * 0.3, y: -0.44 - (item.line.height - L.lyricSize * 1.2) * 0.5, z: -0.42,
+      x: -side * 0.3, y: -0.6 - (item.line.height - L.lyricSize * 1.2) * 0.5, z: -0.5,
       rotY: L.wide ? (even ? 0.15 : -0.15) : 0,
       rotZ: 0,
       scale: 0.6, opacity: 0.55, blur: 1.1,
@@ -721,9 +740,10 @@ export class ImmersiveStage {
     this.hx += (this.hoverX - this.hx) * hk;
     this.hy += (this.hoverY - this.hy) * hk;
     const sway = reduced ? 0 : 1;
-    const yaw = this.yaw + Math.sin(this.real * 0.11) * 0.06 * sway + this.hx * 0.05 * sway;
-    const pitch = 0.1 + this.pitch + Math.sin(this.real * 0.07 + 1) * 0.025 * sway - this.hy * 0.03 * sway;
-    const dist = L.dist * this.zoom * (1 - p.kick * 0.012 * sway) * (1 + (1 - this.easeIntro()) * 0.35);
+    // 镜头只有极慢的漂移和一点指针视差；不跟拍子推拉，免得整个画面跟着晃
+    const yaw = this.yaw + Math.sin(this.real * 0.09) * 0.025 * sway + this.hx * 0.04 * sway;
+    const pitch = 0.1 + this.pitch + Math.sin(this.real * 0.06 + 1) * 0.012 * sway - this.hy * 0.025 * sway;
+    const dist = L.dist * this.zoom * (1 + (1 - this.easeIntro()) * 0.35);
     this.camera.position.set(
       L.target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
       L.target.y + Math.sin(pitch) * dist,
@@ -732,7 +752,7 @@ export class ImmersiveStage {
     this.camera.lookAt(L.target);
     this.camera.updateMatrixWorld();
     this.backdrop.syncCamera(this.camera);
-    this.field.sync(this.camera, this.intro);
+    this.field.sync(this.intro);
 
     // 封面点阵
     const fu = this.field.uniforms;
@@ -743,19 +763,14 @@ export class ImmersiveStage {
     fu.uKick.value = p.kick * (reduced ? 0.4 : 1);
     if (this.field.morphing) fu.uMorph.value = Math.min(1, (fu.uMorph.value as number) + dt / 1.6);
     this.host.dataset.morph = this.field.morphing ? 'on' : 'off';
-    this.field.setSpectrum(p.spectrum);
+    this.field.setSpectrum(p.spectrum, dt);
     this.pointerStrength += ((this.pointerUv ? 1 : 0) - this.pointerStrength) * (1 - Math.exp(-dt * (this.pointerUv ? 6 : 2)));
     if (this.pointerUv) (fu.uPointer.value as THREE.Vector3).set(this.pointerUv.x, this.pointerUv.y, this.pointerStrength);
     else (fu.uPointer.value as THREE.Vector3).z = this.pointerStrength;
-    // 封面慢慢「呼吸」着转一点角度
-    this.field.mesh.rotation.y = L.fieldYaw + Math.sin(this.time * 0.17) * 0.05 * sway;
-    this.field.mesh.rotation.x = -0.05 + Math.sin(this.time * 0.13 + 2) * 0.03 * sway;
-    this.field.mesh.position.y = L.field.y + Math.sin(this.time * 0.5) * 0.02 * sway;
 
     // 背景
     this.backdrop.tint(this.tintTarget, 1 - Math.exp(-dt * 1.4));
     const su = this.backdrop.skyUniforms;
-    su.uTime.value = this.time;
     su.uLevel.value = p.level;
     su.uFade.value = this.easeIntro();
     const gu = this.backdrop.groundUniforms;
@@ -776,7 +791,7 @@ export class ImmersiveStage {
     this.cards.update(dt, this.real);
 
     this.final.uniforms.uTime.value = this.real;
-    this.bloom.strength = 0.34 + p.level * 0.12;
+    this.bloom.strength = 0.22 + p.level * 0.08;
     this.composer.render(dt);
     this.adapt(dt);
     if (!this.host.dataset.ready) this.host.dataset.ready = '1';
@@ -786,16 +801,18 @@ export class ImmersiveStage {
     return 1 - Math.pow(1 - this.intro, 3);
   }
 
-  /** 只降分辨率保帧率，不砍效果 */
+  /** 只降分辨率保帧率，不砍效果；只改像素比，不动版面和歌词 */
   private adapt(dt: number) {
-    this.frameMs += (dt * 1000 - this.frameMs) * 0.05;
-    if (this.frameMs > 30 && this.dpr > Math.min(1, this.dprCap)) {
+    if (this.software) return;
+    this.frameMs += (dt * 1000 - this.frameMs) * 0.08;
+    const floor = 0.75;
+    if (this.frameMs > 21 && this.dpr > floor) {
       this.slowFor += dt;
-      if (this.slowFor > 2.5) {
+      if (this.slowFor > 1.2) {
         this.slowFor = 0;
-        this.dpr = Math.max(Math.min(1, this.dprCap), this.dpr - 0.25);
-        this.renderer.setPixelRatio(this.dpr);
-        this.resize();
+        this.frameMs = 16;
+        this.dpr = Math.max(floor, this.dpr * 0.8);
+        this.applySize();
       }
     } else this.slowFor = 0;
   }

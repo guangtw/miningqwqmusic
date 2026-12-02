@@ -2,8 +2,8 @@ import * as THREE from 'three';
 
 /**
  * 场景的纵深：
- * - 天空：按视线方向算的渐变，天顶压暗带封面色相，地平线一道封面强调色的光带，
- *   左上方一盏暖灯透过薄云；转动视角时天空跟着视线走，不是贴在屏幕上的图。
+ * - 天空：按视线方向算的渐变，整片带封面色相，封面背后一团柔光，远处一道很淡的地平线；
+ *   转动视角时天空跟着视线走，不是贴在屏幕上的图。
  * - 地面：一片整齐的点阵地形，缓坡起伏，往地平线退进雾里；
  *   封面点阵正下方被它的颜色照亮，低频沿地面往观众这边推出缓浪。
  */
@@ -19,7 +19,7 @@ float vnoise(vec2 p) {
 float fbm(vec2 p) {
   float v = 0.0;
   float a = 0.5;
-  for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = p * 2.03 + vec2(17.0, 9.0); a *= 0.5; }
+  for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + vec2(17.0, 9.0); a *= 0.5; }
   return v;
 }
 `;
@@ -40,34 +40,21 @@ uniform vec3 uDeep;
 uniform vec3 uAccent;
 uniform vec3 uHorizon;
 uniform vec3 uLamp;
-uniform float uTime;
 uniform float uLevel;
 uniform float uFade;
 varying vec3 vRay;
-${NOISE}
 void main() {
   vec3 ray = normalize(vRay);
   float y = ray.y;
-  vec3 warm = vec3(1.0, 0.78, 0.55);
-  // 夜空：天顶几乎全黑、带一点封面色相；靠近地平线才慢慢亮起来
-  vec3 col = mix(uHorizon * 0.55, uDeep, smoothstep(0.0, 0.16, y));
-  col = mix(col, uDeep * 0.6, smoothstep(0.16, 0.6, y));
-  // 地平线以下：很快沉进暗处，只留地面那层点阵
-  col = mix(col, uDeep * 0.35, smoothstep(0.0, -0.08, y));
-  // 地平线光带：一条细而亮的线 + 一层宽而淡的辉光
-  col += uAccent * exp(-abs(y - 0.008) * 80.0) * (0.55 + 0.2 * uLevel);
-  col += uAccent * exp(-abs(y - 0.02) * 14.0) * 0.06;
-  // 暖灯
+  // 夜空：整片带封面的色相，天顶最暗，往地平线慢慢透出一点颜色
+  vec3 col = mix(uHorizon, uDeep, smoothstep(-0.02, 0.38, y));
+  // 地平线以下很快沉进暗处，只留地面那层点阵
+  col = mix(col, uDeep * 0.5, smoothstep(0.0, -0.1, y));
+  // 封面背后的一团柔光：像唱片行里打在墙上的灯，颜色取封面
   float l = max(dot(ray, uLamp), 0.0);
-  col += warm * (pow(l, 900.0) * 1.1 + pow(l, 90.0) * 0.16 + pow(l, 8.0) * 0.035);
-  // 薄云：投到一层高处的平面上，慢慢漂；只在灯附近被照亮
-  if (y > 0.0) {
-    vec2 p = ray.xz / (y + 0.12) * 0.9 + vec2(uTime * 0.012, uTime * 0.004);
-    float n = fbm(p);
-    float d = smoothstep(0.52, 0.86, n) * smoothstep(0.01, 0.08, y) * (1.0 - smoothstep(0.2, 0.45, y));
-    vec3 cloud = uDeep * 1.6 + (warm * 0.22 + uAccent * 0.1) * pow(l, 4.0);
-    col = mix(col, cloud, d * 0.45);
-  }
+  col += uAccent * (pow(l, 6.0) * 0.07 + pow(l, 40.0) * 0.05) * (0.85 + 0.3 * uLevel);
+  // 远处一道很淡的地平线
+  col += uAccent * exp(-abs(y - 0.006) * 120.0) * 0.12;
   gl_FragColor = vec4(col * uFade, 1.0);
 }
 `;
@@ -123,11 +110,11 @@ void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float a = 1.0 - smoothstep(0.45, 1.0, length(q));
   if (a < 0.02) discard;
-  vec3 col = uDeep * 3.0 + uAccent * (0.06 + vLift * 0.14);
-  col += uPoolColor * vSpill * (1.1 + uLevel * 0.8);
-  col = mix(col, uHorizon * 1.4 + uAccent * 0.1, vFog);
-  float fadeFar = 1.0 - smoothstep(0.8, 0.97, vFog);
-  gl_FragColor = vec4(col, a * fadeFar * (0.3 + 0.7 * (1.0 - vFog * 0.6)) * uIntro);
+  vec3 col = uDeep * 3.0 + uAccent * (0.04 + vLift * 0.1);
+  col += uPoolColor * vSpill * (0.9 + uLevel * 0.6);
+  col = mix(col, uHorizon * 1.2, vFog);
+  float fadeFar = 1.0 - smoothstep(0.7, 0.95, vFog);
+  gl_FragColor = vec4(col, a * fadeFar * (0.22 + 0.5 * (1.0 - vFog * 0.7)) * uIntro);
 }
 `;
 
@@ -144,8 +131,7 @@ export class Backdrop {
       uDeep: { value: new THREE.Color(0.03, 0.025, 0.03) },
       uAccent: { value: new THREE.Color(0.8, 0.45, 0.3) },
       uHorizon: { value: new THREE.Color(0.2, 0.12, 0.1) },
-      uLamp: { value: new THREE.Vector3(-0.42, 0.34, -0.84).normalize() },
-      uTime: { value: 0 },
+      uLamp: { value: new THREE.Vector3(-0.12, 0.1, -1).normalize() },
       uLevel: { value: 0 },
       uFade: { value: 0 },
     };

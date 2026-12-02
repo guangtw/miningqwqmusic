@@ -1,0 +1,51 @@
+{
+  "seconds": 276,
+  "frames": 13248000,
+  "bytes": 79488044,
+  "limit": 100663296,
+  "headroom": 2147483648,
+  "duplicates": [
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending"
+  ],
+  "burst": [
+    "pending",
+    "pending",
+    "pending",
+    "busy"
+  ],
+  "coldMs": 13541,
+  "hitMs": 0.02779999999984284,
+  "renderCount": 2,
+  "maxParallel": 1,
+  "pinned": "storage",
+  "evicted": true,
+  "recovered": true,
+  "samples": [
+    {
+      "sec": 1,
+      "rms": 0.12853192039199868,
+      "gainCorrectedResidual": 0.21802107545977117
+    },
+    {
+      "sec": 138,
+      "rms": 0.12925727306489537,
+      "gainCorrectedResidual": 0.1868766741466113
+    },
+    {
+      "sec": 275,
+      "rms": 0.12925940557336452,
+      "gainCorrectedResidual": 0.1868548144913659
+    }
+  ]
+}

@@ -90,6 +90,46 @@ it('uses a selected saved file offline, seeks and bypasses local sound processin
   expect(f.start).not.toHaveBeenCalled();
 });
 
+it('keeps the audible ordinary cache through a failed preparation, then follows the successful handover and switch back', async () => {
+  const player = await setup();
+  player.playList([track]);
+  await vi.advanceTimersByTimeAsync(500);
+  const original = Media.current;
+  original.currentTime = 4;
+  original.dispatchEvent(new Event('playing'));
+  expect(f.start).toHaveBeenCalledTimes(1);
+
+  let fail!: (reason: Error) => void;
+  f.mining.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  player.setSound('mining');
+  await vi.advanceTimersByTimeAsync(10);
+  expect(player.playerStore.get().mining).toBe('resolving');
+  fail(new Error('队列已满'));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(player.playerStore.get().mining).toBe('unavailable');
+  expect(original.paused).toBe(false);
+  expect(f.invalidate).not.toHaveBeenCalled();
+
+  player.retrySound();
+  await vi.advanceTimersByTimeAsync(10);
+  const prepared = Media.current;
+  expect(prepared.src).toContain('/mining/prepared');
+  expect(f.invalidate).not.toHaveBeenCalled();
+  prepared.dispatchEvent(new Event('canplay'));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true, position: 4000 });
+  expect(original.paused).toBe(true);
+  expect(prepared.muted).toBe(false);
+  expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
+
+  player.setQuality('lossless');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(Media.current.src).toBe(source.url);
+  expect(f.start).toHaveBeenCalledTimes(1);
+  Media.current.dispatchEvent(new Event('playing'));
+  expect(f.start).toHaveBeenCalledTimes(2);
+});
+
 it('preserves the standalone Harmony AVPlayer entry point for an imported file while offline', async () => {
   vi.stubEnv('NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY', '1');
   const player = await setup(false, true);
@@ -108,7 +148,11 @@ it('keeps a live Mining request away from cache and verified original lookup', a
   const player = await setup(true, true);
   player.playList([track]);
   await vi.advanceTimersByTimeAsync(500);
+  Media.current.dispatchEvent(new Event('canplay'));
+  await vi.advanceTimersByTimeAsync(10);
   Media.current.dispatchEvent(new Event('playing'));
+  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true });
+  expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
   expect(f.mining).toHaveBeenCalledExactlyOnceWith(track.id, false, expect.anything());
   expect(f.source).not.toHaveBeenCalled();
   expect(f.find).not.toHaveBeenCalled();

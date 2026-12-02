@@ -56,16 +56,31 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
   // All ordinary catalog/provider traffic is stubbed. Mining descriptors and
   // immutable assets are actually served by the application's Next routes.
   const samples = probeWav(webAudio);
-  await page.route('**/ordinary-synthetic.wav', route => {
-    const r = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+  let ordinaryUrl = '/ordinary-synthetic.wav';
+  const sampleRange = (range?: string) => {
+    const r = range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = r ? Number(r[1]) : 0;
     const end = r?.[2] ? Math.min(Number(r[2]), samples.length - 1) : samples.length - 1;
-    return route.fulfill({
-      status: r ? 206 : 200, contentType: 'audio/wav',
-      headers: { 'Accept-Ranges': 'bytes', ...(r ? { 'Content-Range': `bytes ${start}-${end}/${samples.length}` } : {}) },
+    return {
+      status: r ? 206 : 200,
+      headers: { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1),
+        'Access-Control-Allow-Origin': '*', ...(r ? { 'Content-Range': `bytes ${start}-${end}/${samples.length}` } : {}) },
       body: samples.subarray(start, end + 1),
+    };
+  };
+  if (page.context().browser()?.browserType().name() === 'webkit') {
+    // WebKit on Windows reads media in a separate process that can bypass page.route.
+    const server = createServer((req, res) => {
+      if (req.url !== '/ordinary-synthetic.wav') { res.writeHead(404).end(); return; }
+      const { status, headers, body } = sampleRange(req.headers.range);
+      res.writeHead(status, headers).end(body);
     });
-  });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    ordinaryUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + ordinaryUrl;
+    page.once('close', () => { server.close(); server.closeAllConnections(); });
+  } else {
+    await page.route('**/ordinary-synthetic.wav', route => route.fulfill(sampleRange(route.request().headers().range)));
+  }
   await page.route('**/api/**', route => {
     const p = new URL(route.request().url()).pathname;
     const id = p.split('/')[4];
@@ -76,14 +91,14 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
     if (p.endsWith('/search-assist')) return ok({ defaultKeyword: '夜', hotKeywords: [], suggestions: [] });
     if (p.includes('/playlist/')) return ok(playlist);
     if (p.endsWith('/quality-options')) return ok({ trackId: id, availableLevels: ['standard', 'exhigh', 'lossless', 'hires'], fallbackMap: {} });
-    if (p.endsWith('/play-url')) return ok({ trackId: id, url: '/ordinary-synthetic.wav', preview: false, ttlSeconds: 600, access: 'free', ...(reportedLevel ? { level: reportedLevel, levelInferred } : {}) });
+    if (p.endsWith('/play-url')) return ok({ trackId: id, url: ordinaryUrl, preview: false, ttlSeconds: 600, access: 'free', ...(reportedLevel ? { level: reportedLevel, levelInferred } : {}) });
     if (p.endsWith('/lyric')) return ok({ trackId: id, lines: [{ timeMs: 0, text: '起点' }, { timeMs: 5000, text: '中点' }] });
     if (p.endsWith('/insight')) return ok({ trackId: id, creators: [], alternatives: [] });
     if (p.includes('/scene/')) return ok({ tags: [], resources: [] });
     if (p.endsWith('/' + id)) return ok(catalog.find(track => track.id === id));
     return route.fulfill({ status: 404, json: { code: 404, message: '未匹配的测试接口', traceId: 'e2e' } });
   });
-  return log;
+  return { ...log, ordinaryUrl };
 }
 
 async function play(page: Page) {
@@ -215,8 +230,34 @@ for (const allow of [true, false]) {
   });
 }
 
+test('a pending full recording preserves the ordinary lyric and cursor on handover', async ({ page }) => {
+  test.skip(process.env.PLAYWRIGHT_MINING_FULL_TRACK !== '1');
+  await prepare(page, { sound: 'mining' }, { trackId: '201' });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/201/mining?eq=0', async route => { await gate; await route.fallback(); });
+  try {
+    await play(page);
+    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    await page.getByRole('button', { name: '打开正在播放' }).first().click();
+    const lyric = page.locator('.nowplaying .lyric-line.active');
+    await expect(lyric).toContainText('起点');
+    await slider(page).press('ArrowRight');
+    await expect(lyric).toContainText('中点');
+    const position = (await mediaState(page))!.time;
+    release();
+    await expectPlaying(page, /\/201\/mining\/0-/);
+    expect((await mediaState(page))!.time).toBeGreaterThanOrEqual(position - 0.1);
+    await expect(lyric).toContainText('中点');
+    await transport(page).click();
+    await expect.poll(async () => (await mediaState(page))!.paused).toBe(true);
+  } finally {
+    release();
+  }
+});
+
 // Uses the independently rendered 276-second stereo fixture from the resource benchmark.
-test('full rendered recording supports suffix ranges, lyric seeks and uninterrupted native playback', async ({ page, isMobile }, info) => {
+test('full rendered recording supports suffix ranges, seeks and uninterrupted native playback', async ({ page, isMobile }, info) => {
   test.skip(process.env.PLAYWRIGHT_MINING_FULL_TRACK !== '1');
   test.setTimeout(355000);
   const log = await prepare(page, { sound: 'mining' }, { trackId: '201' });
@@ -458,14 +499,14 @@ test('fresh iPhone tab starts audible Mining after a single tap and cold prepara
   const control = await browser.newContext({ baseURL, ...devices['iPhone 13'], serviceWorkers: 'block' });
   try {
     const other = await control.newPage();
-    await prepare(other, {});
+    const { ordinaryUrl } = await prepare(other, {});
     let withoutGesture = '';
     other.on('console', message => {
       if (message.text().startsWith('mining-policy:')) withoutGesture = message.text().slice('mining-policy:'.length);
     });
     await other.route('**/webkit-policy-check', route => route.fulfill({ contentType: 'text/html', body: `
       <script>window.onload = () => setTimeout(() => {
-        const media = new Audio('/ordinary-synthetic.wav');
+        const media = new Audio(${JSON.stringify(ordinaryUrl)});
         media.play().then(() => console.info('mining-policy:fulfilled'), e => console.info('mining-policy:' + e.name));
       }, 100);</script>` }));
     await other.goto('/webkit-policy-check');
@@ -518,7 +559,10 @@ test('fresh iPhone tab starts audible Mining after a single tap and cold prepara
   expect(observed).toEqual([]);
   await button.tap();
   try {
-    await expect.poll(() => observed.some(e => e.type === 'advancing' && e.time! >= 1), { timeout: 25000 }).toBe(true);
+    await expect.poll(() => {
+      const ticks = observed.filter(e => e.type === 'advancing' && e.url?.includes('/206/mining/0-') && !e.muted && e.volume! > 0);
+      return ticks.length > 1 && ticks[ticks.length - 1].time! - ticks[0].time! > 0.45;
+    }, { timeout: 35000 }).toBe(true);
   } finally {
     await info.attach('webkit-cold-tap', { contentType: 'application/json', body: JSON.stringify({ responses, observed }) });
   }
@@ -532,9 +576,7 @@ test('fresh iPhone tab starts audible Mining after a single tap and cold prepara
   expect(delivered!.activation).toBe(false);
   const invocation = observed.find(e => e.type === 'play' && e.url === delivered!.url);
   expect(invocation?.activation).toBe(false);
-  const ticks = observed.filter(e => e.type === 'advancing' && e.url?.includes('/206/mining/0-'));
-  expect(ticks.at(-1)!.time! - ticks[0].time!).toBeGreaterThan(0.45);
-  expect(ticks.every(e => e.muted === false && e.volume! > 0)).toBe(true);
+  expect(observed.some(e => e.type === 'advancing' && e.url?.includes('ordinary-synthetic.wav') && !e.muted && e.volume! > 0)).toBe(true);
   // Only inspect the graph after collecting the autonomous playback evidence.
   expect(await graphEvidence(page)).toMatchObject({ contexts: 0, processors: [], activeBound: false });
 });

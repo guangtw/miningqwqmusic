@@ -3,7 +3,7 @@ import { music } from '@/src/frontend/api/music';
 import { authStore } from '@/src/frontend/lib/account';
 import { downloadTrack } from '@/src/frontend/lib/download';
 import {
-  enqueueOfflineDownload, findOfflineAudio, hasOfflineAudio, listOfflineAudio, offlineCapabilities, supportsOfflineAudio,
+  enqueueOfflineDownload, findOfflineAudio, hasOfflineAudio, listOfflineAudio, offlineCapabilities, recordAudibleCache, supportsOfflineAudio,
 } from '@/src/frontend/lib/offlineAudio';
 import { updateSettings } from '@/src/frontend/lib/settings';
 import { toastStore } from '@/src/frontend/lib/toast';
@@ -52,6 +52,29 @@ afterEach(() => {
 });
 
 describe('MiningOffline v1', () => {
+  it('orders a late fill before the next two audible versions and preserves the selected download', async () => {
+    const started = deferred<void>();
+    const finish = deferred<object>();
+    const calls: string[] = [];
+    install(command => {
+      if (command === 'capabilities') return caps;
+      calls.push(command);
+      if (command === 'start') {
+        started.resolve();
+        return finish.promise;
+      }
+      return {};
+    });
+    const normal = recordAudibleCache(track, undefined, { source: source.offline!, quality: 'lossless', mode: 'auto' });
+    await started.promise;
+    const mining = recordAudibleCache(track);
+    const download = recordAudibleCache(track, { ...row, kind: 'download', quality: 'lossless', level: 'exhigh', status: 'ready', url: local() });
+    expect(calls).toEqual(['invalidate', 'start']);
+    finish.resolve({});
+    await Promise.all([normal, mining, download]);
+    expect(calls).toEqual(['invalidate', 'start', 'invalidate', 'invalidate']);
+  });
+
   it('requires a successful handshake on the currently installed bridge', async () => {
     const handshake = deferred<typeof caps>();
     const request = install(() => handshake.promise);

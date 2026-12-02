@@ -118,7 +118,7 @@ export class OfflineChannel {
           await this.member.start(message.payload as QueueRequest);
           reply.data = new OfflineAck();
         } else if (!this.cold && message.command === 'member-take') {
-          reply.data = this.member.take();
+          reply.data = await this.member.takeForPage();
         } else if (!this.cold && message.command === 'member-stop') {
           this.member.take();
           reply.data = new OfflineAck();

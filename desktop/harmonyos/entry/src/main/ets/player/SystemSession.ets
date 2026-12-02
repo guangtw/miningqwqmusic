@@ -253,8 +253,21 @@ export class SystemSession {
       if (revision !== this.playbackRevision || this.closed) return;
       if (!playing && !this.session) return;
       const session = await this.connect();
-      this.duration = Math.max(0, duration);
-      await this.publish().catch(() => console.warn('更新媒体卡片失败'));
+      if (revision !== this.playbackRevision || this.closed) return;
+      await session.setAVPlaybackState({
+        state: !playing ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE :
+          (buffering ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING : avSession.PlaybackState.PLAYBACK_STATE_PLAY),
+        speed: 1, position: { elapsedTime: Math.max(0, Math.round(position)), updateTime: measuredAt }
+      }).catch((err: BusinessError) => console.warn('更新媒体播放状态失败', err.code));
+      if (playing && !buffering && this.background && this.member.active() && backgroundTaskManager.getAllContinuousTasks) {
+        // The OS can remove the old decoder's task during a silent seek.
+        try {
+          const tasks = await backgroundTaskManager.getAllContinuousTasks(this.context);
+          this.background = tasks.some(task => !task.isFromWebView && task.abilityName === this.context.abilityInfo.name &&
+            task.backgroundModes.includes('audioPlayback'));
+        } catch { /* Older releases can still use the tracked task. */ }
+      }
+      if (revision !== this.playbackRevision || this.closed) return;
       if (playing && !this.background && this.launch) {
         try {
           await backgroundTaskManager.startBackgroundRunning(this.context,
@@ -265,11 +278,8 @@ export class SystemSession {
         }
       }
       if (revision !== this.playbackRevision || this.closed) return;
-      await session.setAVPlaybackState({
-        state: !playing ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE :
-          (buffering ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING : avSession.PlaybackState.PLAYBACK_STATE_PLAY),
-        speed: playing && !buffering ? 1 : 0, position: { elapsedTime: Math.max(0, position), updateTime: measuredAt }
-      });
+      this.duration = Math.max(0, duration);
+      await this.publish().catch(() => console.warn('更新媒体卡片失败'));
     });
   }
 

@@ -144,6 +144,27 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   active.release();
   await new Promise(setImmediate);
   assert.deepEqual(closed, [17, 18]);
+
+  let handoffs = 0, plays = 0;
+  const incoming = new NativeAudio(handler, 'https://fixture.invalid/song', false, () => {}, () => {},
+    {}, undefined, async () => { handoffs++; return 8900; });
+  player.play = async () => { plays++; };
+  player.state = 'idle';
+  incoming.seek(4);
+  incoming.play();
+  finishCreation(player);
+  await new Promise(setImmediate);
+  player.state = 'prepared';
+  await callbacks.get('stateChange')('prepared');
+  assert.equal(handoffs, 0);
+  assert.equal(plays, 0);
+  assert.equal(seeks.at(-1), 4000);
+  callbacks.get('seekDone')(4000);
+  await new Promise(setImmediate);
+  assert.equal(handoffs, 1);
+  assert.equal(plays, 1);
+  assert.equal(seeks.at(-1), 8900);
+  incoming.release();
 });
 
 test('system keys reach the active native player while ArkWeb is asleep', async () => {

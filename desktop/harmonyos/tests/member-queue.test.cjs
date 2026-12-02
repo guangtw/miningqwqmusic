@@ -8,7 +8,9 @@ function rig() {
   let cookie = 'mqm_refresh_token=synthetic';
   const players = [], resolutions = [], pending = [];
   let delay = false;
+  let scope = '17:1';
   class Transfer {
+    async playbackGrant() { return scope; }
     async resolveMemberPlayback(id) {
       resolutions.push(id);
       if (delay) await new Promise(ok => pending.push(ok));
@@ -33,8 +35,30 @@ function rig() {
   const metadata = [];
   const queue=new ctx.module.exports.MemberQueue({update(){},memberTrack(track){metadata.push(track);}});
   const start=(extra={})=>queue.start({tracks:[{id:'11',title:'A'},{id:'12',title:'B'}],index:0,position:1200,quality:'exhigh',mode:'auto',volume:0.4,repeat:'order',...extra});
-  return {queue,players,start,resolutions,pending,metadata,delay(){delay=true;},revoke(){cookie='';}};
+  return {queue,players,start,resolutions,pending,metadata,delay(){delay=true;},revoke(){cookie='';},
+    rotate(nextScope) { cookie += 'x'; scope = nextScope; }};
 }
+test('a rotated cookie resumes the same decoder only after matching the server membership and grant version', async () => {
+  const h = rig();
+  await h.start();
+  const player = h.players[0];
+  h.rotate('17:1');
+  player.events.call('position', 2.5);
+  assert.equal(player.playing, false);
+  await new Promise(setImmediate);
+  assert.equal(player.playing, true);
+  assert.equal(player.released, undefined);
+  player.measuredMs = 178000;
+  h.rotate('17:1');
+  assert.equal((await h.queue.takeForPage()).position, 178000);
+  for (const invalid of ['18:1', '17:2', '']) {
+    const other = rig();
+    await other.start();
+    other.rotate(invalid);
+    assert.equal((await other.queue.takeForPage()).id, '');
+    assert.equal(other.players[0].released, true);
+  }
+});
 test('the system card follows native queue metadata and the foreground receives the decoder clock', async () => {
   const h = rig();
   const tracks = ['11', '12'].map(id => ({id, title:'Title ' + id, artist:'Artist ' + id, album:'Album', cover:'https://fixture.invalid/' + id}));
@@ -151,7 +175,10 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
     setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); } };
   vm.runInNewContext(transformSync(source, {format: 'cjs', loader: 'ts'}).code, ctx);
   const session = new ctx.module.exports.SystemSession({}, {}, false);
-  session.session = { async setAVPlaybackState(s) { states.push(s.state); } };
+  session.session = { async setAVPlaybackState(s) {
+    assert.ok(s.speed > 0, 'AVSession requires a positive playback rate, including during pause and buffering');
+    states.push(s.state);
+  } };
   session.launch = {};
   session.update(true, 8000, 20000);
   await session.work;
@@ -169,4 +196,13 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
   await session.work;
   assert.equal(stops, 1);
   assert.deepEqual(states, ['playing', 'paused', 'buffering', 'paused']);
+  session.member.active = () => true;
+  session.context = { abilityInfo: { name: 'EntryAbility' } };
+  dependencies['@kit.BackgroundTasksKit'].backgroundTaskManager.getAllContinuousTasks = async () => [];
+  session.update(true, 8100, 20000, true);
+  await session.work;
+  const beforeRecovery = starts;
+  session.update(true, 8200, 20000);
+  await session.work;
+  assert.equal(starts, beforeRecovery + 1);
 });

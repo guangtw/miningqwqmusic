@@ -43,6 +43,8 @@ export class MemberQueue {
   private player?: NativeAudio;
   private serial: number = 0;
   private cookie: string = '';
+  private grant?: Promise<string>;
+  private checking?: Promise<boolean>;
   private checkedSessionAt: number = 0;
   private cursor: QueuePosition = new QueuePosition();
 
@@ -64,6 +66,7 @@ export class MemberQueue {
     if (!cookie) throw new Error('unsupported_source');
     this.take();
     this.cookie = cookie;
+    this.grant = new OfflineTransfer(OFFLINE_ORIGIN).playbackGrant(cookie).catch(() => '');
     this.request = input;
     await this.select(input.index, input.position, true);
   }
@@ -87,6 +90,8 @@ export class MemberQueue {
     this.clearPlayer();
     this.request = undefined;
     this.cookie = '';
+    this.grant = undefined;
+    this.checking = undefined;
     this.cursor = new QueuePosition();
     return result;
   }
@@ -94,6 +99,42 @@ export class MemberQueue {
   private sessionMatches(): boolean {
     try { return this.cookie !== '' && memberCookie() === this.cookie; }
     catch { return false; }
+  }
+
+  async takeForPage(): Promise<QueuePosition> {
+    const owner = this.request;
+    if (owner && !this.sessionMatches()) await this.verifyRotation();
+    return this.request === owner ? this.take() : new QueuePosition();
+  }
+
+  private verifyRotation(): Promise<boolean> {
+    if (this.checking) return this.checking;
+    const owner = this.request;
+    let next = '';
+    try { next = memberCookie(); } catch { /* No credential to verify. */ }
+    if (!owner || !next || !this.grant) { this.take(); return Promise.resolve(false); }
+    const token = this.serial;
+    const playing = this.cursor.playing;
+    const player = this.player;
+    // A rotated credential can belong to another account. Silence the decoder
+    // until the server confirms the same unique member number and grant version.
+    const verification = Promise.all([this.grant,
+      new OfflineTransfer(OFFLINE_ORIGIN).playbackGrant(next).catch(() => '')]).then(async (scopes: string[]) => {
+      if (this.request !== owner || this.serial !== token) return false;
+      if (!scopes[0] || scopes[0] !== scopes[1] || memberCookie() !== next) { this.take(); return false; }
+      this.cookie = next;
+      this.checking = undefined;
+      this.cursor.playing = playing;
+      if (this.wet) await this.resumeOrdinary(owner, token);
+      else if (playing && player === this.player) player?.play();
+      return this.request === owner && this.serial === token;
+    }).catch(() => {
+      if (this.request === owner && this.serial === token) this.take();
+      return false;
+    });
+    this.checking = verification;
+    player?.pause();
+    return verification;
   }
 
   private async select(index: number, position: number, initial: boolean = false): Promise<void> {
@@ -120,13 +161,15 @@ export class MemberQueue {
   }
 
   private async open(transfer: OfflineTransfer, q: QueueRequest, track: QueueTrack, token: number, initial: boolean): Promise<void> {
-    if (memberCookie() !== this.cookie) throw new Error('interrupted');
+    if (!this.sessionMatches() && !await this.verifyRotation()) throw new Error('interrupted');
     const address = await transfer.resolveMemberPlayback(track.id, q.quality, q.mode, q.mining === true && !!this.renderer);
     if (token !== this.serial) return;
-    if (memberCookie() !== this.cookie) throw new Error('interrupted');
+    if (!this.sessionMatches() && !await this.verifyRotation()) throw new Error('interrupted');
+    if (token !== this.serial) return;
     this.playSource(address, token, q, undefined, initial ? q.handoff : undefined);
     if (!this.renderer || q.mining !== true) return;
-    const valid = (): boolean => token === this.serial && this.sessionMatches();
+    const originalCookie = this.cookie;
+    const valid = (): boolean => token === this.serial && originalCookie === this.cookie && this.sessionMatches();
     this.prepareWet(address, track, q, transfer, token, valid, initial ? q.handoff : undefined).catch(() => {});
   }
 
@@ -148,13 +191,15 @@ export class MemberQueue {
     this.wet = undefined;
     this.player?.release();
     this.player = undefined;
-    if (!this.sessionMatches()) { this.take(); return; }
+    if (!this.sessionMatches() && !await this.verifyRotation()) return;
+    if (token !== this.serial || revision !== this.outputRevision) return;
     const fresh = new OfflineTransfer(OFFLINE_ORIGIN);
     this.transfer = fresh;
     try {
       const address = await fresh.resolveMemberPlayback(this.cursor.id, q.quality, q.mode);
       if (token !== this.serial || revision !== this.outputRevision) return;
-      if (!this.sessionMatches()) { this.take(); return; }
+      if (!this.sessionMatches() && !await this.verifyRotation()) return;
+      if (token !== this.serial || revision !== this.outputRevision) return;
       this.playSource(address, token, q);
     } catch {
       if (token === this.serial && revision === this.outputRevision) this.take();
@@ -169,9 +214,10 @@ export class MemberQueue {
     const switchPosition = this.cursor.position;
     const events = new LocalEvents((event, value) => {
       if (token !== this.serial || revision !== this.outputRevision) return;
+      if (this.checking) return;
       if (Date.now() - this.checkedSessionAt >= 1000) {
         this.checkedSessionAt = Date.now();
-        if (!this.sessionMatches()) { this.take(); return; }
+        if (!this.sessionMatches()) { this.verifyRotation(); return; }
       }
       if (event === 'position') {
         const position = Math.max(0, Number(value) * 1000);
@@ -224,7 +270,10 @@ export class MemberQueue {
   command(action: string, ms: number): void {
     const q = this.request;
     if (!q) return;
-    if (!this.sessionMatches()) { this.take(); return; }
+    if (!this.sessionMatches()) {
+      this.verifyRotation().then((ok: boolean) => { if (ok && this.request === q) this.command(action, ms); });
+      return;
+    }
     if (action === 'nexttrack') this.advance(false);
     if (action === 'previoustrack') this.select((this.cursor.index + q.tracks.length - 1) % q.tracks.length, 0);
     if (action === 'play') { this.cursor.playing = true; this.player?.play(); }

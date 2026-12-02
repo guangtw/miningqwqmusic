@@ -39,6 +39,13 @@ interface ResolverReply {
   data?: ResolverData;
 }
 
+interface PlaybackGrant { enabled: boolean; memberNumber: number; version: number; }
+interface SessionData { playbackAuthorization?: PlaybackGrant; }
+interface SessionReply {
+  code: number;
+  data?: SessionData;
+}
+
 export function validOfflineQuality(value: string): boolean {
   return LEVELS.includes(value);
 }
@@ -240,12 +247,21 @@ export class OfflineTransfer {
     return mediaUrl;
   }
 
-  private async metadata(address: string): Promise<string> {
-    let cookie = '';
-    try {
-      cookie = webview.WebCookieManager.fetchCookieSync(address);
-    } catch {
-      // A guest may have no cookies. Only the server can authorize an offline source.
+  async playbackGrant(cookie: string): Promise<string> {
+    if (!cookie) return '';
+    const raw = await this.metadata(OFFLINE_ORIGIN + '/api/account/auth/session', cookie);
+    const reply = JSON.parse(raw) as SessionReply;
+    const grant = reply?.data?.playbackAuthorization;
+    if (reply?.code !== 0 || grant?.enabled !== true || !Number.isSafeInteger(grant.memberNumber) ||
+      grant.memberNumber <= 0 || !Number.isSafeInteger(grant.version) || grant.version < 0) return '';
+    return String(grant.memberNumber) + ':' + String(grant.version);
+  }
+
+  private async metadata(address: string, capturedCookie?: string): Promise<string> {
+    let cookie = capturedCookie ?? '';
+    if (capturedCookie === undefined) {
+      try { cookie = webview.WebCookieManager.fetchCookieSync(address); }
+      catch { /* A guest may have no cookies. The server decides access. */ }
     }
     const headers: rcp.RequestHeaders = { 'accept': 'application/json', 'cache-control': 'no-store' };
     if (cookie) headers['cookie'] = cookie;

@@ -13,6 +13,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private pendingSeek: number = -1;
   private seekingMs: number = -1;
   private handoffPosition?: () => Promise<number>;
+  private primingSeek: boolean = false;
   private requestedVolume: number = 1;
   private muted: boolean;
   private speed: number = 1;
@@ -64,6 +65,11 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
     player.on('seekDone', (ms: number) => {
       if (this.released) return;
       this.seekingMs = -1;
+      if (this.primingSeek) {
+        this.primingSeek = false;
+        this.startPrepared(ms).catch(() => this.fail());
+        return;
+      }
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
       const starting = this.wantsPlay && player.state === 'prepared';
@@ -83,15 +89,12 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
         this.handler.handleNetworkStateChanged(webview.NetworkState.IDLE);
         this.handler.handleReadyStateChanged(webview.ReadyState.HAVE_ENOUGH_DATA);
         this.applyVolume();
-        if (this.handoffPosition) {
-          const position = await this.handoffPosition();
-          if (this.released) return;
-          if (Number.isFinite(position) && position >= 0) this.pendingSeek = position / 1000;
-          this.handoffPosition = undefined;
-        }
-        if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
-        if (this.speed !== 1) this.setPlaybackRate(this.speed);
-        if (this.wantsPlay) this.play();
+        if (this.handoffPosition && this.pendingSeek > 0) {
+          // First fetch the range around the current verse. ArkWeb keeps
+          // outputting during the cold network seek.
+          this.primingSeek = true;
+          this.seek(this.pendingSeek);
+        } else await this.startPrepared(-1);
       } else if (state === 'playing' || state === 'paused') {
         const playing = state === 'playing';
         this.handler.handleStatusChanged(playing ? webview.PlaybackStatus.PLAYING : webview.PlaybackStatus.PAUSED);
@@ -125,8 +128,22 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
     return state === 'prepared' || state === 'playing' || state === 'paused' || state === 'completed';
   }
 
+  private async startPrepared(primedMs: number): Promise<void> {
+    if (this.handoffPosition) {
+      const position = await this.handoffPosition();
+      if (this.released) return;
+      this.handoffPosition = undefined;
+      if (Number.isFinite(position) && position >= 0 && Math.abs(position - primedMs) > 50)
+        this.pendingSeek = position / 1000;
+    }
+    if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
+    if (this.speed !== 1) this.setPlaybackRate(this.speed);
+    if (this.wantsPlay) this.play();
+  }
+
   play(): void {
     this.wantsPlay = true;
+    if (this.handoffPosition) return;
     if (this.ready() && this.player?.state !== 'playing') this.player?.play().catch(() => this.fail());
   }
 

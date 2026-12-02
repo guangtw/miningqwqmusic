@@ -61,7 +61,8 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
       if (this.released) return;
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
-      this.update(player.state === 'playing', ms, player.duration, this.buffering);
+      const starting = this.wantsPlay && player.state === 'prepared';
+      this.update(player.state === 'playing' || starting, ms, player.duration, this.buffering || starting);
     });
     player.on('audioInterrupt', (event: audio.InterruptEvent) => {
       if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||

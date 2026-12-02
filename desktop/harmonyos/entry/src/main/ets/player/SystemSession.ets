@@ -1,4 +1,5 @@
 import { MemberQueue } from './MemberQueue';
+import { BusinessError } from '@kit.BasicServicesKit';
 import type { NativeAudio } from './NativeAudio';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
@@ -21,6 +22,7 @@ export class SystemSession {
   private session?: avSession.AVSession;
   private launch?: WantAgent;
   private background: boolean = false;
+  private releaseTimer: number = -1;
   private work: Promise<void> = Promise.resolve();
   private context: common.UIAbilityContext;
   private controller?: webview.WebviewController;
@@ -72,7 +74,7 @@ export class SystemSession {
   }
 
   private enqueue(job: () => Promise<void>): void {
-    this.work = this.work.then(job).catch(() => console.error('更新系统媒体会话失败'));
+    this.work = this.work.then(job).catch((error: BusinessError) => console.error('更新系统媒体会话失败', error.code));
   }
 
   private command(action: string, time: number = 0): void {
@@ -115,8 +117,8 @@ export class SystemSession {
 
   private async stopBackground(): Promise<void> {
     if (!this.background) return;
-    await backgroundTaskManager.stopBackgroundRunning(this.context);
-    this.background = false;
+    try { await backgroundTaskManager.stopBackgroundRunning(this.context); }
+    finally { this.background = false; }
   }
 
   private async publish(): Promise<void> {
@@ -212,9 +214,20 @@ export class SystemSession {
     if (this.closed) return;
     const revision = ++this.playbackRevision;
     const measuredAt = Date.now();
+    // A decoder handoff emits pause before the successor announces buffering. Keep the
+    // existing audio task across that transition, including the first seek on the new player.
+    if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
+    this.releaseTimer = -1;
+    if (!playing) {
+      this.releaseTimer = setTimeout(() => {
+        this.releaseTimer = -1;
+        this.enqueue(async () => {
+          if (!this.closed && revision === this.playbackRevision) await this.stopBackground();
+        });
+      }, 1000);
+    }
     this.enqueue(async () => {
       if (revision !== this.playbackRevision || this.closed) return;
-      if (!playing) await this.stopBackground();
       if (!playing && !this.session) return;
       const session = await this.connect();
       this.duration = Math.max(0, duration);
@@ -225,7 +238,7 @@ export class SystemSession {
             backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, this.launch);
           this.background = true;
         } catch (err) {
-          console.warn('系统未授予本次后台播放任务');
+          console.warn('系统未授予本次后台播放任务', (err as BusinessError).code);
         }
       }
       if (revision !== this.playbackRevision || this.closed) return;
@@ -243,6 +256,7 @@ export class SystemSession {
     this.controller = undefined;
     this.member.take();
     this.closed = true;
+    if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
     this.generation++;
     this.replaceCover();
     this.enqueue(async () => {

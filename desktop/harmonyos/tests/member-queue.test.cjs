@@ -114,3 +114,43 @@ test('removing and recreating the trusted web surface retains the native session
   SystemSession.releaseAbility(ability);
   assert.equal(stops, 1);
 });
+
+test('the audio task survives decoder handoff and releases on a settled pause', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/SystemSession.ets'), 'utf8');
+  const timers = new Map();
+  let timerId = 0, starts = 0, stops = 0;
+  const states = [];
+  const dependencies = {
+    './MemberQueue': { MemberQueue: class { active() { return false; } } },
+    '@kit.AVSessionKit': { avSession: { PlaybackState: {
+      PLAYBACK_STATE_PAUSE: 'paused', PLAYBACK_STATE_PLAY: 'playing', PLAYBACK_STATE_BUFFERING: 'buffering',
+    } } },
+    '@kit.BackgroundTasksKit': { backgroundTaskManager: {
+      BackgroundMode: { AUDIO_PLAYBACK: 'audio' },
+      async startBackgroundRunning() { starts++; },
+      async stopBackgroundRunning() { stops++; },
+    } },
+  };
+  const ctx = { module: { exports: {} }, require: k => dependencies[k] || {},
+    setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); } };
+  vm.runInNewContext(transformSync(source, {format: 'cjs', loader: 'ts'}).code, ctx);
+  const session = new ctx.module.exports.SystemSession({}, {}, false);
+  session.session = { async setAVPlaybackState(s) { states.push(s.state); } };
+  session.launch = {};
+  session.update(true, 8000, 20000);
+  await session.work;
+  session.webPlayback(false, 8000, 20000);
+  await session.work;
+  session.update(true, 8000, 20000, true);
+  await session.work;
+  for (const fn of timers.values()) fn();
+  await session.work;
+  assert.equal(starts, 1);
+  assert.equal(stops, 0);
+  session.update(false, 8100, 20000);
+  await session.work;
+  for (const fn of timers.values()) fn();
+  await session.work;
+  assert.equal(stops, 1);
+  assert.deepEqual(states, ['playing', 'paused', 'buffering', 'paused']);
+});

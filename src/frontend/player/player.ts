@@ -1292,7 +1292,10 @@ async function applyLiveSound() {
     if (isPlaybackIntended()) {
       await confirmStart(candidate, signal);
       if (signal.aborted || loaded !== previous) return;
-      candidate.muted = false; // The downstream handover gain still holds this decoder silent.
+      // A previous track can leave this reusable decoder faded to zero. Probe at
+      // unity behind the closed output gate, then activate() restores user volume.
+      candidate.volume = 1;
+      candidate.muted = false;
       if (spatial && !await sound.hasOutput(signal)) throw new Error('no-pcm');
     } else if (spatial) {
       // A paused decoder cannot prove PCM. Keep its exact cursor and verify on the next play.

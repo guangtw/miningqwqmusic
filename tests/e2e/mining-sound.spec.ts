@@ -171,7 +171,7 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
   if (page.context().browser()?.browserType().name() === 'webkit') {
     // WebKit on Windows reads media in a separate process that can bypass page.route.
     const server = createServer((req, res) => {
-      if (req.url !== '/ordinary-synthetic.wav') { res.writeHead(404).end(); return; }
+      if (!/^\/(?:track-20[12]\/)?ordinary-synthetic\.wav$/.test(req.url ?? '')) { res.writeHead(404).end(); return; }
       const { status, headers, body } = sampleRange(req.headers.range);
       res.writeHead(status, headers).end(body);
     });
@@ -227,7 +227,7 @@ for (const denied of ['guest', 'preview', 'restricted']) {
     test.skip(!liveBuild(isMobile));
     const log = await prepare(page, { sound: 'mining', eq: false }, { webAudio: true });
     await page.route('**/play-url?**', route => route.fulfill({ json: { code: 0, data: { trackId: '201',
-      url: '/ordinary-synthetic.wav', preview: denied === 'preview', level: 'exhigh', access: 'free',
+      url: log.ordinaryUrl, preview: denied === 'preview', level: 'exhigh', access: 'free',
       restrictionReason: denied === 'restricted' ? 'restricted' : undefined,
       resolvedVia: 'primary', authorizationScope: denied === 'guest' ? 'guest' : 'authorized' } } }));
     await play(page);
@@ -246,7 +246,7 @@ test('processed playlist survives pause, seek, page visibility and natural next 
   // Distinct URLs prove the next track actually replaced the first one.
   await page.route('**/play-url?**', route => {
     const id = new URL(route.request().url()).pathname.split('/')[4];
-    return route.fulfill({ json: { code: 0, data: { trackId: id, url: '/track-' + id + '/ordinary-synthetic.wav',
+    return route.fulfill({ json: { code: 0, data: { trackId: id, url: log.ordinaryUrl.replace('/ordinary-synthetic', '/track-' + id + '/ordinary-synthetic'),
       preview: false, level: 'lossless', access: 'free', resolvedVia: 'primary', authorizationScope: 'authorized' } } });
   });
   const wet = async (id: string) => {

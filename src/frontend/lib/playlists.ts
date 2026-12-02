@@ -23,11 +23,11 @@ export type PlaylistKind = 'mine' | 'linked';
 const LOCAL = 'local://playlist/';
 const PART_SEP = '~';
 
-export const kindOf = (pl: ImportedPlaylist): PlaylistKind => (pl.sourceUrl.startsWith(LOCAL) ? 'mine' : 'linked');
+export const kindOf = (pl: ImportedPlaylist): PlaylistKind => (pl.sourceUrl?.startsWith(LOCAL) ? 'mine' : 'linked');
 export const isMine = (pl: ImportedPlaylist | undefined): pl is ImportedPlaylist => !!pl && kindOf(pl) === 'mine';
 export const neteaseUrl = (id: string) => `https://music.163.com/playlist?id=${encodeURIComponent(id)}`;
 
-const signedIn = () => authStore.get().status === 'authenticated';
+const signedIn = () => !!authStore.get().user?.id && authStore.get().status === 'authenticated';
 const userId = () => authStore.get().user?.id;
 
 /** 自建歌单的封面永远是当前第一首的封面（和账户服务的规则一致）：没有就空着，不往后找 */
@@ -122,73 +122,50 @@ export function fromRecords(records: Record<string, ImportedPlaylist>) {
 // ---------------- 写云端 ----------------
 
 /** 同一张歌单的写入排队执行，避免两次保存交错 */
-const chains = new Map<string, Promise<unknown>>();
-function serial<T>(id: string, run: () => Promise<T>): Promise<T> {
-  const next = (chains.get(id) ?? Promise.resolve()).catch(() => undefined).then(run);
-  chains.set(id, next);
-  void next.finally(() => chains.get(id) === next && chains.delete(id));
-  return next;
-}
-
+const chains = new Map<string, Promise<void>>();
 const sigOf = (rec: ImportedPlaylist) => JSON.stringify(rec);
+type PendingOp = import('./libraryStorage').PlaylistOperation;
 
-type PendingOp = 'upsert' | 'delete' | 'reorder';
-
-function setPending(id: string, op: PendingOp | null) {
-  const pendingPlaylists = { ...libraryStore.get().pendingPlaylists };
-  if (op) pendingPlaylists[id] = op;
-  else delete pendingPlaylists[id];
-  libraryStore.set({ pendingPlaylists });
+function acknowledgePart(id: string, rid: string, signature: string | null, revision: number) {
+  libraryStore.set(state => {
+    const parts = new Set(state.cloudParts[id]);
+    const cloudSigs = { ...state.cloudSigs };
+    if (signature === null) {
+      parts.delete(rid);
+      delete cloudSigs[rid];
+    } else {
+      parts.add(rid);
+      cloudSigs[rid] = signature;
+    }
+    const cloudParts = { ...state.cloudParts };
+    if (parts.size) cloudParts[id] = [...parts];
+    else delete cloudParts[id];
+    return { cloudParts, cloudSigs, revision: Math.max(state.revision, revision) };
+  });
 }
 
-async function pushUpsert(id: string) {
+async function pushRecords(id: string, deleting: boolean) {
   const owner = userId();
-  const pl = libraryStore.get().importedPlaylists[id];
-  if (!pl) return;
-  const records = toRecords(pl);
-  const keep = new Set(records.map((r) => r.id));
-  const { cloudParts, cloudSigs } = libraryStore.get();
-  const sigs = { ...cloudSigs };
-  let revision: number | undefined;
+  const { importedPlaylists, cloudParts, cloudSigs } = libraryStore.get();
+  const pl = importedPlaylists[id];
+  if (!deleting && !pl) return;
+  const records = deleting ? [] : toRecords(pl);
+  const keep = new Set(records.map(r => r.id));
   for (const rec of records) {
-    const sig = sigOf(rec);
-    if (sigs[rec.id] === sig) continue;
+    const signature = sigOf(rec);
+    if (cloudSigs[rec.id] === signature) continue;
     const r = await authed<LibraryRevisionResult>(path(api.paths.libraryPlaylist, { id: rec.id }), { method: 'PUT', body: { playlist: rec } });
     if (userId() !== owner) return;
-    sigs[rec.id] = sig;
-    revision = r.revision;
+    acknowledgePart(id, rec.id, signature, r.revision);
   }
-  // 歌单变短了：多出来的旧分卷删掉
-  for (const rid of cloudParts[id] ?? []) {
+  // Remove the head last so an interrupted deletion still has a visible playlist.
+  const previous = cloudParts[id] ?? (deleting ? [id] : []);
+  for (const rid of [...previous].reverse()) {
     if (keep.has(rid)) continue;
     const r = await authed<LibraryRevisionResult>(path(api.paths.libraryPlaylist, { id: rid }), { method: 'DELETE' });
     if (userId() !== owner) return;
-    delete sigs[rid];
-    revision = r.revision;
+    acknowledgePart(id, rid, null, r.revision);
   }
-  libraryStore.set((s) => ({
-    cloudParts: { ...s.cloudParts, [id]: [...keep] },
-    cloudSigs: sigs,
-    ...(revision ? { revision } : {}),
-  }));
-}
-
-async function pushDelete(id: string) {
-  const owner = userId();
-  const { cloudParts, cloudSigs } = libraryStore.get();
-  const sigs = { ...cloudSigs };
-  let revision: number | undefined;
-  for (const rid of cloudParts[id] ?? [id]) {
-    const r = await authed<LibraryRevisionResult>(path(api.paths.libraryPlaylist, { id: rid }), { method: 'DELETE' });
-    if (userId() !== owner) return;
-    delete sigs[rid];
-    revision = r.revision;
-  }
-  libraryStore.set((s) => {
-    const next = { ...s.cloudParts };
-    delete next[id];
-    return { cloudParts: next, cloudSigs: sigs, ...(revision ? { revision } : {}) };
-  });
 }
 
 /** 本机记得的云端版本（分卷签名就是当时的记录原文），用来判断别处有没有改过这张歌单 */
@@ -213,10 +190,10 @@ function adoptRecords(id: string, records: Record<string, ImportedPlaylist>, rem
     for (const rid of removed) delete cloudSigs[rid];
     for (const [rid, rec] of Object.entries(records)) cloudSigs[rid] = sigOf({ ...rec, id: rid });
     const local = s.importedPlaylists[id];
-    const keep = keepLocalIf != null && orderKey(local) !== keepLocalIf;
+    const keep = s.pendingPlaylists[id] === 'upsert' || s.pendingPlaylists[id] === 'delete' || (keepLocalIf != null && orderKey(local) !== keepLocalIf);
     const importedPlaylists = { ...s.importedPlaylists };
     if (!keep && playlists[id]) importedPlaylists[id] = playlists[id];
-    return { revision, cloudParts: { ...s.cloudParts, [id]: parts[id] ?? [] }, cloudSigs, importedPlaylists };
+    return { revision: Math.max(s.revision, revision), cloudParts: { ...s.cloudParts, [id]: parts[id] ?? [] }, cloudSigs, importedPlaylists };
   });
 }
 
@@ -235,8 +212,7 @@ async function cloudCopy(id: string) {
  *   别处改过它，就换成云端的版本并提示，不拿旧顺序去覆盖
  * - 网络断了：先看快照里是不是已经排好了，免得把成功的排序当失败
  */
-async function pushReorder(id: string) {
-  const owner = userId();
+async function pushReorder(id: string, current: () => boolean) {
   const before = knownCloud(id);
   for (let attempt = 0; attempt < 2; attempt++) {
     const pl = libraryStore.get().importedPlaylists[id];
@@ -247,18 +223,18 @@ async function pushReorder(id: string) {
         method: 'PUT',
         body: { expectedRevision: libraryStore.get().revision, trackIds: pl.tracks.map((t) => t.id) },
       });
-      if (userId() !== owner) return;
+      if (!current()) return;
       adoptRecords(id, r.records, r.removedRecordIds, r.revision, sent);
       return;
     } catch (e) {
-      if (userId() !== owner) return;
+      if (!current()) return;
       const err = e instanceof ApiError ? e : null;
       const conflict = err?.status === 409 && err.code === 5301;
       const offline = err?.code === 5000 && err.status === 0;
       const stale = err && [5901, 5902, 5903].includes(err.code);
       if (!conflict && !offline && !stale) throw e;
       const { snap, records, playlist } = await cloudCopy(id);
-      if (userId() !== owner) return;
+      if (!current()) return;
       const removed = (libraryStore.get().cloudParts[id] ?? []).filter((rid) => !(rid in records));
       if (playlist && orderKey(playlist) === sent) {
         // 其实已经排好了（上一次请求成功了只是没收到回复，或者顺序本来就一样）
@@ -289,31 +265,42 @@ async function pushReorder(id: string) {
 
 /** 把一张歌单的本地状态写到云端；失败了留着「待同步」标记，下次拉取时补 */
 function sync(id: string, op: PendingOp, quiet = false) {
-  setPending(id, op);
   if (!signedIn()) return Promise.resolve();
-  return serial(id, async () => {
+  const owner = userId();
+  const key = JSON.stringify([owner, id]);
+  const current = () => owner === userId() && chains.get(key) === next;
+  const next: Promise<void> = (chains.get(key) ?? Promise.resolve()).then(async () => {
     try {
-      // 排队期间又有了曲目改动：整张上传会带上新顺序，不再单独排序
-      const run = op === 'reorder' && libraryStore.get().pendingPlaylists[id] === 'upsert' ? 'upsert' : op;
-      if (run === 'upsert') await pushUpsert(id);
-      else if (run === 'reorder') await pushReorder(id);
-      else await pushDelete(id);
-      if (libraryStore.get().pendingPlaylists[id] === op) setPending(id, null);
+      if (!current()) return;
+      if (op === 'reorder') await pushReorder(id, current);
+      else await pushRecords(id, op === 'delete');
+      if (!current()) return;
+      const pendingPlaylists = { ...libraryStore.get().pendingPlaylists };
+      delete pendingPlaylists[id];
+      libraryStore.set({ pendingPlaylists });
     } catch (e) {
-      if (!quiet) toast(`歌单没同步上：${(e as Error).message}`);
+      if (current() && !quiet) toast(`歌单没同步上：${(e as Error).message}`);
+    } finally {
+      if (chains.get(key) === next) chains.delete(key);
     }
   });
+  chains.set(key, next);
+  return next;
 }
 
 /** 分享自建歌单前：把这张歌单本机还没交上去的改动先交了。分享的是云端已保存的版本 */
 export async function settlePlaylist(id: string) {
+  const owner = userId();
+  const key = JSON.stringify([owner, id]);
   const op = libraryStore.get().pendingPlaylists[id];
-  if (op && op !== 'delete') await sync(id, op, true);
-  if (libraryStore.get().pendingPlaylists[id]) throw new Error('歌单还没同步上，联网后再分享。');
+  if (op && op !== 'delete' && !chains.has(key)) await sync(id, op, true);
+  while (chains.has(key)) await chains.get(key);
+  if (owner !== userId() || !libraryStore.get().importedPlaylists[id] || libraryStore.get().pendingPlaylists[id]) throw new Error('歌单还没同步上，联网后再分享。');
 }
 
 /** pullLibrary 拿到云端快照后调用：合并歌单，并把本机待同步的改动补上去 */
-export async function mergeCloudPlaylists(records: Record<string, ImportedPlaylist>, merge: boolean) {
+export async function mergeCloudPlaylists(records: Record<string, ImportedPlaylist>) {
+  const owner = userId();
   const { playlists: cloud, parts } = fromRecords(records);
   const local = libraryStore.get();
   const next: Record<string, ImportedPlaylist> = { ...cloud };
@@ -323,11 +310,7 @@ export async function mergeCloudPlaylists(records: Record<string, ImportedPlayli
     if (op === 'delete') delete next[id];
     else if (op === 'reorder' && mine) {
       if (!cloud[id]) {
-        // 云端没有：刚登录就是本机独有的，整张传上去；不然是别处删掉了
-        if (merge) {
-          next[id] = mine;
-          pending[id] = 'upsert';
-        } else delete pending[id];
+        delete pending[id];
         continue;
       }
       // 离线时排过序：曲目以云端为准，按本机的顺序排，云端新加的接在后面
@@ -340,28 +323,25 @@ export async function mergeCloudPlaylists(records: Record<string, ImportedPlayli
       if (orderKey(next[id]) === orderKey(cloud[id])) delete pending[id];
     } else if (mine) next[id] = mine;
   }
-  // 刚登录：本机独有的歌单补传上去
-  if (merge) {
-    for (const [id, pl] of Object.entries(local.importedPlaylists)) {
-      if (!(id in cloud) && !pending[id]) {
-        next[id] = pl;
-        pending[id] = 'upsert';
-      }
-    }
-  }
   const sigs: Record<string, string> = {};
   for (const [rid, rec] of Object.entries(records)) sigs[rid] = sigOf({ ...rec, id: rid });
   libraryStore.set({ importedPlaylists: next, cloudParts: parts, cloudSigs: sigs, pendingPlaylists: pending });
-  for (const [id, op] of Object.entries(pending)) await sync(id, op, true);
+  for (const [id, op] of Object.entries(pending)) {
+    if (owner !== userId()) return;
+    if (libraryStore.get().pendingPlaylists[id] === op) await sync(id, op, true);
+  }
 }
 
 // ---------------- 对外的操作 ----------------
 
 const newId = () => `mine-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-function save(pl: ImportedPlaylist) {
-  libraryStore.set((s) => ({ importedPlaylists: { ...s.importedPlaylists, [pl.id]: pl } }));
-  return sync(pl.id, 'upsert');
+function save(pl: ImportedPlaylist, op: PendingOp = 'upsert') {
+  libraryStore.set(s => ({
+    importedPlaylists: { ...s.importedPlaylists, [pl.id]: pl },
+    pendingPlaylists: { ...s.pendingPlaylists, [pl.id]: op },
+  }));
+  return sync(pl.id, op);
 }
 
 export function createPlaylist(name: string, description?: string, tracks: Track[] = []): ImportedPlaylist {
@@ -417,17 +397,15 @@ export function movePlaylistTrack(id: string, from: number, to: number) {
 export function reorderPlaylist(id: string, tracks: Track[]) {
   const pl = libraryStore.get().importedPlaylists[id];
   if (!isMine(pl) || orderKey({ ...pl, tracks }) === orderKey(pl)) return;
-  libraryStore.set((s) => ({ importedPlaylists: { ...s.importedPlaylists, [id]: { ...pl, tracks, updatedAt: Date.now() } } }));
-  const pending = libraryStore.get().pendingPlaylists[id];
-  // 曲目改动还没传上去：排序跟着整张上传一起走
-  return sync(id, pending === 'upsert' ? 'upsert' : 'reorder');
+  const op = libraryStore.get().pendingPlaylists[id] === 'upsert' ? 'upsert' : 'reorder';
+  return save({ ...pl, tracks, updatedAt: Date.now() }, op);
 }
 
 export function deletePlaylist(id: string) {
   libraryStore.set((s) => {
     const importedPlaylists = { ...s.importedPlaylists };
     delete importedPlaylists[id];
-    return { importedPlaylists };
+    return { importedPlaylists, pendingPlaylists: { ...s.pendingPlaylists, [id]: 'delete' as const } };
   });
   return sync(id, 'delete');
 }

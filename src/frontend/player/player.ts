@@ -786,7 +786,7 @@ async function resolveAndPlay(
     lastQualityNotice = '';
     renewedOnce = false;
     recentPushed = false;
-    set({ index, position: 0, duration: track.durationMs, lyric: null, preview: false, level: null,
+    set({ index, position: pendingLoad.position, duration: track.durationMs, lyric: null, preview: false, level: null,
       resolvedVia: null, access: null, canSwitchToStableSource: false });
     updateMediaSession(track);
   }
@@ -807,7 +807,7 @@ async function resolveAndPlay(
       !mining && allowOffline, opts.offlineEntry);
     let playback: PlaybackLoad;
     const preloadCursor = opts.nativeResume && pendingLoad.position > 0;
-    if (mining || preloadCursor) {
+    if (mining) {
       mining = false; // Both lookups failing is an ordinary source failure, with no second request.
       const first = await firstMiningSource(track.id, getSettings().eq, signal,
         requestSignal => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal, allowOffline));
@@ -828,7 +828,7 @@ async function resolveAndPlay(
     }
     activate(decoder);
     if (audio === eqAudio) { eqMetadata = false; eqCursor = null; if (fresh) sound.resetDetectors(); }
-    if (mining) {
+    if (mining || preloadCursor) {
       await waitForMedia(audio, src.url, signal);
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }

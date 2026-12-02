@@ -48,6 +48,14 @@ public class PcmFormatTest {
         assertThrows(java.io.IOException.class, () -> cursor.accept(8));
         assertEquals(3, cursor.accept(6)); assertTrue(cursor.done());
     }
+    @Test public void miningBecomesCurrentOnlyWhenThePlaybackHeadPassesItsFirstFullFrame() {
+        PcmFormat.HeadCounter head = new PcmFormat.HeadCounter();
+        assertFalse(head.reachedMining(4096));
+        head.expectMining(6689);
+        assertFalse(head.reachedMining(6688));
+        assertTrue(head.reachedMining(6690));
+        assertFalse(head.reachedMining(7000));
+    }
     @Test public void playbackHeadWrapsWithoutJumpingBackwards() {
         PcmFormat.HeadCounter counter = new PcmFormat.HeadCounter();
         assertEquals(0xfffffff0L, counter.update(0xfffffff0));

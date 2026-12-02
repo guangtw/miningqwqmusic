@@ -183,8 +183,9 @@ public final class NativePcmPlayer implements AutoCloseable {
                                     float wet = Math.max(0, Math.min(1, (warm + f - FrozenStage.LATENCY) / 1680f));
                                     for (int ch = 0; ch < 2; ch++) { int i = 2*f+ch; block[i] = dry[i] + wet * (block[i]-dry[i]); }
                                 }
+                                // Rendering and writing can lead the output head by several buffers.
+                                if (warm == 0) head.expectMining(written + FrozenStage.LATENCY + 1680 + 1);
                                 warm += frames;
-                                if (warm >= FrozenStage.LATENCY + 1680) route(ticket, "mining");
                             }
                         }
                         PcmWriteCursor writing = new PcmWriteCursor(samples, pcm.channels);
@@ -238,6 +239,7 @@ public final class NativePcmPlayer implements AutoCloseable {
         if (active(ticket)) {
             long played = head.update(track.getPlaybackHeadPosition());
             if (played > 0) hasOutput = true;
+            if (head.reachedMining(Math.min(played, written))) route(ticket, "mining");
             cursor = pcm.positionMs(start, played, written);
         }
     }

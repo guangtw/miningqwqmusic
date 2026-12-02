@@ -1,5 +1,6 @@
 import * as sound from './sound/engine';
 import { createAudio } from './createAudio';
+import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
 import { api, catalogPlayback, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
@@ -222,6 +223,11 @@ export function setAutoAdvanceGuard(guard: () => boolean) { canAutoAdvance = gua
 
 const set = playerStore.set;
 const get = playerStore.get;
+const trace = createPlaybackTrace(() => audio, () => {
+  const s = get();
+  return { queueIndex: s.index, load: loadToken, uiMs: Math.round(s.position),
+    source: loaded?.local ? 'local' : s.resolvedVia ?? null, quality: s.level, processing: s.mining };
+});
 
 /**
  * 播放器上发生了一次「操作」：换歌、播放暂停、拖进度、换模式、改队列。
@@ -423,6 +429,12 @@ function recordOutput() {
 }
 
 function wire(el: HTMLAudioElement) {
+  if (trace) {
+    for (const event of ['loadstart', 'playing', 'pause', 'waiting', 'stalled', 'timeupdate',
+      'seeking', 'seeked', 'ended', 'error', 'emptied', 'ratechange', 'loadedmetadata']) {
+      el.addEventListener(event, () => { if (el === audio) trace(event); });
+    }
+  }
   const on = (type: string, fn: () => void) => el.addEventListener(type, () => {
     if (el === audio && !outgoing()) fn();
   });
@@ -513,6 +525,12 @@ function wire(el: HTMLAudioElement) {
 wire(audio);
 if (mobilePlayback) document.addEventListener('visibilitychange', () => {
   syncPosition();
+  // The decoder may already be running while the callback that starts fade-in is suspended.
+  if (document.hidden && loaded && intendedPlaying && !pausing && gain < 1) {
+    ++fadeId;
+    gain = 1;
+    applyVolume();
+  }
   if (!nativeBackground()) return;
   ++backgroundGeneration;
   cancelPreparation();
@@ -746,6 +764,7 @@ async function resolveAndPlay(
     }
     const sourceLevel = src.levelInferred ? null : src.level ?? null;
     set({ preview: src.preview, level: sourceLevel, resolvedVia: src.resolvedVia ?? null, access: src.access ?? null });
+    trace?.('source-selected', at);
     const qualityNotice = `${track.id}:${requestedQuality}:${sourceLevel ?? 'unknown'}`;
     if (fresh && src.preview) toast(src.restrictionReason && /[一-鿿]/.test(src.restrictionReason)
       ? src.restrictionReason : '这首只能试听片段。');
@@ -781,6 +800,7 @@ async function resolveAndPlay(
     const songUnavailable = e instanceof ApiError && [3001, 3002].includes(e.code);
     if (fresh) leave('failed', track);
     if (songUnavailable && fresh && canAutoAdvance() && !opts.remote && skipped < Math.min(queue.length, 3)) {
+      trace?.('unavailable-auto-skip');
       toast(`《${track.name}》暂时放不了：${(e as Error).message}`);
       await new Promise(resolve => setTimeout(resolve, 1000));
       if (token !== loadToken) return;
@@ -917,6 +937,7 @@ export function next(auto = false) {
   const { queue, index, mode } = get();
   if (!queue.length) return;
   if (auto && !canAutoAdvance()) return;
+  trace?.(auto ? 'natural-next' : 'next');
   if (auto && mode === 'order' && index === queue.length - 1) {
     set({ playing: false });
     emit('playback');
@@ -949,6 +970,7 @@ export function seek(ms: number) {
   const track = currentTrack();
   if (!track || !Number.isFinite(ms)) return;
   const position = Math.max(0, ms);
+  trace?.('seek-request', position);
   if (audio === eqAudio) eqCursor = null;
   if (pendingLoad?.id === track.id) pendingLoad.position = position;
   else if (loaded?.id === track.id) audio.currentTime = position / 1000;
@@ -1010,6 +1032,7 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
   }
   if (s.index !== r.index) set({ index: r.index });
   if (Math.abs(audio.currentTime * 1000 - r.positionMs) > 1500) {
+    trace?.('room-align', r.positionMs);
     audio.currentTime = r.positionMs / 1000;
     set({ position: r.positionMs });
   }

@@ -30,6 +30,7 @@ export class SystemSession {
   private closed: boolean = false;
   nativePlayback: boolean = false;
   activePlayer?: NativeAudio;
+  ownsNativeAudio(): boolean { return this.nativePlayback && !!this.activePlayer; }
   private playbackRevision: number = 0;
 
   private packaged: boolean;
@@ -176,7 +177,7 @@ export class SystemSession {
     this.update(playing, position, duration);
   }
 
-  update(playing: boolean, position: number, duration: number): void {
+  update(playing: boolean, position: number, duration: number, buffering: boolean = false): void {
     if (this.closed) return;
     const revision = ++this.playbackRevision;
     const measuredAt = Date.now();
@@ -198,8 +199,9 @@ export class SystemSession {
       }
       if (revision !== this.playbackRevision || this.closed) return;
       await session.setAVPlaybackState({
-        state: playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
-        speed: playing ? 1 : 0, position: { elapsedTime: Math.max(0, position), updateTime: measuredAt }
+        state: !playing ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE :
+          (buffering ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING : avSession.PlaybackState.PLAYBACK_STATE_PLAY),
+        speed: playing && !buffering ? 1 : 0, position: { elapsedTime: Math.max(0, position), updateTime: measuredAt }
       });
     });
   }

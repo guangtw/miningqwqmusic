@@ -237,8 +237,8 @@ struct MusicSurface {
     if ((reserved || this.cold) && !local) return null;
     this.current?.release();
     if (this.session) this.session.nativePlayback = true;
-    const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration) => {
-      this.session?.update(playing, position, duration);
+    const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration, buffering) => {
+      this.session?.update(playing, position, duration, buffering);
     }, () => {
       this.current = undefined;
       if (this.session) {
@@ -297,7 +297,8 @@ struct MusicSurface {
           })
           .onControllerAttached(() => {
             this.attached = true;
-            if (this.session) this.controller.registerJavaScriptProxy(this.session, 'recordStoreMedia', ['metadataChanged', 'webPlayback']);
+            if (this.session) this.controller.registerJavaScriptProxy(this.session, 'recordStoreMedia',
+              ['metadataChanged', 'webPlayback', 'ownsNativeAudio']);
             this.registerPlayer();
           })
           .onPageBegin(() => { this.unavailable = false; this.channel?.reset(); })

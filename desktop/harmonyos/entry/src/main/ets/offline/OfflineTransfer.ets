@@ -23,6 +23,8 @@ export interface OfflineSource extends OfflineIdentity {
 
 interface ResolverData {
   trackId: string;
+  url?: string;
+  authorizationScope?: string;
   sourceTrackId?: string;
   access?: string;
   preview?: boolean;
@@ -51,11 +53,15 @@ function validateIdentity(source: OfflineIdentity): void {
 
 export function validateOfflineSource(source: OfflineSource): void {
   validateIdentity(source);
+  validateMediaAddress(source.url);
+}
+
+function validateMediaAddress(address: string): void {
   // Match the complete authority before the first slash. No alternate port, credentials,
   // escaped host, URL fragment or WHATWG/backslash normalization is accepted.
-  if (typeof source.url !== 'string' || source.url.length > 8192 ||
-    /[\s\\#\u0000-\u001f\u007f]/.test(source.url) ||
-    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+music\.126\.net\//i.test(source.url)) {
+  if (typeof address !== 'string' || address.length > 8192 ||
+    /[\s\\#\u0000-\u001f\u007f]/.test(address) ||
+    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+music\.126\.net\//i.test(address)) {
     throw new Error('unsupported_source');
   }
 }
@@ -195,6 +201,37 @@ export class OfflineTransfer {
     const endpoint = kind === 'download' ? 'download-url' : 'play-url';
     const path = '/api/music/track/' + trackId + '/' + endpoint + '?level=' + quality + '&offline=harmonyos';
     const address = OFFLINE_ORIGIN + path + (kind === 'cache' ? '&unblockMode=' + unblockMode : '');
+    const decoded = await this.metadata(address);
+    const offline = sourceFromReply(decoded, kind, trackId, expected);
+    this.checkActive();
+    this.authorized = offline;
+    return offline;
+  }
+
+  // Streaming grants are transient. A successful member lookup never grants a cache or download.
+  async resolveMemberPlayback(trackId: string, quality: string, mode: string): Promise<string> {
+    this.checkActive();
+    if (!/^[1-9][0-9]{0,19}$/.test(trackId) || !validOfflineQuality(quality) ||
+      !['auto', 'force_on', 'force_off'].includes(mode)) throw new Error('unsupported_source');
+    const address = OFFLINE_ORIGIN + '/api/music/track/' + trackId + '/play-url?level=' + quality + '&unblockMode=' + mode;
+    const text = await this.metadata(address);
+    this.checkActive();
+    let reply: ResolverReply;
+    try { reply = JSON.parse(text) as ResolverReply; } catch { throw new Error('unsupported_source'); }
+    const data = reply?.data;
+    if (reply?.code !== 0 || !data || data.trackId !== trackId ||
+      (data.sourceTrackId !== undefined && data.sourceTrackId !== null && data.sourceTrackId !== trackId) ||
+      data.authorizationScope !== 'authorized' || data.preview !== false || data.restrictionReason ||
+      (data.access !== 'free' && data.access !== 'vip') ||
+      (data.resolvedVia !== 'primary' && data.resolvedVia !== 'unblock') || typeof data.url !== 'string') {
+      throw new Error('unsupported_source');
+    }
+    const mediaUrl = data.url.replace(/^http:\/\//, 'https://');
+    validateMediaAddress(mediaUrl);
+    return mediaUrl;
+  }
+
+  private async metadata(address: string): Promise<string> {
     let cookie = '';
     try {
       cookie = webview.WebCookieManager.fetchCookieSync(address);
@@ -209,11 +246,7 @@ export class OfflineTransfer {
       body.set(new Uint8Array(chunk), offset);
       offset += chunk.byteLength;
     }, true);
-    const decoded = util.TextDecoder.create('utf-8').decodeToString(body.subarray(0, offset));
-    const offline = sourceFromReply(decoded, kind, trackId, expected);
-    this.checkActive();
-    this.authorized = offline;
-    return offline;
+    return util.TextDecoder.create('utf-8').decodeToString(body.subarray(0, offset));
   }
 
   async run(source: OfflineSource, onChunk: (data: ArrayBuffer) => void, unmeteredOnly: boolean): Promise<void> {

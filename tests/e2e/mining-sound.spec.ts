@@ -18,7 +18,7 @@ const liveBuild = (mobile: boolean) => process.env.NEXT_PUBLIC_MINING_LIVE_DSP =
   (mobile && process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '0');
 const asset = /\/mining\/[01]-[0-9a-f]{64}\.wav$/;
 
-function probeWav(webAudio: boolean) {
+function probeWav(webAudio: boolean, clockMarkers = false, baseHz = 400) {
   const rate = webAudio ? 48000 : 8000;
   const samples = Buffer.alloc(44 + rate * 2 * 10);
   samples.write('RIFF');
@@ -35,8 +35,9 @@ function probeWav(webAudio: boolean) {
   samples.writeUInt32LE(samples.length - 44, 40);
   for (let i = 0; i < rate * 10; i++) {
     const angle = 2 * Math.PI * i / rate;
-    const probe = webAudio ? 7000 * Math.sin(7200 * angle) + 2200 * Math.sin(1900 * angle) : 0;
-    samples.writeInt16LE(Math.round(5000 * Math.sin(440 * angle) + probe), 44 + i * 2);
+    const probe = webAudio && !clockMarkers ? 7000 * Math.sin(7200 * angle) + 2200 * Math.sin(1900 * angle) : 0;
+    const hz = clockMarkers ? baseHz + 100 * Math.floor(i / rate) : 440;
+    samples.writeInt16LE(Math.round(5000 * Math.sin(hz * angle) + probe), 44 + i * 2);
   }
   return samples;
 }
@@ -135,7 +136,7 @@ test('three simultaneous playlist picks measure mobile PCM @mobile-lab', async (
   }
 });
 
-async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean } = {}) {
+async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean; clockMarkers?: boolean } = {}) {
   const { reportedLevel = 'hires', levelInferred = false, trackId, webAudio = false } = options;
   const catalog = trackId ? [{ ...tracks[0], id: trackId }] : tracks;
   const playlist = { id: 'p1', name: '声场', tracks: catalog };
@@ -156,9 +157,11 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
 
   // All ordinary catalog/provider traffic is stubbed. Mining descriptors and
   // immutable assets are actually served by the application's Next routes.
-  const samples = probeWav(webAudio);
+  const firstClip = probeWav(webAudio, options.clockMarkers);
+  const nextClip = options.clockMarkers ? probeWav(webAudio, true, 1800) : firstClip;
   let ordinaryUrl = '/ordinary-synthetic.wav';
-  const sampleRange = (range?: string) => {
+  const sampleRange = (url: string, range?: string) => {
+    const samples = url.includes('/track-202/') ? nextClip : firstClip;
     const r = range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = r ? Number(r[1]) : 0;
     const end = r?.[2] ? Math.min(Number(r[2]), samples.length - 1) : samples.length - 1;
@@ -173,14 +176,15 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
     // WebKit on Windows reads media in a separate process that can bypass page.route.
     const server = createServer((req, res) => {
       if (!/^\/(?:track-20[12]\/)?ordinary-synthetic\.wav$/.test(req.url ?? '')) { res.writeHead(404).end(); return; }
-      const { status, headers, body } = sampleRange(req.headers.range);
+      const { status, headers, body } = sampleRange(req.url!, req.headers.range);
       res.writeHead(status, headers).end(body);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     ordinaryUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + ordinaryUrl;
     page.once('close', () => { server.close(); server.closeAllConnections(); });
   } else {
-    await page.route('**/ordinary-synthetic.wav', route => route.fulfill(sampleRange(route.request().headers().range)));
+    await page.route('**/ordinary-synthetic.wav', route =>
+      route.fulfill(sampleRange(route.request().url(), route.request().headers().range)));
   }
   await page.route('**/api/**', route => {
     const p = new URL(route.request().url()).pathname;
@@ -192,7 +196,10 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
     if (p.endsWith('/search-assist')) return ok({ defaultKeyword: '夜', hotKeywords: [], suggestions: [] });
     if (p.includes('/playlist/')) return ok(playlist);
     if (p.endsWith('/quality-options')) return ok({ trackId: id, availableLevels: ['standard', 'exhigh', 'lossless', 'hires'], fallbackMap: {} });
-    if (p.endsWith('/play-url')) return ok({ trackId: id, url: ordinaryUrl, preview: false, ttlSeconds: 600, access: 'free', resolvedVia: 'primary', authorizationScope: 'authorized', ...(reportedLevel ? { level: reportedLevel, levelInferred } : {}) });
+    if (p.endsWith('/play-url')) {
+      const url = options.clockMarkers ? ordinaryUrl.replace('/ordinary-synthetic', '/track-' + id + '/ordinary-synthetic') : ordinaryUrl;
+      return ok({ trackId: id, url, preview: false, ttlSeconds: 600, access: 'free', resolvedVia: 'primary', authorizationScope: 'authorized', ...(reportedLevel ? { level: reportedLevel, levelInferred } : {}) });
+    }
     if (p.endsWith('/lyric')) return ok({ trackId: id, lines: [{ timeMs: 0, text: '起点' }, { timeMs: 5000, text: '中点' }] });
     if (p.endsWith('/insight')) return ok({ trackId: id, creators: [], alternatives: [] });
     if (p.includes('/scene/')) return ok({ tags: [], resources: [] });
@@ -202,8 +209,8 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
   return { ...log, ordinaryUrl };
 }
 
-async function play(page: Page) {
-  await page.goto('/#/playlist/p1');
+async function play(page: Page, trace = false) {
+  await page.goto(trace ? '/?playbackTrace=1#/playlist/p1' : '/#/playlist/p1');
   const start = page.getByRole('button', { name: '放上唱机' }).first();
   await start.evaluate(el => el.addEventListener('click', () => Reflect.set(window, 'clickAt', performance.now()), { once: true, capture: true }));
   await start.click();
@@ -241,9 +248,9 @@ for (const denied of ['guest', 'preview', 'restricted']) {
   });
 }
 
-test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', async ({ page, isMobile }) => {
+test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', async ({ page, isMobile }, info) => {
   test.skip(!isMobile);
-  const log = await prepare(page, { sound: 'original', eq: false }, { webAudio: true });
+  const log = await prepare(page, { quality: 'exhigh', sound: 'original', eq: false }, { webAudio: true, clockMarkers: true });
   await page.addInitScript(() => {
     const schedule = window.setTimeout.bind(window);
     const play = HTMLMediaElement.prototype.play;
@@ -264,7 +271,7 @@ test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', 
       return schedule(fn, ms, ...args);
     });
   });
-  await play(page);
+  await play(page, true);
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   await expect.poll(async () => (await mediaState(page))!.time).toBeGreaterThan(1);
   const volume = await page.evaluate(() => Reflect.get(window, 'playedMedia').volume);
@@ -272,15 +279,60 @@ test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', 
   expect((await graphEvidence(page)).contexts).toBe(0);
   const first = await mediaState(page);
   const wall = performance.now();
-  const pcm = await captureOutput(page, .5);
+  const pcm = await captureOutput(page, 3.2);
   expect(pcm.markers.every(m => m.rms > .01)).toBe(true);
+  // Each second has a unique tone. Exclude windows straddling a tone change.
+  const interior = pcm.markers.filter(m => m.mediaTime % 1 > .3 && m.mediaTime % 1 < .8);
+  const seconds = [...new Set(interior.map(m => Math.floor(m.mediaTime)))];
+  expect(seconds.length).toBeGreaterThanOrEqual(3);
+  expect(seconds).toEqual(seconds.map((_, i) => seconds[0] + i));
+  for (const m of interior) expect(Math.abs(m.hz - (400 + 100 * Math.floor(m.mediaTime)))).toBeLessThan(20);
+  expect(Math.abs(pcm.wallSeconds - pcm.outputSeconds)).toBeLessThan(.35);
   await page.waitForTimeout(700);
   const last = await mediaState(page);
-  expect(Math.abs(last!.time - first!.time - (performance.now() - wall) / 1000)).toBeLessThan(.35);
+  const wallMs = performance.now() - wall;
+  const mediaMs = (last!.time - first!.time) * 1000;
+  expect(Math.abs(mediaMs - wallMs)).toBeLessThan(350);
   await expect.poll(() => log.original.length, { timeout: 14000 }).toBe(2);
+  await expectPlaying(page, /track-202\/ordinary-synthetic.wav$/);
   await expect.poll(async () => (await mediaState(page))!.time).toBeLessThan(3);
+  const nextPcm = await captureOutput(page, .4);
+  expect(nextPcm.markers.every(m => m.rms > .01 && m.hz > 1750)).toBe(true);
   await visibility(page, false);
   expect((await mediaState(page))!.paused).toBe(false);
+  const snapshot = await page.evaluate(() => Reflect.get(window, 'miningPlaybackTrace')());
+  const rows = JSON.parse(snapshot).rows as { event: string; queueIndex: number; mediaMs: number }[];
+  expect(rows.filter(row => row.event === 'source-selected').map(row => row.queueIndex)).toEqual([0, 1]);
+  expect(rows.filter(row => row.event === 'ended')).toHaveLength(1);
+  expect(rows.some(row => row.event === 'natural-next')).toBe(true);
+  expect(rows.some(row => ['error', 'seek-request', 'unavailable-auto-skip'].includes(row.event))).toBe(false);
+  expect(snapshot).not.toContain('ordinary-synthetic');
+  await info.attach('ordinary-timeline', { contentType: 'application/json',
+    body: JSON.stringify({ environment: 'desktop Chromium, emulated visibility', rows,
+      wallMs: Math.round(wallMs), mediaMs: Math.round(mediaMs), pcm: pcm.markers, nextPcm: nextPcm.markers }) });
+});
+
+test('background before the play promise settles keeps the ordinary decoder audible', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  await prepare(page, { quality: 'exhigh', sound: 'original', eq: false }, { webAudio: true });
+  await page.addInitScript(() => {
+    const original = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      const playing = original.call(this);
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      // Delay only the page callback. The browser continues decoding the real fixture.
+      return playing.then(() => new Promise<void>(resolve => {
+        Reflect.set(window, 'releasePlayCallback', resolve);
+      }));
+    };
+  });
+  await play(page);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  const volume = await page.evaluate(() => Reflect.get(window, 'playedMedia').volume);
+  expect(volume).toBeCloseTo(.8, 2);
+  expect((await captureOutput(page, .5)).markers.every(m => m.rms > .01)).toBe(true);
+  await page.evaluate(() => Reflect.get(window, 'releasePlayCallback')());
 });
 
 test('processed playlist survives pause, seek, page visibility and natural next @mobile-lifecycle', async ({ page, isMobile }, info) => {

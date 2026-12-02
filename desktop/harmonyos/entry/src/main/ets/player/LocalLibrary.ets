@@ -99,7 +99,7 @@ export class LocalLibrary {
     this.player?.release();
     this.session.selectLocal(this.directory + '/' + name, name);
     this.player = new NativeAudio(new LocalEvents(report), this.directory + '/' + name, false,
-      (playing, position, duration) => this.session.update(playing, position, duration),
+      (playing, position, duration, buffering) => this.session.update(playing, position, duration, buffering),
       () => this.session.update(false, 0, 0));
     this.player.setVolume(this.requestedVolume);
     this.player.play();

@@ -103,6 +103,21 @@ test('requires exact site, track, level and HTTPS CDN before starting requests',
   assert.equal(h.calls.length, 0);
 });
 
+test('native member stream resolves the full track without granting a file', async () => {
+  const h = harness();
+  const grant = { ...response.data, offline: undefined, url: fresh.url, access: 'vip', authorizationScope: 'authorized' };
+  h.queue.push({ chunks: [json({ code: 0, data: grant })] });
+  assert.equal(await h.transfer.resolveMemberPlayback('42', 'lossless', 'auto'), fresh.url);
+  assert.match(h.calls[0].url, /42\/play-url\?level=lossless&unblockMode=auto$/);
+  await assert.rejects(h.transfer.run(fresh, () => {}, false), /unsupported_source/);
+  for (const invalid of [{ authorizationScope: 'guest' }, { preview: true }, { trackId: '41' },
+    { sourceTrackId: '41' }, { access: 'paid' }, { restrictionReason: 'restricted' },
+    { resolvedVia: 'grace' }, { url: 'https://media.example/sound' }]) {
+    h.queue.push({ chunks: [json({ code: 0, data: { ...grant, ...invalid } })] });
+    await assert.rejects(h.transfer.resolveMemberPlayback('42', 'lossless', 'auto'), /unsupported_source/);
+  }
+});
+
 test('rejects changed, unverified, paid, preview and alternative source responses', async () => {
   for (const change of [
     { trackId: '43' }, { sourceTrackId: '43' }, { preview: true }, { access: 'vip' },

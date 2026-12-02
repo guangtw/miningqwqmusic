@@ -217,11 +217,7 @@ final class NativeOfflineAudio {
                 for (JSONObject row : rows()) if ("cache".equals(row.optString("kind"))) erase(row);
                 return new JSONObject();
             case "offline-invalidate":
-                String trackId = request.getString("trackId");
-                cancelCacheGrants(trackId);
-                for (JSONObject row : rows()) {
-                    if (trackId.equals(row.optString("trackId")) && "cache".equals(row.optString("kind"))) erase(row);
-                }
+                invalidateTrackCache(request.getString("trackId"));
                 return new JSONObject();
             default:
                 throw new OfflineException("invalid_request");
@@ -238,6 +234,23 @@ final class NativeOfflineAudio {
 
     private void cancelCacheGrants(String trackId) {
         cancelCacheGrants(authorizing, trackId);
+    }
+
+    private void invalidateTrackCache(String trackId) throws IOException {
+        cancelCacheGrants(trackId);
+        for (JSONObject row : rows()) {
+            if (trackId.equals(row.optString("trackId")) && "cache".equals(row.optString("kind"))) erase(row);
+        }
+    }
+
+    // The service can reach wet output while the Activity and its WebView are asleep.
+    void renderedInService(String trackId) {
+        worker.execute(() -> {
+            try { invalidateTrackCache(trackId); }
+            catch (IOException | RuntimeException failure) {
+                android.util.Log.w("MiningPlayback", "Could not invalidate previous playback cache");
+            }
+        });
     }
 
     static void cancelCacheGrants(Map<String, JSONObject> grants, String trackId) {

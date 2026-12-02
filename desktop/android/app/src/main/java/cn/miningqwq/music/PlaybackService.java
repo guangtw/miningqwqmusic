@@ -52,6 +52,7 @@ public final class PlaybackService extends Service {
     Sources sources = MemberPlaybackSource::new;
     MediaSession.Token sessionToken() { return session.getSessionToken(); }
     private NativePcmPlayer pcm;
+    private NativeOfflineAudio playbackCache;
     private AudioManager audio;
     private AudioFocusRequest focus;
     private boolean heldFocus, resumeOnGain, mining;
@@ -73,13 +74,19 @@ public final class PlaybackService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        playbackCache = new NativeOfflineAudio(this);
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setOnAudioFocusChangeListener(this::focusChanged, handler).setWillPauseWhenDucked(true).build();
         pcm = new NativePcmPlayer(new NativePcmPlayer.Listener() {
-            @Override public void onRoute(String value) { route = value; publishNative(); }
+            @Override public void onRoute(String value) {
+                route = value;
+                if ("mining".equals(value) && queue.current() != null)
+                    playbackCache.renderedInService(queue.current().id);
+                publishNative();
+            }
             @Override public void onEnded() {
                 if (queue.next()) startSelected();
                 else stopNative();

@@ -3,7 +3,7 @@ import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
-export type PlaybackUpdate = (playing: boolean, position: number, duration: number) => void;
+export type PlaybackUpdate = (playing: boolean, position: number, duration: number, buffering?: boolean) => void;
 
 export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private player?: media.AVPlayer;
@@ -14,6 +14,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private requestedVolume: number = 1;
   private muted: boolean;
   private speed: number = 1;
+  private buffering: boolean = false;
   private handler: webview.NativeMediaPlayerHandler;
   private update: PlaybackUpdate;
   private onRelease: () => void;
@@ -45,6 +46,14 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
     }
     this.player = player;
     player.on('error', () => this.fail());
+    player.on('bufferingUpdate', (kind: media.BufferingInfoType) => {
+      if (this.released) return;
+      if (kind === media.BufferingInfoType.BUFFERING_START) this.buffering = true;
+      else if (kind === media.BufferingInfoType.BUFFERING_END) this.buffering = false;
+      else return;
+      if (this.wantsPlay && player.state === 'playing')
+        this.update(true, player.currentTime, player.duration, this.buffering);
+    });
     player.on('timeUpdate', (ms: number) => {
       if (!this.released) this.handler.handleTimeUpdate(ms / 1000);
     });
@@ -52,7 +61,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
       if (this.released) return;
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
-      this.update(player.state === 'playing', ms, player.duration);
+      this.update(player.state === 'playing', ms, player.duration, this.buffering);
     });
     player.on('audioInterrupt', (event: audio.InterruptEvent) => {
       if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
@@ -74,7 +83,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
       } else if (state === 'playing' || state === 'paused') {
         const playing = state === 'playing';
         this.handler.handleStatusChanged(playing ? webview.PlaybackStatus.PLAYING : webview.PlaybackStatus.PAUSED);
-        this.update(playing, player.currentTime, player.duration);
+        this.update(playing, player.currentTime, player.duration, this.buffering);
         if (playing && !this.wantsPlay) this.pause();
         if (!playing && this.wantsPlay) this.play();
       } else if (state === 'completed') {

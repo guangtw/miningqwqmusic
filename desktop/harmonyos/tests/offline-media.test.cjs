@@ -108,7 +108,8 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   const { NativeAudio } = loadEts('player/NativeAudio.ets', {
     '@kit.ArkWeb': { webview: { NetworkState: { LOADING: 0, IDLE: 1 }, ReadyState: { HAVE_ENOUGH_DATA: 4 } } },
     '@kit.AudioKit': { audio: { StreamUsage: { STREAM_USAGE_MUSIC: 1 } } },
-    '@kit.MediaKit': { media: { createAVPlayer: () => new Promise(resolve => { finishCreation = resolve; }) } },
+    '@kit.MediaKit': { media: { BufferingInfoType: { BUFFERING_START: 1, BUFFERING_END: 2 },
+      createAVPlayer: () => new Promise(resolve => { finishCreation = resolve; }) } },
     '@kit.CoreFileKit': { fileIo: { closeSync(file) { closed.push(file.fd); } } }
   });
   const handler = new Proxy({}, { get: () => () => {} });
@@ -132,7 +133,14 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   active.seek(-2);
   assert.deepEqual(seeks, [4250, 20000]);
   callbacks.get('seekDone')(19970);
-  assert.deepEqual(updates.at(-1), [false, 19970, 20000]);
+  assert.deepEqual(updates.at(-1), [false, 19970, 20000, false]);
+  player.state = 'playing';
+  player.currentTime = 19970;
+  active.play();
+  callbacks.get('bufferingUpdate')(1);
+  assert.deepEqual(updates.at(-1), [true, 19970, 20000, true]);
+  callbacks.get('bufferingUpdate')(2);
+  assert.deepEqual(updates.at(-1), [true, 19970, 20000, false]);
   active.release();
   await new Promise(setImmediate);
   assert.deepEqual(closed, [17, 18]);

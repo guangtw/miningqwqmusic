@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, realpath, type FileHandle } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { failure, success } from "@/src/lib/api-response";
 import { createTraceId } from "@/src/lib/trace";
@@ -40,12 +40,32 @@ function inside(root: string, file: string) {
   return file === root || file.startsWith(root + path.sep);
 }
 
+async function openCatalogFile(name: string) {
+  if (process.platform !== "win32") return open(name, READ_FLAGS);
+  // Windows does not enforce O_NOFOLLOW on open. Check the directory
+  // entry before and after opening, and require the same regular file.
+  const before = await lstat(name, { bigint: true });
+  if (!before.isFile()) throw unavailable();
+  const file = await open(name, constants.O_RDONLY);
+  try {
+    const current = await lstat(name, { bigint: true });
+    const opened = await file.stat({ bigint: true });
+    if (!current.isFile() || !opened.isFile() ||
+        before.dev !== opened.dev || before.ino !== opened.ino ||
+        current.dev !== opened.dev || current.ino !== opened.ino) throw unavailable();
+    return file;
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
 async function readGrant(id: string, eq: boolean) {
   const configured = process.env.MINING_RENDER_DIR;
   if (!configured || !path.isAbsolute(configured) || !/^[0-9]{1,20}$/.test(id)) throw unavailable();
   const root = await realpath(configured);
   if (inside(path.resolve("public"), root) || inside(path.resolve(".next/static"), root)) throw unavailable();
-  const manifest = await open(path.join(root, id + "-" + Number(eq) + ".json"), READ_FLAGS);
+  const manifest = await openCatalogFile(path.join(root, id + "-" + Number(eq) + ".json"));
   try {
     const info = await manifest.stat();
     if (!info.isFile() || info.size < 1 || info.size > 4096) throw unavailable();
@@ -95,7 +115,7 @@ async function verifiedDigest(file: FileHandle, identity: string, size: number) 
 async function openAsset(id: string, eq: boolean, expectedHash?: string): Promise<Asset> {
   const { grant, root } = await readGrant(id, eq);
   if (expectedHash && grant.sha256 !== expectedHash) throw unavailable();
-  const file = await open(path.join(root, grant.sha256 + ".wav"), READ_FLAGS);
+  const file = await openCatalogFile(path.join(root, grant.sha256 + ".wav"));
   try {
     const info = await file.stat({ bigint: true });
     const size = 44 + FRAME_BYTES * grant.frames;

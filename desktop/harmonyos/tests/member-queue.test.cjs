@@ -23,16 +23,32 @@ function rig() {
     './LocalEvents': {LocalEvents: class {constructor(call){this.call=call;}}},
     './NativeAudio': {NativeAudio: class {
       constructor(events,url){this.events=events; this.url=url; players.push(this);}
+      positionMs(fallback){return this.measuredMs ?? fallback;}
       play(){this.playing=true;} pause(){this.playing=false;} seek(seconds){this.position=seconds;} release(){this.released=true;} setVolume(v){this.volume=v;}
     }}
   };
   const ctx={module:{exports:{}},require:k=>deps[k] || assert.fail(k)};
   const src=fs.readFileSync(path.join(__dirname,'../entry/src/main/ets/player/MemberQueue.ets'),'utf8');
   vm.runInNewContext(transformSync(src,{format:'cjs',loader:'ts'}).code,ctx);
-  const queue=new ctx.module.exports.MemberQueue({update(){},memberTitle(){}});
+  const metadata = [];
+  const queue=new ctx.module.exports.MemberQueue({update(){},memberTrack(track){metadata.push(track);}});
   const start=(extra={})=>queue.start({tracks:[{id:'11',title:'A'},{id:'12',title:'B'}],index:0,position:1200,quality:'exhigh',mode:'auto',volume:0.4,repeat:'order',...extra});
-  return {queue,players,start,resolutions,pending,delay(){delay=true;},revoke(){cookie='';}};
+  return {queue,players,start,resolutions,pending,metadata,delay(){delay=true;},revoke(){cookie='';}};
 }
+test('the system card follows native queue metadata and the foreground receives the decoder clock', async () => {
+  const h = rig();
+  const tracks = ['11', '12'].map(id => ({id, title:'Title ' + id, artist:'Artist ' + id, album:'Album', cover:'https://fixture.invalid/' + id}));
+  await h.start({tracks});
+  h.queue.command('nexttrack', 0);
+  await new Promise(setImmediate);
+  assert.deepEqual(h.metadata, tracks);
+  const decoder = h.players.at(-1);
+  decoder.events.call('position', 0);
+  decoder.measuredMs = 106059;
+  const cursor = h.queue.take();
+  assert.equal(cursor.id, '12');
+  assert.equal(cursor.position, 106059);
+});
 test('native queue resolves and advances without a page, system controls and returning cursor',async()=>{
   const h=rig();await h.start();
   assert.equal(h.players[0].position,1.2);

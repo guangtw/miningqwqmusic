@@ -1,4 +1,4 @@
-import { MemberQueue } from './MemberQueue';
+import { MemberQueue, QueueTrack } from './MemberQueue';
 import { BusinessError } from '@kit.BasicServicesKit';
 import type { NativeAudio } from './NativeAudio';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
@@ -61,8 +61,13 @@ export class SystemSession {
   private playbackRevision: number = 0;
 
   member: MemberQueue;
-  memberTitle(title: string): void {
-    this.metadataChanged(JSON.stringify({ title: title, artist: '', album: '', cover: '', lyric: '' }));
+  memberTrack(track: QueueTrack): void {
+    const previous = this.track;
+    const same = previous?.title === track.title && (!track.artist || previous.artist === track.artist)
+      && (!track.album || previous.album === track.album);
+    this.applyMetadata({ title: track.title, artist: track.artist || (same ? previous?.artist : '') || '',
+      album: track.album || (same ? previous?.album : '') || '',
+      cover: track.cover || (same ? previous?.cover : '') || '', lyric: same ? previous?.lyric || '' : '' });
   }
   private packaged: boolean;
 
@@ -115,6 +120,20 @@ export class SystemSession {
     }
   }
 
+  async finishHandoff(revision: number): Promise<number> {
+    if (!this.controller || !Number.isSafeInteger(revision) || revision <= 0) return -1;
+    // ArkWeb may already be asleep. Native playback must be able to start independently.
+    let timer = -1;
+    try {
+      const result = await Promise.race<string>([
+        this.controller.runJavaScript('window.miningFinishHandoff?.(' + revision + ') ?? -1'),
+        new Promise<string>((resolve) => { timer = setTimeout(() => resolve('-1'), 200); })
+      ]);
+      return Number(result);
+    } catch { return -1; }
+    finally { if (timer >= 0) clearTimeout(timer); }
+  }
+
   private async stopBackground(): Promise<void> {
     if (!this.background) return;
     try { await backgroundTaskManager.stopBackgroundRunning(this.context); }
@@ -139,11 +158,15 @@ export class SystemSession {
   }
 
   metadataChanged(json: string): void {
-    if (this.closed || typeof json !== 'string' || json.length > 32000) return;
+    if (this.closed || this.member.active() || typeof json !== 'string' || json.length > 32000) return;
     let next: TrackInfo;
     try { next = JSON.parse(json) as TrackInfo; } catch { return; }
     if (!next || typeof next.title !== 'string' || !next.title || typeof next.cover !== 'string' ||
       typeof next.artist !== 'string' || typeof next.album !== 'string' || typeof next.lyric !== 'string') return;
+    this.applyMetadata(next);
+  }
+
+  private applyMetadata(next: TrackInfo): void {
     if (this.packaged) next.cover = '';
     const old = this.track;
     const changed = !old || next.title !== old.title || next.album !== old.album ||

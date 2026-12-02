@@ -11,6 +11,8 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private released: boolean = false;
   private wantsPlay: boolean = false;
   private pendingSeek: number = -1;
+  private seekingMs: number = -1;
+  private handoffPosition?: () => Promise<number>;
   private requestedVolume: number = 1;
   private muted: boolean;
   private speed: number = 1;
@@ -20,7 +22,9 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private onRelease: () => void;
 
   constructor(handler: webview.NativeMediaPlayerHandler, source: string, muted: boolean,
-    update: PlaybackUpdate, onRelease: () => void, headers: Record<string, string> = {}, localFile?: fs.File) {
+    update: PlaybackUpdate, onRelease: () => void, headers: Record<string, string> = {}, localFile?: fs.File,
+    handoffPosition?: () => Promise<number>) {
+    this.handoffPosition = handoffPosition;
     this.localFile = localFile;
     this.handler = handler;
     this.muted = muted;
@@ -59,6 +63,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
     });
     player.on('seekDone', (ms: number) => {
       if (this.released) return;
+      this.seekingMs = -1;
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
       const starting = this.wantsPlay && player.state === 'prepared';
@@ -68,7 +73,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
       if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
         event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) this.pause();
     });
-    player.on('stateChange', (state: media.AVPlayerState) => {
+    player.on('stateChange', async (state: media.AVPlayerState) => {
       if (this.released) return;
       if (state === 'initialized') {
         player.audioRendererInfo = { usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0 };
@@ -78,6 +83,12 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
         this.handler.handleNetworkStateChanged(webview.NetworkState.IDLE);
         this.handler.handleReadyStateChanged(webview.ReadyState.HAVE_ENOUGH_DATA);
         this.applyVolume();
+        if (this.handoffPosition) {
+          const position = await this.handoffPosition();
+          if (this.released) return;
+          if (Number.isFinite(position) && position >= 0) this.pendingSeek = position / 1000;
+          this.handoffPosition = undefined;
+        }
         if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
         if (this.speed !== 1) this.setPlaybackRate(this.speed);
         if (this.wantsPlay) this.play();
@@ -131,8 +142,16 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
     this.pendingSeek = -1;
     this.handler.handleSeeking();
     const ms = Math.round(seconds * 1000);
+    this.seekingMs = ms;
     const duration = this.player?.duration ?? 0;
     this.player?.seek(duration > 0 ? Math.min(duration, ms) : ms);
+  }
+
+  positionMs(fallback: number): number {
+    if (this.pendingSeek >= 0) return this.pendingSeek * 1000;
+    if (this.seekingMs >= 0) return this.seekingMs;
+    const position = this.player?.currentTime;
+    return this.ready() && position !== undefined && Number.isFinite(position) && position >= 0 ? position : fallback;
   }
 
   private applyVolume(): void {

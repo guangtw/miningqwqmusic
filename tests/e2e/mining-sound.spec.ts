@@ -942,6 +942,31 @@ test('member queue keeps its native song and cursor across overlapping resume no
   await expect(page.locator('footer.player [role="slider"][aria-label="播放进度"]')).toHaveAttribute('aria-valuenow', '3750');
 });
 
+test('Harmony keeps playing until the replacement is ready and resumes the same decoder at the native cursor', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  await prepare(page, { quality: 'hires', sound: 'original', eq: false }, { clockMarkers: true });
+  await page.addInitScript(() => {
+    Reflect.set(window, 'MiningMemberQueue', { version: 1, trackMetadata: true, preparedHandoff: true,
+      async start(data: object) { Reflect.set(window, 'deviceRequest', data); },
+      async take() {
+        return Reflect.get(window, 'deviceRequest') ? { id: '201', index: 0, position: 5500, playing: true } : { id: '' };
+      }, async stop() {} });
+  });
+  await play(page);
+  await expectPlaying(page, /track-201\/ordinary-synthetic.wav$/);
+  await visibility(page, true);
+  expect((await mediaState(page))?.paused).toBe(false);
+  const handoff = await page.evaluate(() => {
+    const request = Reflect.get(window, 'deviceRequest');
+    return { track: request.tracks[0], position: Reflect.get(window, 'miningFinishHandoff')(request.handoff) };
+  });
+  expect(handoff.track).toMatchObject({ title: '第一段标记', artist: '测试', album: '合成音频' });
+  expect(handoff.position).toBeGreaterThan(0);
+  expect((await mediaState(page))?.paused).toBe(true);
+  await visibility(page, false);
+  await expect.poll(async () => { const state = await mediaState(page); return state && !state.paused && state.time >= 5.5; }).toBe(true);
+});
+
 test('released Harmony online bridge reveals Mining and restores its preference after the handshake', async ({ page, baseURL, isMobile }) => {
   test.skip(lab || !isMobile);
   await prepare(page, { quality: 'hires', sound: 'mining', eq: false }, { webAudio: true });

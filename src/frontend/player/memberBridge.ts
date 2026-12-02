@@ -2,6 +2,8 @@ export interface MemberCursor { id: string; index: number; position: number; pla
 interface MemberBridge {
   version: number;
   wetCache?: boolean;
+  trackMetadata?: boolean;
+  preparedHandoff?: boolean;
   start(data: object): Promise<void>;
   take(): Promise<MemberCursor>;
   stop(): Promise<void>;

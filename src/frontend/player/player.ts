@@ -552,8 +552,17 @@ async function restoreMemberQueue() {
   } else {
     const q = get().queue;
     const index = q[cursor.index]?.id === cursor.id ? cursor.index : q.findIndex(t => t.id === cursor.id);
-    if (index >= 0 && Number.isFinite(cursor.position))
-      await resolveAndPlay(index, { startAt: cursor.position, autoplay: cursor.playing });
+    if (index < 0 || !Number.isFinite(cursor.position) || cursor.position < 0) return;
+    if (wasHanded && index === get().index && loaded?.id === cursor.id && !expiringSoon() &&
+        audio.readyState >= 1 && audio.getAttribute('src')) {
+      intendedPlaying = cursor.playing;
+      audio.currentTime = cursor.position / 1000;
+      set({ position: cursor.position, playing: false, loading: cursor.playing });
+      if (cursor.playing) await softPlay();
+      else audio.pause();
+      return;
+    }
+    await resolveAndPlay(index, { startAt: cursor.position, autoplay: cursor.playing, nativeResume: true });
   }
 }
 function handoffMemberQueue(): boolean {
@@ -569,12 +578,28 @@ function handoffMemberQueue(): boolean {
   cancelPreparation();
   pendingEqStart = null;
   const position = audio.currentTime * 1000;
-  const starting = bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256), durationMs: Math.max(0, Math.round(t.durationMs || 0)) })),
+  if (bridge.preparedHandoff) {
+    // The trusted shell calls this only after its replacement AVPlayer is prepared.
+    let finished = false;
+    Reflect.set(window, 'miningFinishHandoff', (request: number) => {
+      if (finished || request !== revision || handoffRevision !== revision || loadToken !== token || !document.hidden) return -1;
+      finished = true;
+      const cursor = audio.currentTime * 1000;
+      audio.pause();
+      return Number.isFinite(cursor) ? cursor : position;
+    });
+  }
+  const starting = bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256), durationMs: Math.max(0, Math.round(t.durationMs || 0)),
+    ...(bridge.trackMetadata ? { artist: t.artists.map(a => a.name).join(' / ').slice(0, 192),
+      album: t.album?.name?.slice(0, 192) ?? '', cover: (coverOf(t) ?? '').replace(/^http:\/\//i, 'https://').slice(0, 1024) } : {}) })),
     index: s.index, position, repeat: s.mode, quality: s.level ?? loaded.quality, mode: s.unblockMode,
-    volume: s.muted ? 0 : s.volume, ...(bridge.wetCache === true && liveMiningSelected() ? { mining: true } : {}) });
-  // Dispatch native ownership first, so the page's pause cannot tear down the new session.
-  audio.pause();
-  void starting.catch(() => {
+    volume: s.muted ? 0 : s.volume, ...(bridge.preparedHandoff ? { handoff: revision } : {}),
+    ...(bridge.wetCache === true && liveMiningSelected() ? { mining: true } : {}) });
+  // Keep the outgoing decoder audible during the native authorization and source lookup.
+  // A foreground return or a user action can supersede this request before it acknowledges.
+  void starting.then(() => {
+    if (!bridge.preparedHandoff && token === loadToken && revision === handoffRevision && document.hidden) audio.pause();
+  }).catch(() => {
     if (token !== loadToken || revision !== handoffRevision) return;
     handedLoad = -1;
     if (!intendedPlaying) return;
@@ -710,7 +735,7 @@ async function resolveAndPlay(
   index: number,
   opts: {
     autoplay?: boolean; resumeAt?: number; startAt?: number; skipped?: number; remote?: boolean;
-    miningFallback?: string; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
+    miningFallback?: string; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry; nativeResume?: boolean;
   } = {},
 ): Promise<void> {
   const { queue } = get();
@@ -781,7 +806,8 @@ async function resolveAndPlay(
     const ordinary = (requestSignal: AbortSignal) => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal,
       !mining && allowOffline, opts.offlineEntry);
     let playback: PlaybackLoad;
-    if (mining) {
+    const preloadCursor = opts.nativeResume && pendingLoad.position > 0;
+    if (mining || preloadCursor) {
       mining = false; // Both lookups failing is an ordinary source failure, with no second request.
       const first = await firstMiningSource(track.id, getSettings().eq, signal,
         requestSignal => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal, allowOffline));
@@ -817,7 +843,7 @@ async function resolveAndPlay(
         (src.resolvedVia === 'primary' || src.resolvedVia === 'unblock'),
       cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
     if (spatial && nativeBackground()) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
-    if (!mining) audio.src = src.url;
+    if (!mining && !preloadCursor) audio.src = src.url;
     if (mining) set({ duration: src.durationMs!, mining: 'ready', activeMiningEq: getSettings().eq });
     const alignRemote = () => {
       if (!remoteTarget || token !== loadToken) return;

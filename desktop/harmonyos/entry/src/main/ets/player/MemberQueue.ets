@@ -7,7 +7,7 @@ import { LocalEvents } from './LocalEvents';
 import { NativeAudio } from './NativeAudio';
 import type { SystemSession } from './SystemSession';
 
-export interface QueueTrack { id: string; title: string; }
+export interface QueueTrack { id: string; title: string; artist?: string; album?: string; cover?: string; durationMs?: number; }
 export interface QueueRequest {
   tracks: QueueTrack[];
   index: number;
@@ -17,6 +17,7 @@ export interface QueueRequest {
   volume: number;
   repeat: string;
   mining?: boolean;
+  handoff?: number;
 }
 export class QueuePosition {
   id: string = '';
@@ -52,7 +53,10 @@ export class MemberQueue {
     if (!input || !Array.isArray(input.tracks) || !input.tracks.length || input.tracks.length > 200 ||
       !Number.isInteger(input.index) || input.index < 0 || input.index >= input.tracks.length ||
       input.tracks.some((t: QueueTrack) => !t || !/^[1-9][0-9]{0,19}$/.test(t.id) ||
-        typeof t.title !== 'string' || t.title.length > 256) || !validOfflineQuality(input.quality) ||
+        typeof t.title !== 'string' || t.title.length > 256 ||
+        (t.artist !== undefined && (typeof t.artist !== 'string' || t.artist.length > 192)) ||
+        (t.album !== undefined && (typeof t.album !== 'string' || t.album.length > 192)) ||
+        (t.cover !== undefined && (typeof t.cover !== 'string' || t.cover.length > 1024))) || !validOfflineQuality(input.quality) ||
       !['auto', 'force_on', 'force_off'].includes(input.mode) || !['order', 'one', 'loop'].includes(input.repeat) ||
       !Number.isFinite(input.position) || input.position < 0 || !Number.isFinite(input.volume) ||
       input.volume < 0 || input.volume > 1) throw new Error('invalid_request');
@@ -78,6 +82,7 @@ export class MemberQueue {
 
   take(): QueuePosition {
     const result = this.active() && this.sessionMatches() ? this.cursor : new QueuePosition();
+    if (result.id && this.player) result.position = this.player.positionMs(result.position);
     if (this.active()) this.session.update(false, result.position, 0);
     this.clearPlayer();
     this.request = undefined;
@@ -104,9 +109,9 @@ export class MemberQueue {
     this.cursor.playing = true;
     const transfer = new OfflineTransfer(OFFLINE_ORIGIN);
     this.transfer = transfer;
-    this.session.update(true, position, 0, true);
-    this.session.memberTitle(track.title);
-    try { await this.open(transfer, q, track, token); } catch {
+    this.session.memberTrack(track);
+    this.session.update(true, position, track.durationMs && Number.isFinite(track.durationMs) ? Math.max(0, track.durationMs) : 0, true);
+    try { await this.open(transfer, q, track, token, initial); } catch {
       if (token !== this.serial) return;
       this.cursor.playing = false;
       this.session.update(false, this.cursor.position, 0);
@@ -114,25 +119,25 @@ export class MemberQueue {
     }
   }
 
-  private async open(transfer: OfflineTransfer, q: QueueRequest, track: QueueTrack, token: number): Promise<void> {
+  private async open(transfer: OfflineTransfer, q: QueueRequest, track: QueueTrack, token: number, initial: boolean): Promise<void> {
     if (memberCookie() !== this.cookie) throw new Error('interrupted');
     const address = await transfer.resolveMemberPlayback(track.id, q.quality, q.mode, q.mining === true && !!this.renderer);
     if (token !== this.serial) return;
     if (memberCookie() !== this.cookie) throw new Error('interrupted');
-    this.playSource(address, token, q);
+    this.playSource(address, token, q, undefined, initial ? q.handoff : undefined);
     if (!this.renderer || q.mining !== true) return;
     const valid = (): boolean => token === this.serial && this.sessionMatches();
-    this.prepareWet(address, track, q, transfer, token, valid).catch(() => {});
+    this.prepareWet(address, track, q, transfer, token, valid, initial ? q.handoff : undefined).catch(() => {});
   }
 
   private async prepareWet(address: string, track: QueueTrack, q: QueueRequest, transfer: OfflineTransfer,
-    token: number, valid: () => boolean): Promise<void> {
+    token: number, valid: () => boolean, handoff?: number): Promise<void> {
     if (!this.renderer) return;
     const wet = await this.renderer.prepare(track.id, transfer, this.cookie, q.quality, q.mode, valid).catch(() => undefined);
     if (!wet) { if (token === this.serial) this.ordinaryOnly = true; return; }
     if (!valid() || !this.cursor.playing || q.volume <= 0) { fs.closeSync(wet.file); wet.cancel(); return; }
     this.wet = wet;
-    this.playSource(address, token, q, wet);
+    this.playSource(address, token, q, wet, handoff);
   }
 
   private async resumeOrdinary(q: QueueRequest, token: number): Promise<void> {
@@ -156,7 +161,7 @@ export class MemberQueue {
     }
   }
 
-  private playSource(address: string, token: number, q: QueueRequest, wet?: PreparedWet): void {
+  private playSource(address: string, token: number, q: QueueRequest, wet?: PreparedWet, handoff?: number): void {
     const revision = ++this.outputRevision;
     this.player?.release();
     let confirmed = false;
@@ -198,7 +203,7 @@ export class MemberQueue {
     });
     this.player = new NativeAudio(events, address, false, (playing, pos, duration, buffering) => {
       if (token === this.serial && revision === this.outputRevision) this.session.update(playing, pos, duration, buffering);
-    }, () => {}, {}, wet?.file);
+    }, () => {}, {}, wet?.file, handoff ? () => this.session.finishHandoff(handoff) : undefined);
     this.player.setVolume(q.volume);
     if (this.cursor.position > 0) this.player.seek(this.cursor.position / 1000);
     if (this.cursor.playing) this.player.play();

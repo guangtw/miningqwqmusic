@@ -1,5 +1,5 @@
 import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability, ApiQualityLevel } from "@/src/lib/music/quality";
-import { offlineAudioSource } from "@/src/lib/music/offline-audio";
+import { officialAudioHttpsUrl, offlineAudioSource } from "@/src/lib/music/offline-audio";
 import { AppError, isUpstreamBackpressure } from "@/src/lib/errors";
 import { fetchWithRetry } from "@/src/lib/http";
 import { getMusicRequestCoordinator, MusicRequestCoordinator } from "@/src/lib/music/request-coordinator";
@@ -454,6 +454,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     const entry = topData ?? pickFromCandidate(result.data) ?? (asString(payload.url) ? pickFromCandidate(payload) : null);
     if (entry) return {
       ...entry,
+      url: officialAudioHttpsUrl(entry.url) ?? entry.url,
       level: parseApiQualityLevel(entry.level) ?? parseApiQualityLevel(asString(result.level)) ?? parseApiQualityLevel(asString(payload.level)),
       br: asNumber(entry.br) ?? asNumber(result.br) ?? asNumber(payload.br),
       time: asNumber(entry.time) ?? asNumber(result.time) ?? asNumber(payload.time),

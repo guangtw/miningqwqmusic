@@ -675,6 +675,17 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(fetchMock.mock.calls.at(-1)![1]?.method).toBe("HEAD");
   });
 
+  it("uses HTTPS for the official CDN file it verifies and returns to the player", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["unm"] });
+    const fetchMock = mockPlaySourceFetch([
+      jsonResponse({ data: [{ url: "https://cdn.test/preview.mp3", time: 30000 }] }),
+      jsonResponse({ data: "http://m801.music.126.net/recording.flac?signature=abc", level: "lossless" })
+    ]);
+    const url = "https://m801.music.126.net/recording.flac?signature=abc";
+    await expect(adapter.getPlaySource("108485", { level: "exhigh" })).resolves.toMatchObject({ url, level: "lossless" });
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input) === url && init?.method === "HEAD")).toBe(true);
+  });
+
   it("preserves an explicit unblock quality report over the requested tier", async () => {
     const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["unm"] });
     mockPlaySourceFetch([

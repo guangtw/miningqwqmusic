@@ -11,6 +11,16 @@ export function requestsOfflineAudio(value: string | null) {
   return value === "v1" || value === "android" || value === "harmonyos" || value === "windows";
 }
 
+export function officialAudioHttpsUrl(value?: string | null): string | undefined {
+  if (!value) return;
+  let url: URL;
+  try { url = new URL(value); } catch { return; }
+  if (!["http:", "https:"].includes(url.protocol) || url.port || url.username || url.password || url.hash ||
+      !url.hostname.endsWith(".music.126.net")) return;
+  url.protocol = "https:";
+  return url.href;
+}
+
 export function offlineAudioSource(trackId: string, source: {
   id?: string;
   url?: string | null;
@@ -29,10 +39,6 @@ export function offlineAudioSource(trackId: string, source: {
       !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_BYTES ||
       !Number.isSafeInteger(durationMs) || durationMs <= 0) return;
 
-  let url: URL;
-  try { url = new URL(source.url); } catch { return; }
-  if (!["http:", "https:"].includes(url.protocol) || url.port || url.username || url.password || url.hash ||
-      !url.hostname.endsWith(".music.126.net")) return;
-  url.protocol = "https:";
-  return { url: url.href, mime, bytes, level, md5, durationMs };
+  const url = officialAudioHttpsUrl(source.url);
+  if (url) return { url, mime, bytes, level, md5, durationMs };
 }

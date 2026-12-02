@@ -18,9 +18,9 @@ const liveBuild = (mobile: boolean) => process.env.NEXT_PUBLIC_MINING_LIVE_DSP =
   (mobile && process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '0');
 const asset = /\/mining\/[01]-[0-9a-f]{64}\.wav$/;
 
-function probeWav(webAudio: boolean, clockMarkers = false, baseHz = 400) {
+function probeWav(webAudio: boolean, clockMarkers = false, baseHz = 400, seconds = 10) {
   const rate = webAudio ? 48000 : 8000;
-  const samples = Buffer.alloc(44 + rate * 2 * 10);
+  const samples = Buffer.alloc(44 + rate * 2 * seconds);
   samples.write('RIFF');
   samples.writeUInt32LE(samples.length - 8, 4);
   samples.write('WAVEfmt ', 8);
@@ -33,7 +33,7 @@ function probeWav(webAudio: boolean, clockMarkers = false, baseHz = 400) {
   samples.writeUInt16LE(16, 34);
   samples.write('data', 36);
   samples.writeUInt32LE(samples.length - 44, 40);
-  for (let i = 0; i < rate * 10; i++) {
+  for (let i = 0; i < rate * seconds; i++) {
     const angle = 2 * Math.PI * i / rate;
     const probe = webAudio && !clockMarkers ? 7000 * Math.sin(7200 * angle) + 2200 * Math.sin(1900 * angle) : 0;
     const hz = clockMarkers ? baseHz + 100 * Math.floor(i / rate) : 440;
@@ -136,9 +136,11 @@ test('three simultaneous playlist picks measure mobile PCM @mobile-lab', async (
   }
 });
 
-async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean; clockMarkers?: boolean } = {}) {
+async function prepare(page: Page, settings: Record<string, unknown>, options: { reportedLevel?: string | null; levelInferred?: boolean; trackId?: string; webAudio?: boolean; clockMarkers?: boolean; queueLength?: number; seconds?: number } = {}) {
   const { reportedLevel = 'hires', levelInferred = false, trackId, webAudio = false } = options;
-  const catalog = trackId ? [{ ...tracks[0], id: trackId }] : tracks;
+  const catalog = options.queueLength ? Array.from({ length: options.queueLength }, (_, i) => ({
+    ...tracks[i % 2], id: String(201 + i), durationMs: (options.seconds ?? 10) * 1000,
+  })) : trackId ? [{ ...tracks[0], id: trackId }] : tracks;
   const playlist = { id: 'p1', name: '声场', tracks: catalog };
   const log = { resolver: [] as string[], original: [] as string[], localDSP: [] as string[] };
   await page.context().route('**/*', route => {
@@ -157,7 +159,7 @@ async function prepare(page: Page, settings: Record<string, unknown>, options: {
 
   // All ordinary catalog/provider traffic is stubbed. Mining descriptors and
   // immutable assets are actually served by the application's Next routes.
-  const firstClip = probeWav(webAudio, options.clockMarkers);
+  const firstClip = probeWav(webAudio, options.clockMarkers, 400, options.seconds);
   const nextClip = options.clockMarkers ? probeWav(webAudio, true, 1800) : firstClip;
   let ordinaryUrl = '/ordinary-synthetic.wav';
   const sampleRange = (url: string, range?: string) => {
@@ -968,14 +970,18 @@ test('Harmony keeps playing until the replacement is ready and resumes the same 
   await expect.poll(async () => { const state = await mediaState(page); return state && !state.paused && state.time >= 5.5; }).toBe(true);
 });
 
-test('released Harmony online bridge reveals Mining and restores its preference after the handshake', async ({ page, baseURL, isMobile }) => {
-  test.skip(lab || !isMobile);
-  await prepare(page, { quality: 'hires', sound: 'mining', eq: false }, { webAudio: true });
+async function serveTrustedCandidate(page: Page, baseURL: string | undefined) {
   // Run the local candidate under the trusted document origin, with every API fixture intercepted.
   await page.context().route('https://echo.miningqwq.cn/**', async route => {
     const url = new URL(route.request().url());
     await route.fulfill({ response: await route.fetch({ url: new URL(url.pathname + url.search, baseURL).href }) });
   });
+}
+
+test('released Harmony online bridge reveals Mining and restores its preference after the handshake', async ({ page, baseURL, isMobile }) => {
+  test.skip(lab || !isMobile);
+  await prepare(page, { quality: 'hires', sound: 'mining', eq: false }, { webAudio: true, seconds: 30 });
+  await serveTrustedCandidate(page, baseURL);
   await page.addInitScript(() => {
     Reflect.set(window, 'miningArkPcm', true);
     Reflect.set(window, 'recordStoreMedia', { ownsNativeAudio: () => false });
@@ -1001,8 +1007,156 @@ test('released Harmony online bridge reveals Mining and restores its preference 
   await expect.poll(async () => {
     const { activeBound, wetMix, rms } = await graphEvidence(page);
     return activeBound && wetMix === 1 && rms > .001;
-  }).toBe(true);
+  }, { timeout: 15000 }).toBe(true);
   await visibility(page, true);
   expect(await page.evaluate(() => Reflect.get(window, 'requestedMiningQueue'))).toBe(true);
   expect((await mediaState(page))?.paused).toBe(true);
+});
+
+for (const shell of ['Harmony', 'Android'] as const) {
+  test(
+    shell + ' Home at 1:56 keeps all 754 songs, the actual output badge and the decoder cursor',
+    async ({ page, baseURL, isMobile }) => {
+      test.skip(!isMobile);
+      test.setTimeout(60000);
+      await prepare(
+        page,
+        { quality: 'hires', sound: 'mining', eq: true },
+        { webAudio: true, queueLength: 754, seconds: 130 },
+      );
+      await serveTrustedCandidate(page, baseURL);
+      if (shell === 'Android') {
+        // Exercise the shipped shell bridge, including its capability handshake and route notifications.
+        await page.addInitScript({
+          content:
+            `
+      window.MiningAndroid = { postMessage(text) {
+        const message = JSON.parse(text);
+        let data;
+        if (message.type === 'native-playback-capabilities') {
+          data = {version:1, nativePlayback:true, eq:true, mining:true, backgroundQueue:true};
+        } else if (message.action === 'member-start') {
+          window.deviceRequest = message;
+        } else if (message.action === 'member-take') {
+          data = window.deviceRequest ? {id:'201',index:0,route:'dry',position:120113,playing:true} : {id:''};
+        }
+        if (message.ack) queueMicrotask(() => this.onmessage({data:JSON.stringify({
+          ack:message.ack, ok: !message.type.startsWith('offline-'), data
+        })}));
+      }};
+    ` + (await readFile('desktop/android/app/src/main/assets/android-shell.js', 'utf8')),
+        });
+      } else
+        await page.addInitScript(() => {
+          Reflect.set(window, 'miningArkPcm', true);
+          Reflect.set(window, 'recordStoreMedia', { ownsNativeAudio: () => false });
+          Reflect.set(window, 'MiningMemberQueue', {
+            version: 1,
+            maxTracks: 2048,
+            preparedHandoff: true,
+            soundOptions: true,
+            wetCache: true,
+            async start(request: object) {
+              Reflect.set(window, 'deviceRequest', request);
+            },
+            async take() {
+              return Reflect.get(window, 'deviceRequest')
+                ? { id: '201', index: 0, route: 'dry', position: 120113, playing: true }
+                : { id: '' };
+            },
+            async stop() {},
+          });
+        });
+      await page.goto('https://echo.miningqwq.cn/#/playlist/p1');
+      await page.getByRole('button', { name: '放上唱机' }).first().click();
+      await controls(page, true);
+      const chip = quality(page, true);
+      await expect(chip).toHaveAttribute('aria-label', /Mining/, { timeout: 15000 });
+      await page.evaluate(() => Reflect.get(window, 'systemActions').get('seekto')({ seekTime: 116 }));
+      await expect.poll(async () => (await mediaState(page))?.time).toBeGreaterThanOrEqual(116);
+      await visibility(page, true);
+      const request = await page.evaluate(() => Reflect.get(window, 'deviceRequest'));
+      expect(request).toMatchObject({ index: 0, mining: true, eq: true });
+      expect(request.tracks.map((t: { id: string }) => t.id)).toEqual(
+        Array.from({ length: 754 }, (_, i) => String(201 + i)),
+      );
+      expect(request.position).toBeGreaterThanOrEqual(116000);
+      await page.evaluate(
+        ({ id, shell }) => {
+          if (shell === 'Harmony') {
+            Reflect.get(window, 'miningFinishHandoff')(id);
+            Reflect.get(window, 'miningNativeOutput')(id, 'dry');
+          } else {
+            Reflect.get(window, 'MiningAndroid').onmessage({
+              data: JSON.stringify({ type: 'native-output', request: id, route: 'dry' }),
+            });
+          }
+        },
+        { id: request.handoff, shell },
+      );
+      await expect(chip).toHaveAttribute('aria-label', '音质：Hi-Res');
+      await page.evaluate((id) => Reflect.get(window, 'miningNativeOutput')(id, 'eq'), request.handoff);
+      await expect(chip).toHaveAttribute('aria-label', /Hi-Res，智能均衡/);
+      await visibility(page, false);
+      await expect.poll(async () => (await mediaState(page))?.time).toBeGreaterThanOrEqual(120.113);
+      await expect(chip).toHaveAttribute('aria-label', /Mining/);
+      expect((await graphEvidence(page)).activeBound).toBe(true);
+    },
+  );
+}
+
+test('Harmony legacy fallback seeks the prepared replacement and restores Mining on return', async ({
+  page,
+  baseURL,
+  isMobile,
+}) => {
+  test.skip(!isMobile);
+  test.setTimeout(60000);
+  await prepare(
+    page,
+    { quality: 'hires', sound: 'mining', eq: true },
+    { webAudio: true, queueLength: 754, seconds: 130 },
+  );
+  await serveTrustedCandidate(page, baseURL);
+  await page.addInitScript(() => {
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!;
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time,
+      set(value: number) {
+        // A fresh ArkWeb decoder drops writes made before metadata arrives.
+        if (this.readyState >= 1) time.set!.call(this, value);
+      },
+    });
+    Reflect.set(window, 'miningArkPcm', true);
+    Reflect.set(window, 'recordStoreMedia', { ownsNativeAudio: () => false });
+    Reflect.set(window, 'MiningMemberQueue', {
+      version: 1,
+      wetCache: true,
+      async start() {
+        throw Error('legacy queue');
+      },
+      async take() {
+        return { id: '' };
+      },
+      async stop() {},
+    });
+  });
+  await page.goto('https://echo.miningqwq.cn/#/playlist/p1');
+  await page.getByRole('button', { name: '放上唱机' }).first().click();
+  await controls(page, true);
+  const chip = quality(page, true);
+  await expect(chip).toHaveAttribute('aria-label', /Mining/, { timeout: 15000 });
+  await page.evaluate(() => Reflect.get(window, 'systemActions').get('seekto')({ seekTime: 116 }));
+  await expect.poll(async () => (await mediaState(page))?.time).toBeGreaterThanOrEqual(116);
+  await visibility(page, true);
+  await expect(chip).toHaveAttribute('aria-label', /Hi-Res/);
+  await expect
+    .poll(async () => {
+      const state = await mediaState(page);
+      return !!state && !state.paused && state.time >= 116 && !(await graphEvidence(page)).activeBound;
+    })
+    .toBe(true);
+  await visibility(page, false);
+  await expect(chip).toHaveAttribute('aria-label', /Mining/, { timeout: 15000 });
+  expect((await mediaState(page))?.time).toBeGreaterThanOrEqual(116);
 });

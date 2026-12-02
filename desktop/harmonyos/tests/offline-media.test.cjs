@@ -108,7 +108,7 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   const { NativeAudio } = loadEts('player/NativeAudio.ets', {
     '@kit.ArkWeb': { webview: { NetworkState: { LOADING: 0, IDLE: 1 }, ReadyState: { HAVE_ENOUGH_DATA: 4 } } },
     '@kit.AudioKit': { audio: { StreamUsage: { STREAM_USAGE_MUSIC: 1 } } },
-    '@kit.MediaKit': { media: { BufferingInfoType: { BUFFERING_START: 1, BUFFERING_END: 2 },
+    '@kit.MediaKit': { media: { SeekMode: { SEEK_CLOSEST: 2 }, BufferingInfoType: { BUFFERING_START: 1, BUFFERING_END: 2 },
       createAVPlayer: () => new Promise(resolve => { finishCreation = resolve; }) } },
     '@kit.CoreFileKit': { fileIo: { closeSync(file) { closed.push(file.fd); } } }
   });
@@ -131,6 +131,8 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   assert.deepEqual(seeks, [4250]);
   active.seek(99);
   active.seek(-2);
+  assert.deepEqual(seeks, [4250]);
+  callbacks.get('seekDone')(4250);
   assert.deepEqual(seeks, [4250, 20000]);
   callbacks.get('seekDone')(19970);
   assert.deepEqual(updates.at(-1), [false, 19970, 20000, false]);
@@ -162,8 +164,13 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   callbacks.get('seekDone')(4000);
   await new Promise(setImmediate);
   assert.equal(handoffs, 1);
-  assert.equal(plays, 1);
+  assert.equal(plays, 0, 'wait for the final seekDone before starting output');
   assert.equal(seeks.at(-1), 8900);
+  callbacks.get('seekDone')(62);
+  assert.equal(plays, 0, 'a premature zero-clock acknowledgement cannot release output');
+  assert.equal(incoming.positionMs(0), 8900);
+  callbacks.get('seekDone')(8900);
+  assert.equal(plays, 1);
   incoming.release();
 });
 

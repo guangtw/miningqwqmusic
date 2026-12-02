@@ -289,10 +289,14 @@ export const qualities = allQualities.filter((q) => q.tier !== 'retired');
 export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
 
 // Deliver licensed, rendered media by default. A separate build can use client-side processing.
-const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() ||
+export const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() ||
   /OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
 export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '0' ||
   (process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' && !mobilePlayback);
+// Current released clients do not own a background DSP transport. An injected
+// UA/bridge flag cannot turn Web Audio into a native playback capability.
+export const miningAvailable = process.env.NODE_ENV !== 'production' &&
+  process.env.NEXT_PUBLIC_MINING_LAB === '1';
 export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',

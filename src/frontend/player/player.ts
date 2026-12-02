@@ -1,7 +1,7 @@
 import * as sound from './sound/engine';
 import { createAudio } from './createAudio';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
-import { api, catalogPlayback } from '../config/site';
+import { api, catalogPlayback, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
 import {
@@ -85,7 +85,7 @@ audio.volume = 0.5;
 // The APK can be backgrounded between play() and its promise settling. Start its
 // decoder at the user's volume, without waiting for a WebView timer to unmute it.
 const androidClient = detectVisitor().inClient === 'android';
-const canFade = !androidClient && audio.volume === 0.5;
+const canFade = !mobilePlayback && !androidClient && audio.volume === 0.5;
 
 // ---- 淡入淡出 ----
 // 只动 audio.volume：播放地址在第三方 CDN 上、不保证带 CORS，接 Web Audio 增益节点会被浏览器静音
@@ -328,8 +328,14 @@ function activate(el: HTMLAudioElement) {
   applyVolume();
 }
 
+const nativeBackground = () => !catalogPlayback && mobilePlayback && document.hidden;
+let backgroundGeneration = 0;
+const backgroundDetail = '后台使用原音续播，下一首在前台播放时可恢复声场。';
+
 async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioElement> {
   const plain = () => audio === eqAudio ? plainAudio() : audio;
+  if (nativeBackground()) return plain();
+  const generation = backgroundGeneration;
   if ((!getSettings().eq && !spatial) || process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1') return plain();
   if (!sound.dspSupported()) { sound.markBypassed('unsupported'); return plain(); }
   if (eqDeniedSources.has(url)) { sound.markBypassed('cors'); return plain(); }
@@ -340,6 +346,10 @@ async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioE
   }
   sound.setEq(getSettings().eq, spatial);
   const attached = await sound.attach(eqAudio);
+  if (generation !== backgroundGeneration || nativeBackground()) {
+    if (audio !== eqAudio && !preparation) sound.markBypassed();
+    return plain();
+  }
   if (attached && spatial && !sound.spatialAvailable()) {
     sound.markBypassed('kernel');
     return plain();
@@ -348,7 +358,7 @@ async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioE
   return attached && (spatial || getSettings().eq) ? eqAudio : plain();
 }
 
-function bypassEq(failure: sound.DspFailure) {
+function bypassEq(failure: sound.DspFailure | null) {
   if (audio !== eqAudio || !loaded || loaded.mining) return;
   const url = audio.getAttribute('src');
   if (!url) return;
@@ -372,7 +382,7 @@ sound.primeOnGesture(() => process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
 const outgoing = () => !loaded || loaded.id !== currentTrack()?.id;
 function syncPosition() {
-  if (!outgoing() && !(androidClient && document.hidden)) set({ position: audio.currentTime * 1000 });
+  if (!outgoing() && !(mobilePlayback && document.hidden)) set({ position: audio.currentTime * 1000 });
 }
 export function advanceOnEnd() {
   if (outgoing()) return;
@@ -488,7 +498,19 @@ function wire(el: HTMLAudioElement) {
   });
 }
 wire(audio);
-if (androidClient) document.addEventListener('visibilitychange', syncPosition);
+if (mobilePlayback) document.addEventListener('visibilitychange', () => {
+  syncPosition();
+  if (!nativeBackground()) return;
+  ++backgroundGeneration;
+  cancelPreparation();
+  if (!loaded || loaded.mining) return;
+  loaded.prepareAfterOriginal = false;
+  const current = loaded;
+  void bypassEq('suspended')?.catch(() => {
+    if (loaded === current && audio.paused) set({ playing: false });
+  });
+  if (liveMiningSelected()) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
+});
 
 function expiryOf(src: { expiresAt?: string; ttlSeconds?: number }) {
   if (src.expiresAt && Number.isFinite(Date.parse(src.expiresAt))) return Date.parse(src.expiresAt);
@@ -685,11 +707,12 @@ async function resolveAndPlay(
     const at = pendingLoad.position;
     pendingLoad = null;
     loaded = { id: track.id, mining, offlinePick: !!opts.offlineEntry || !!opts.forceOriginal, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: mining || local ? Infinity : expiryOf(src), local,
-      prepareAfterOriginal: spatial,
+      prepareAfterOriginal: spatial && !nativeBackground(),
       liveAllowed: !local && src.trackId === track.id && src.authorizationScope === 'authorized' &&
         src.preview === false && !src.restrictionReason && !!src.access &&
         (src.resolvedVia === 'primary' || src.resolvedVia === 'unblock'),
       cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
+    if (spatial && nativeBackground()) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
     if (!mining) audio.src = src.url;
     if (mining) set({ duration: src.durationMs!, mining: 'ready', activeMiningEq: getSettings().eq });
     const alignRemote = () => {
@@ -1247,6 +1270,10 @@ async function applyLiveSound() {
   previous.prepareAfterOriginal = false;
   const spatial = liveMiningSelected();
   const eq = getSettings().eq;
+  if (nativeBackground()) {
+    if (spatial) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
+    return;
+  }
   const url = audio.getAttribute('src');
   if (!url) return;
   if (spatial && 'recordStoreMedia' in window && !('miningArkPcm' in window)) {
@@ -1260,6 +1287,10 @@ async function applyLiveSound() {
   if (expiringSoon() && (spatial || eq)) {
     return resolveAndPlay(get().index, { resumeAt: audioTime(), autoplay: isPlaybackIntended(), remote: !!remoteTarget });
   }
+  if (!eq && !spatial && audio === eqAudio) {
+    set({ mining: 'idle', activeMiningEq: null, miningDetail: null });
+    return bypassEq(null);
+  }
   if (audio === eqAudio) {
     if (spatial && !sound.spatialAvailable()) return bypassEq('kernel');
     sound.setEq(eq, spatial);
@@ -1268,7 +1299,7 @@ async function applyLiveSound() {
     recordOutput();
     return;
   }
-  set({ mining: spatial ? 'resolving' : 'idle', activeMiningEq: null });
+  set({ mining: spatial ? 'resolving' : 'idle', activeMiningEq: null, miningDetail: null });
   if (!eq && !spatial) return;
   const controller = new AbortController();
   preparation = controller;
@@ -1306,7 +1337,7 @@ async function applyLiveSound() {
     const play = intendedPlaying && !pausing;
     const position = audio.currentTime;
     if (!play) candidate.pause();
-    candidate.currentTime = position;
+    if (Math.abs(candidate.currentTime - position) > 0.12) candidate.currentTime = position;
     eqCursor = null;
     eqMetadata = true;
     gain = 1;
@@ -1373,6 +1404,7 @@ export function retrySound() {
 /** Switching to a different source preserves the current cursor and pause intent. */
 export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original') {
   const s = get();
+  if (mode === 'mining' && !miningAvailable) mode = 'original';
   const upgradeOfficial = mode === 'original' && !!loaded && !s.loading && !s.preview && s.resolvedVia === 'primary' && s.level === 'exhigh'
     && PLAY_QUALITY_LEVELS.indexOf(level) > PLAY_QUALITY_LEVELS.indexOf('exhigh');
   const previous = getSettings();

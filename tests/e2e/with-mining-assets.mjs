@@ -65,7 +65,7 @@ try {
   const port = process.env.PLAYWRIGHT_PORT || '3010';
   run(['node_modules/@playwright/test/cli.js', 'test', 'tests/e2e/mining-sound.spec.ts', ...args], {
     stdio: 'inherit',
-    env: { ...process.env, PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${port}`, PLAYWRIGHT_ISOLATED: '1', PLAYWRIGHT_MINING_WEBKIT_POLICY: webkit ? webkitPolicy : '', PLAYWRIGHT_WORKERS: process.env.PLAYWRIGHT_WORKERS || '1', MUSIC_SOURCE_MOCK_ENABLED: 'true', MINING_RENDER_DIR: '', MINING_MASTER_DIR: masters, MINING_RENDER_CACHE_DIR: cache, PLAYWRIGHT_MINING_FIXTURE: '1' },
+    env: { ...process.env, NEXT_PUBLIC_MINING_LAB: '1', PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${port}`, PLAYWRIGHT_ISOLATED: '1', PLAYWRIGHT_MINING_WEBKIT_POLICY: webkit ? webkitPolicy : '', PLAYWRIGHT_WORKERS: process.env.PLAYWRIGHT_WORKERS || '1', MUSIC_SOURCE_MOCK_ENABLED: 'true', MINING_RENDER_DIR: '', MINING_MASTER_DIR: masters, MINING_RENDER_CACHE_DIR: cache, PLAYWRIGHT_MINING_FIXTURE: '1' },
   });
 } finally {
   rmSync(directory, { recursive: true, force: true });

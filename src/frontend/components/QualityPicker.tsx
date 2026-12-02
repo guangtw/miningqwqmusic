@@ -1,5 +1,5 @@
 import type { PlayQualityLevel } from '../api';
-import { miningOption, qualities, qualityOf, qualityTiers, type QualityOption, type SoundChoice } from '../config/site';
+import { miningAvailable, miningOption, qualities, qualityOf, qualityTiers, type QualityOption, type SoundChoice } from '../config/site';
 import { QualityMark } from './QualityMark';
 
 interface Props {
@@ -32,7 +32,7 @@ export function QualityPicker({ value, onPick, available = null, fallback = null
 
   return (
     <div className="qp" role="radiogroup" aria-label="音质">
-      {qualityTiers.map((tier, ti) => (
+      {qualityTiers.filter(tier => tier.key !== 'local' || miningAvailable).map((tier, ti) => (
         <section key={tier.key} className={`qp-sec qp-${tier.key}`} style={{ '--i': ti } as React.CSSProperties}>
           <div className="qp-tier mono">
             {tier.label}

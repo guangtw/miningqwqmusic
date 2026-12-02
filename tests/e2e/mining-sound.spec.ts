@@ -13,6 +13,7 @@ const tracks = ['201', '202'].map((id, i) => ({
 }));
 test.use({ serviceWorkers: 'block' });
 const fixture = process.env.PLAYWRIGHT_MINING_FIXTURE === '1';
+const lab = process.env.NEXT_PUBLIC_MINING_LAB === '1' && process.env.PLAYWRIGHT_PRODUCTION !== '1';
 const liveBuild = (mobile: boolean) => process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '1' ||
   (mobile && process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '0');
 const asset = /\/mining\/[01]-[0-9a-f]{64}\.wav$/;
@@ -224,7 +225,7 @@ async function expectPlaying(page: Page, pattern: RegExp) {
 
 for (const denied of ['guest', 'preview', 'restricted']) {
   test(`local Mining retains the ordinary decoder for ${denied} @mobile-gate`, async ({ page, isMobile }) => {
-    test.skip(!liveBuild(isMobile));
+    test.skip(!lab || !liveBuild(isMobile));
     const log = await prepare(page, { sound: 'mining', eq: false }, { webAudio: true });
     await page.route('**/play-url?**', route => route.fulfill({ json: { code: 0, data: { trackId: '201',
       url: log.ordinaryUrl, preview: denied === 'preview', level: 'exhigh', access: 'free',
@@ -240,8 +241,50 @@ for (const denied of ['guest', 'preview', 'restricted']) {
   });
 }
 
+test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  const log = await prepare(page, { sound: 'original', eq: false }, { webAudio: true });
+  await page.addInitScript(() => {
+    const schedule = window.setTimeout.bind(window);
+    const play = HTMLMediaElement.prototype.play;
+    let armed = false;
+    const hide = () => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    HTMLMediaElement.prototype.play = function () {
+      if (!armed) { armed = true; schedule(hide, 650); }
+      return play.call(this);
+    };
+    Reflect.set(window, 'setTimeout', (fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (armed && ms === 16 && typeof fn === 'function' && fn.name === 'tick') {
+        hide();
+        return schedule(fn, 60000, ...args);
+      }
+      return schedule(fn, ms, ...args);
+    });
+  });
+  await play(page);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  await expect.poll(async () => (await mediaState(page))!.time).toBeGreaterThan(1);
+  const volume = await page.evaluate(() => Reflect.get(window, 'playedMedia').volume);
+  expect(volume).toBeCloseTo(.8, 2);
+  expect((await graphEvidence(page)).contexts).toBe(0);
+  const first = await mediaState(page);
+  const wall = performance.now();
+  const pcm = await captureOutput(page, .5);
+  expect(pcm.markers.every(m => m.rms > .01)).toBe(true);
+  await page.waitForTimeout(700);
+  const last = await mediaState(page);
+  expect(Math.abs(last!.time - first!.time - (performance.now() - wall) / 1000)).toBeLessThan(.35);
+  await expect.poll(() => log.original.length, { timeout: 14000 }).toBe(2);
+  await expect.poll(async () => (await mediaState(page))!.time).toBeLessThan(3);
+  await visibility(page, false);
+  expect((await mediaState(page))!.paused).toBe(false);
+});
+
 test('processed playlist survives pause, seek, page visibility and natural next @mobile-lifecycle', async ({ page, isMobile }, info) => {
-  test.skip(!liveBuild(isMobile));
+  test.skip(!lab || !liveBuild(isMobile));
   const log = await prepare(page, { sound: 'mining', eq: true }, { webAudio: true });
   // Distinct URLs prove the next track actually replaced the first one.
   await page.route('**/play-url?**', route => {
@@ -265,14 +308,41 @@ test('processed playlist survives pause, seek, page visibility and natural next 
   // Exercise the ordinary player's own seek path through the system media session.
   await page.evaluate(() => Reflect.get(window, 'systemActions').get('seekto')({action: 'seekto', seekTime: 0}));
   await visibility(page, true);
-  await wet('201');
+  await expect.poll(async () => (await graphEvidence(page)).activeBound).toBe(false);
+  await expectPlaying(page, /201\/ordinary-synthetic.wav$/);
+  const start = await mediaState(page);
+  const wall = performance.now();
+  for (const hidden of [false, true, false, true]) {
+    await visibility(page, hidden);
+    await page.waitForTimeout(300);
+    const now = await mediaState(page);
+    expect(now?.rate).toBe(1);
+    expect(now?.paused).toBe(false);
+    expect(Math.abs(now!.time - start!.time - (performance.now() - wall) / 1000)).toBeLessThan(.35);
+    expect((await graphEvidence(page)).activeBound).toBe(false);
+  }
   await expect.poll(async () => (await mediaState(page))?.time ?? 0, { timeout: 13000 }).toBeGreaterThan(8.5);
-  await wet('201');
-  await wet('202');
+  await expectPlaying(page, /202\/ordinary-synthetic.wav$/);
   await visibility(page, false);
-  await wet('202');
+  expect((await graphEvidence(page)).activeBound).toBe(false);
+  expect(log.original).toHaveLength(2);
   expect(log.resolver).toEqual([]);
   await info.attach('end-and-next', { contentType: 'application/json', body: JSON.stringify({ log, last: await mediaState(page) }) });
+});
+
+test('unverified clients restore a saved Mining choice as ordinary audio', async ({ page, isMobile }) => {
+  test.skip(lab);
+  const log = await prepare(page, { quality: 'hires', sound: 'mining', eq: false }, { webAudio: true });
+  await page.addInitScript(() => { Reflect.set(window, 'miningArkPcm', true); });
+  await play(page);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  await page.evaluate(() => Reflect.set(window, 'recordStoreMedia', {}));
+  await controls(page, isMobile);
+  await quality(page, isMobile).click();
+  await expect(panel(page).getByRole('radio', { name: /Mining 声场/ })).toHaveCount(0);
+  await expect(panel(page).getByRole('radio', { name: /^Hi-Res/ })).toHaveAttribute('aria-checked', 'true');
+  expect(log.resolver).toEqual([]);
+  expect((await graphEvidence(page)).contexts).toBe(0);
 });
 
 test('retired preference resolves to ordinary Hi-Res and the Mining option remains accessible', async ({ page, isMobile }) => {
@@ -281,7 +351,7 @@ test('retired preference resolves to ordinary Hi-Res and the Mining option remai
   await controls(page, isMobile);
   await quality(page, isMobile).click();
   await expect(panel(page).getByRole('radio', { name: /^Hi-Res/ })).toHaveAttribute('aria-checked', 'true');
-  await expect(panel(page).getByRole('radio', { name: /Mining 声场/ })).toBeVisible();
+  await expect(panel(page).getByRole('radio', { name: /Mining 声场/ })).toHaveCount(lab ? 1 : 0);
   for (const gone of ['杜比全景声', '沉浸环绕声', '高清环绕声', '超清母带']) await expect(panel(page).getByText(gone)).toHaveCount(0);
   expect(log.original).toHaveLength(1);
   expect(log.resolver).toHaveLength(0);
@@ -298,7 +368,7 @@ for (const inferred of [false, true]) {
 }
 
 test('unavailable cloud Mining keeps ordinary playback audible', async ({ page, isMobile }) => {
-  test.skip(liveBuild(isMobile), 'Catalog-specific playback policy');
+  test.skip(!lab || liveBuild(isMobile), 'Catalog-specific playback policy');
   // Track 203 has no Mining grant even in the opt-in catalog.
   const log = await prepare(page, { sound: 'mining' }, { trackId: '203' });
   await play(page);
@@ -337,19 +407,36 @@ test('ordinary EQ changes the measured frequency balance and remains audible if 
   const bypassed = await graphEvidence(page);
   await eq.click();
   await expect.poll(async () => (await graphEvidence(page)).eqDb ?? 0).toBeLessThan(-0.45);
+  if (!lab) {
+    await expect(panel(page).getByRole('radio', { name: /Mining 声场/ })).toHaveCount(0);
+    if (isMobile) {
+      await visibility(page, true);
+      await expect.poll(async () => (await graphEvidence(page)).activeBound).toBe(false);
+      await expectPlaying(page, /ordinary-synthetic.wav$/);
+    }
+    return;
+  }
   await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
   const live = liveBuild(isMobile);
   await expect(panel(page).locator('.q-sound')).toContainText(live ? /Mining 声场和智能均衡已启用/ : /不可用/);
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   await expect(quality(page, isMobile)).toHaveAttribute('aria-label', live ? /Mining/ : /Hi-Res/);
   expect((await graphEvidence(page)).activeBound).toBe(true);
+  if (isMobile) {
+    await eq.click();
+    await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
+    await expect.poll(async () => (await graphEvidence(page)).activeBound).toBe(false);
+    await visibility(page, true);
+    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    await visibility(page, false);
+  }
   expect(log.original).toHaveLength(1);
   await info.attach('ordinary-eq-response', { contentType: 'application/json', body: JSON.stringify({ measured, bypassed }) });
 });
 
 for (const allow of [true, false]) {
   test(`live Mining follows a redirect and ${allow ? 'uses the processed decoder' : 'restores native playback when CORS is denied'}`, async ({ page, isMobile }) => {
-    test.skip(!liveBuild(isMobile));
+    test.skip(!lab || !liveBuild(isMobile));
     await prepare(page, { sound: 'mining', eq: false }, { webAudio: true });
     const data = probeWav(true);
     const server = createServer((req, res) => {

@@ -1,5 +1,5 @@
 import type { PlayQualityLevel } from '../api/types';
-import { defaultQuality } from '../config/site';
+import { defaultQuality, miningAvailable } from '../config/site';
 import { readJSON, writeJSON } from './storage';
 
 export type Theme = 'paper' | 'night' | 'auto';
@@ -33,7 +33,7 @@ export function migrateSettings(raw: Partial<Settings>): Settings {
   const s: Settings = { ...defaults, ...raw };
   if (RETIRED_QUALITIES.includes(s.quality)) s.quality = 'hires';
   if (s.sound !== 'mining' && s.sound !== 'original') s.sound = 'original';
-  if (s.sound === 'mining' && s.quality !== 'hires') s.sound = 'original';
+  if (s.sound === 'mining' && (s.quality !== 'hires' || !miningAvailable)) s.sound = 'original';
   s.eq = s.eq === true;
   return s;
 }
@@ -46,7 +46,7 @@ export function getSettings(): Settings {
 }
 
 export function updateSettings(patch: Partial<Settings>) {
-  current = { ...current, ...patch };
+  current = migrateSettings({ ...current, ...patch });
   writeJSON(KEY, current);
   listeners.forEach((fn) => fn());
 }

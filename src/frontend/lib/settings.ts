@@ -46,7 +46,8 @@ export function getSettings(): Settings {
 }
 
 export function updateSettings(patch: Partial<Settings>) {
-  current = migrateSettings({ ...current, ...patch });
+  current = { ...current, ...patch };
+  if (!miningAvailable && current.sound === 'mining') current.sound = 'original';
   writeJSON(KEY, current);
   listeners.forEach((fn) => fn());
 }

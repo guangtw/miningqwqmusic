@@ -77,8 +77,10 @@ function paletteFrom(data: Uint8ClampedArray): CoverPalette {
   const accent = new THREE.Color(0.9, 0.55, 0.35);
   const hsl = { h: 0, s: 0, l: 0 };
   const c = new THREE.Color();
-  const n = data.length / 4;
-  for (let i = 0; i < data.length; i += 4) {
+  let n = 0;
+  // 隔几个像素取一次就够定色板，免得换歌时在主线程上逐像素算 HSL
+  for (let i = 0; i < data.length; i += 4 * 7) {
+    n++;
     r += data[i];
     g += data[i + 1];
     b += data[i + 2];

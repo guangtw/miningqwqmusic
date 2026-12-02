@@ -13,10 +13,10 @@
 | --- | --- |
 | `src/frontend/components/Immersive.tsx` | 控件层（自动淡出，功能不删）、全屏与返回栈、文字歌词层、按需加载场景 |
 | `src/frontend/immersive/stage.ts` | 场景编排：镜头与拖动/缩放/回位、版式、歌词落点、指针交互、后期（泛光、暗角、颗粒） |
-| `src/frontend/immersive/field.ts` | 马赛克浮雕封面：N×N 块有厚度的砖，格内平均色、高度按画面明暗起伏，换歌逐块翻面 |
+| `src/frontend/immersive/field.ts` | 马赛克浮雕封面：N×N 块端正的厚砖，格内平均色、高度按画面明暗起伏，换歌时一圈波从中心推开换色 |
 | `src/frontend/immersive/cover.ts` | 封面 → 马赛克色、浮雕高度、色板；读不到像素时用主色合成 |
 | `src/frontend/immersive/lyrics.ts` | 3D 歌词：每个字一块字片，弧形排开、翻起入场、逐字波峰点亮、漂向镜头退场、mip 光晕 |
-| `src/frontend/immersive/backdrop.ts` | 夜空（地平线光带、暖灯、薄云）和往远处退进雾里的点阵地形 |
+| `src/frontend/immersive/backdrop.ts` | 带封面色相的夜空（封面背后一团柔光、远处一道淡地平线）和往远处退进雾里的点阵地形 |
 | `src/frontend/immersive/cards.ts` | 右侧「接下来」3D 卡片，点一下跳到那首 |
 | `src/frontend/immersive/pulse.ts` | 律动源：处理链在出声时用真实频谱（`sound/engine.spectrumTap`），否则按歌词时间轴起拍 |
 
@@ -24,7 +24,8 @@
 
 - 场景永远是夜里，色板按固定亮度归一，封面再亮也不会把天空冲白。
 - 律动只改高度和小幅亮度，不闪；点的排布只由网格决定，没有随机抖动。
-- 不为性能砍效果：卡顿时只降分辨率。浏览器退到软件渲染（SwiftShader、llvmpipe）时内部分辨率减半、关多重采样（`.im-stage[data-renderer]`）。
+- 砖永远端正，只沿前后方向起落；封面本身摆好就不动，转视角靠镜头。频谱在时间上再抹平一层，砖是缓缓起落而不是逐帧跳。
+- 不为性能砍效果：分辨率按约 260 万像素的预算定，高分屏不叠多重采样、1 倍屏开 2 倍；持续掉帧时只把像素比往下调（最低 0.75），不重排版面也不重建歌词。浏览器退到软件渲染（SwiftShader、llvmpipe）时内部分辨率减半、关多重采样（`.im-stage[data-renderer]`）。
 - 文字歌词层（`region "歌词"`）始终在 DOM 里，给读屏和测试用；没有 WebGL 时它就是可见的歌词。
 - 调试：`window.__immersive` 是当前场景，`maxDt` 可调大让软件渲染下截图走完动画；`.im-stage` 上有 `data-ready / data-pulse / data-morph / data-cover / data-lyric-lines`。
 

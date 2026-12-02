@@ -66,6 +66,11 @@ it('first handshakes, verifies online content, then caches only after media actu
   expect(f.source).toHaveBeenCalledWith(track.id, 'lossless', 'alice', expect.anything(), 'auto', 'v1');
   expect(f.find).toHaveBeenCalledWith(track.id, 'lossless', { md5: offline.md5 });
   expect(f.start).not.toHaveBeenCalled();
+  Media.current.muted = true;
+  Media.current.dispatchEvent(new Event('playing'));
+  expect(f.start).not.toHaveBeenCalled();
+  Media.current.muted = false;
+  Media.current.dispatchEvent(new Event('volumechange'));
   Media.current.dispatchEvent(new Event('playing'));
   Media.current.dispatchEvent(new Event('playing'));
   expect(f.start).toHaveBeenCalledExactlyOnceWith(track, 'lossless', offline, 'auto');

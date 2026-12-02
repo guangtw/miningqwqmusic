@@ -185,6 +185,7 @@ let loaded: {
   offlinePick?: boolean;
   quality?: PlayQualityLevel;
   outputRecorded?: boolean;
+  awaitingVolume?: boolean;
   corsSuspect?: string;
   local?: OfflinePlayback;
   cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
@@ -382,6 +383,8 @@ export function advanceOnEnd() {
 function recordOutput() {
   const track = currentTrack();
   if (!track || !loaded || loaded.id !== track.id || loaded.outputRecorded || remoteTarget || audio.paused || !('MiningOffline' in window)) return;
+  loaded.awaitingVolume = audio.muted || audio.volume === 0;
+  if (loaded.awaitingVolume) return;
   loaded.outputRecorded = true;
   void recordAudibleCache(track, loaded.local, loaded.cache).catch(() => {});
 }
@@ -405,8 +408,17 @@ function wire(el: HTMLAudioElement) {
     if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
   });
   on('play', () => { if (!androidClient) set({ playing: !audio.paused }); });
-  on('pause', () => { if (audio.paused) set({ playing: false, loading: false }); });
-  on('waiting', () => { if (!audio.paused) set({ loading: true }); });
+  on('volumechange', () => { if (loaded?.awaitingVolume) recordOutput(); });
+  on('pause', () => {
+    if (audio.paused) {
+      if (loaded) loaded.awaitingVolume = false;
+      set({ playing: false, loading: false });
+    }
+  });
+  on('waiting', () => {
+    if (loaded) loaded.awaitingVolume = false;
+    if (!audio.paused) set({ loading: true });
+  });
   on('playing', () => {
     if (audio.paused) return;
     set({ loading: false, playing: !pausing });

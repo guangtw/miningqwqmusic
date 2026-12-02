@@ -85,7 +85,7 @@ audio.volume = 0.5;
 // The APK can be backgrounded between play() and its promise settling. Start its
 // decoder at the user's volume, without waiting for a WebView timer to unmute it.
 const androidClient = detectVisitor().inClient === 'android';
-const canFade = !mobilePlayback && !androidClient && audio.volume === 0.5;
+const canFade = !androidClient && audio.volume === 0.5;
 
 // ---- 淡入淡出 ----
 // 只动 audio.volume：播放地址在第三方 CDN 上、不保证带 CORS，接 Web Audio 增益节点会被浏览器静音
@@ -112,15 +112,24 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
   const start = performance.now();
   const span = ms * Math.abs(to - from);
   return new Promise((resolve) => {
+    let done = false;
+    const finish = (completed: boolean) => {
+      done = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      resolve(completed);
+    };
+    const onVisibility = () => { if (document.hidden) tick(); };
     const tick = () => {
-      if (id !== fadeId) return resolve(false);
-      const t = Math.min(1, (performance.now() - start) / span);
+      if (done) return;
+      if (id !== fadeId) return finish(false);
+      const t = document.hidden ? 1 : Math.min(1, (performance.now() - start) / span);
       // 振幅走平方曲线，听感上接近匀速
       gain = from + (to - from) * (to > from ? t * t : 1 - (1 - t) * (1 - t));
       applyVolume();
       if (t < 1) setTimeout(tick, 16);
-      else resolve(true);
+      else finish(true);
     };
+    document.addEventListener('visibilitychange', onVisibility);
     tick();
   });
 }

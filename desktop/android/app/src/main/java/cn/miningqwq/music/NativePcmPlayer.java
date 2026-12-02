@@ -1,0 +1,244 @@
+package cn.miningqwq.music;
+
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+/** One output owner. Caller supplies an already authorized source and owns focus/lifetime. */
+public final class NativePcmPlayer implements AutoCloseable {
+    /** Called on the worker; descriptor must remain valid until setDataSource returns. */
+    public interface Source { void open(MediaExtractor extractor) throws IOException; }
+    public interface StageFactory { FrozenStage create() throws Exception; }
+    public interface Listener {
+        void onRoute(String route);
+        void onEnded();
+        void onError(String message);
+    }
+    public static Source file(FileDescriptor fd, long offset, long length) {
+        if (fd == null || offset < 0 || length <= 0) throw new IllegalArgumentException("Invalid file descriptor range");
+        return extractor -> extractor.setDataSource(fd, offset, length);
+    }
+    /** The caller is responsible for authorization, URL expiry and redirect policy. */
+    public static Source https(String url) {
+        URI uri = URI.create(url);
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null)
+            throw new IllegalArgumentException("Expected HTTPS media URL");
+        return extractor -> extractor.setDataSource(url);
+    }
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Listener listener;
+    private volatile int generation;
+    private volatile boolean paused, closed;
+    private volatile long cursor;
+    private volatile AudioTrack currentTrack;
+    private Source source;
+    private StageFactory factory;
+
+    public NativePcmPlayer(Listener listener) { this.listener = listener; }
+    public synchronized void start(Source source, StageFactory mining) {
+        if (closed || source == null) throw new IllegalStateException("Player closed or no source");
+        this.source = source; this.factory = mining; paused = false;
+        launch(0);
+    }
+    public synchronized void seek(long positionMs) {
+        if (closed || source == null) return;
+        launch(Math.max(0, Math.min(positionMs, Long.MAX_VALUE / 1000)));
+    }
+    private void launch(long position) {
+        int ticket = ++generation;
+        silenceCurrent();
+        cursor = position;
+        Source chosen = source; StageFactory stage = factory;
+        worker.execute(() -> run(chosen, stage, ticket, position));
+    }
+    public void pause(boolean value) {
+        paused = value;
+        if (value) {
+            AudioTrack track = currentTrack;
+            if (track != null) try { track.pause(); } catch (IllegalStateException ignored) {}
+        }
+    }
+    private void silenceCurrent() {
+        AudioTrack track = currentTrack;
+        if (track != null) try { track.pause(); track.flush(); } catch (IllegalStateException ignored) {}
+    }
+    public long positionMs() { return cursor; }
+    public synchronized void stop() { ++generation; silenceCurrent(); source = null; cursor = 0; }
+    @Override public synchronized void close() {
+        if (closed) return;
+        closed = true; stop(); worker.shutdownNow(); loader.shutdownNow();
+    }
+    private boolean active(int ticket) { return !closed && ticket == generation && !Thread.currentThread().isInterrupted(); }
+    private void post(int ticket, Runnable action) { main.post(() -> { if (active(ticket)) action.run(); }); }
+    private void route(int ticket, String route) { if (listener != null) post(ticket, () -> listener.onRoute(route)); }
+    private void run(Source source, StageFactory stageFactory, int ticket, long startMs) {
+        MediaExtractor extractor = new MediaExtractor();
+        MediaCodec codec = null;
+        AudioTrack track = null;
+        Future<FrozenStage> pending = null;
+        PcmFormat.HeadCounter head = new PcmFormat.HeadCounter();
+        try {
+            if (!active(ticket)) return;
+            source.open(extractor);
+            if (!active(ticket)) return;
+            int selected = -1;
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) { selected = i; break; }
+            }
+            if (selected < 0) throw new IOException("No audio track");
+            extractor.selectTrack(selected);
+            MediaFormat format = extractor.getTrackFormat(selected);
+            if (startMs > 0) extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+            codec.configure(format, null, null, 0); codec.start();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            PcmFormat pcm = null;
+            float[] block = new float[768], dry = new float[768];
+            FrozenStage stage = null;
+            boolean inputEnd = false, outputEnd = false, submitted = false;
+            int warm = 0;
+            long written = 0;
+            route(ticket, "dry");
+            while (active(ticket) && !outputEnd) {
+                if (track != null && !ready(track, ticket, startMs, written, pcm, head)) continue;
+                if (track == null && paused) { Thread.sleep(10); continue; }
+                if (!inputEnd) {
+                    int slot = codec.dequeueInputBuffer(1000);
+                    if (slot >= 0) {
+                        ByteBuffer input = codec.getInputBuffer(slot);
+                        if (input == null) throw new IOException("Missing decoder input");
+                        input.clear();
+                        int size = extractor.readSampleData(input, 0);
+                        inputEnd = size < 0;
+                        codec.queueInputBuffer(slot, 0, Math.max(0, size), inputEnd ? 0 : extractor.getSampleTime(),
+                                inputEnd ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                        if (!inputEnd) extractor.advance();
+                    }
+                }
+                int slot = codec.dequeueOutputBuffer(info, 1000);
+                if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    if (track != null) throw new IOException("Midstream format change not supported");
+                    MediaFormat out = codec.getOutputFormat();
+                    int encoding = out.containsKey(MediaFormat.KEY_PCM_ENCODING) ? out.getInteger(MediaFormat.KEY_PCM_ENCODING) : PcmFormat.PCM_16;
+                    pcm = new PcmFormat(out.getInteger(MediaFormat.KEY_SAMPLE_RATE), out.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding);
+                    int mask = pcm.channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
+                    int min = AudioTrack.getMinBufferSize(pcm.rate, mask, AudioFormat.ENCODING_PCM_FLOAT);
+                    if (min <= 0) throw new IOException("Unsupported output format");
+                    track = new AudioTrack.Builder().setAudioFormat(new AudioFormat.Builder().setSampleRate(pcm.rate)
+                            .setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+                            .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                            .setBufferSizeInBytes(Math.max(min, 8192)).setTransferMode(AudioTrack.MODE_STREAM).build();
+                    if (track.getState() != AudioTrack.STATE_INITIALIZED) throw new IOException("AudioTrack initialization failed");
+                    if (!active(ticket)) return;
+                    currentTrack = track;
+                    if (stageFactory != null && !pcm.supportsMining()) route(ticket, "dry-format-fallback");
+                }
+                if (slot < 0) continue;
+                try {
+                    outputEnd = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (info.size == 0) continue;
+                    if (pcm == null || track == null || info.size % pcm.bytesPerFrame != 0) throw new IOException("Invalid decoder output");
+                    ByteBuffer bytes = codec.getOutputBuffer(slot);
+                    if (bytes == null) throw new IOException("Missing decoder output");
+                    bytes.position(info.offset); bytes.limit(info.offset + info.size);
+                    int skip = pcm.skipFrames(startMs * 1000, info.presentationTimeUs, info.size / pcm.bytesPerFrame);
+                    bytes.position(bytes.position() + skip * pcm.bytesPerFrame);
+                    while (active(ticket) && bytes.remaining() >= pcm.bytesPerFrame) {
+                        if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                        int samples = pcm.readFloats(bytes, block), frames = samples / pcm.channels;
+                        if (pending != null && pending.isDone()) {
+                            try { stage = pending.get(); if (stage == null) route(ticket, "dry-mining-unavailable"); }
+                            catch (Exception failure) { route(ticket, "dry-mining-unavailable"); }
+                            pending = null;
+                        }
+                        if (stage != null) {
+                            boolean transition = warm < FrozenStage.LATENCY + 1680;
+                            if (transition) System.arraycopy(block, 0, dry, 0, samples);
+                            stage.process(block, frames);
+                            if (transition) {
+                                for (int f = 0; f < frames; f++) {
+                                    float wet = Math.max(0, Math.min(1, (warm + f - FrozenStage.LATENCY) / 1680f));
+                                    for (int ch = 0; ch < 2; ch++) { int i = 2*f+ch; block[i] = dry[i] + wet * (block[i]-dry[i]); }
+                                }
+                                warm += frames;
+                                if (warm >= FrozenStage.LATENCY + 1680) route(ticket, "mining");
+                            }
+                        }
+                        PcmWriteCursor writing = new PcmWriteCursor(samples, pcm.channels);
+                        while (active(ticket) && !writing.done()) {
+                            if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                            int n = track.write(block, writing.offset(), writing.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+                            int framesWritten = writing.accept(n);
+                            if (n == 0) { Thread.sleep(5); continue; }
+                            written += framesWritten;
+                            update(track, ticket, startMs, written, pcm, head);
+                            if (!submitted && stageFactory != null && pcm.supportsMining()) {
+                                submitted = true; pending = loader.submit(stageFactory::create);
+                            }
+                        }
+                    }
+                } finally { codec.releaseOutputBuffer(slot, false); }
+            }
+            // Flush delayed DSP samples before draining hardware output.
+            int tail = stage == null ? 0 : FrozenStage.LATENCY;
+            while (active(ticket) && tail > 0) {
+                if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                Arrays.fill(block, 0); int frames = Math.min(tail, block.length / 2);
+                stage.process(block, frames); PcmWriteCursor writing = new PcmWriteCursor(frames * 2, 2);
+                while (active(ticket) && !writing.done()) {
+                    if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                    int n = track.write(block, writing.offset(), writing.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+                    int framesWritten = writing.accept(n);
+                    if (n == 0) { Thread.sleep(5); continue; }
+                    written += framesWritten;
+                }
+                tail -= frames;
+            }
+            while (active(ticket) && track != null && head.update(track.getPlaybackHeadPosition()) < written) {
+                if (ready(track, ticket, startMs, written, pcm, head)) Thread.sleep(5);
+            }
+            if (active(ticket)) {
+                if (track != null) update(track, ticket, startMs, written, pcm, head);
+                if (listener != null) post(ticket, listener::onEnded);
+            }
+        } catch (Exception error) {
+            if (active(ticket) && listener != null) post(ticket, () -> listener.onError(error.getClass().getSimpleName()));
+        } finally {
+            if (pending != null) pending.cancel(true);
+            if (currentTrack == track) currentTrack = null;
+            if (track != null) { try { track.pause(); track.flush(); } catch (IllegalStateException ignored) {} track.release(); }
+            if (codec != null) { try { codec.stop(); } catch (IllegalStateException ignored) {} codec.release(); }
+            extractor.release();
+        }
+    }
+    private void update(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) {
+        if (active(ticket)) cursor = pcm.positionMs(start, head.update(track.getPlaybackHeadPosition()), written);
+    }
+    private boolean ready(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) throws InterruptedException {
+        update(track, ticket, start, written, pcm, head);
+        if (paused) {
+            if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) track.pause();
+            Thread.sleep(10); return false;
+        }
+        if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) track.play();
+        return true;
+    }
+}

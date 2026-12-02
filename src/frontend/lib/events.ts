@@ -1,3 +1,4 @@
+import { waitForReconnect } from './reconnect';
 import type { AccountEventDto, AccountEventPage } from '@/src/types/social';
 import { api } from '../config/site';
 import { accessToken, authed, authStore, libraryStore, pullLibrary } from './account';
@@ -53,16 +54,6 @@ export function handleAccountEvent(ev: AccountEventDto) {
   cursor = ev.id;
   if (user) writeJSON(cursorKey(user), cursor);
 }
-
-const wait = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done, { once: true });
-  });
 
 async function catchUpLog(signal: AbortSignal) {
   for (let i = 0; i < 50 && !signal.aborted; i++) {
@@ -136,7 +127,7 @@ async function run(me: string, c: AbortController) {
     } catch {
       if (!alive()) return;
     }
-    await wait(delay, signal);
+    await waitForReconnect(delay, signal);
     delay = Math.min(30_000, delay * 2);
   }
 }

@@ -138,9 +138,10 @@ export const music = {
     request<PagedResult<Track>>(p.searchTracks, { query: { q, page, pageSize: api.pageSize }, signal }),
   searchArtists: (q: string, page = 1, pageSize: number = api.pageSize, signal?: AbortSignal) =>
     request<PagedResult<ArtistSearchItem>>(p.searchArtists, { query: { q, page, pageSize }, signal }),
-  async searchPlaylists(q: string, page = 1, pageSize: number = api.pageSize, signal?: AbortSignal) {
+  async searchPlaylists(q: string, page = 1, pageSize: number = api.pageSize, signal?: AbortSignal, onResults?: (page: PagedResult<Playlist>) => void) {
     const r = await request<PagedResult<Playlist>>(p.searchPlaylists, { query: { q, page, pageSize }, signal });
     signal?.throwIfAborted();
+    onResults?.(r);
     return { ...r, items: await Promise.all(r.items.map(withToplistCover)) };
   },
 

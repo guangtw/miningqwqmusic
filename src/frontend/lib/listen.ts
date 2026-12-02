@@ -1,3 +1,4 @@
+import { waitForReconnect } from './reconnect';
 import type { AcceptListenInviteResult, AccountUser, ListenPlaybackState, ListenRoomEvent, ListenRoomInviteSummary, ListenRoomSummary } from '@/src/types/account';
 import type { Track } from '../api';
 import { ApiError, path } from '../api/http';
@@ -222,13 +223,6 @@ export function parseSse(buffer: string): { events: StreamEvent[]; rest: string 
   return { events, rest };
 }
 
-const wait = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
-  const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
-  const timer = setTimeout(done, ms);
-  signal.addEventListener('abort', done, { once: true });
-  if (signal.aborted) done();
-});
-
 async function runStream(id: string, ctrl: AbortController) {
   const epoch = generation;
   let delay = 1000;
@@ -286,7 +280,7 @@ async function runStream(id: string, ctrl: AbortController) {
     // 断了：等一会儿接着上次的版本号重连
     if (!current(id, epoch)) return;
     listenStore.set({ phase: 'reconnecting' });
-    await wait(delay, ctrl.signal);
+    await waitForReconnect(delay, ctrl.signal);
     delay = Math.min(15_000, delay * 2);
   }
 }

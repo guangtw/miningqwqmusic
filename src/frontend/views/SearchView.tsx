@@ -32,22 +32,24 @@ interface Overview {
 const emptyPage = <T,>(): PagedResult<T> => ({ items: [], page: 1, pageSize: 0, total: 0 });
 
 /** 三类一起搜；某一类挂了不影响其他两类，全挂了才算失败 */
-async function searchAll(q: string, signal?: AbortSignal): Promise<Overview> {
-  const artistsP = music.searchArtists(q, 1, OVERVIEW.cards, signal);
-  // 艺人结果一到就去翻头号艺人的热门歌，和单曲、歌单的搜索并行
-  const signatureP = artistsP.then((r) => findSignature(q, r.items, signal)).catch(() => undefined);
-  const [tracks, artists, playlists] = await Promise.allSettled([
-    music.searchTracks(q, 1, signal),
-    artistsP,
-    music.searchPlaylists(q, 1, OVERVIEW.cards, signal),
-  ]);
-  if (tracks.status === 'rejected' && artists.status === 'rejected' && playlists.status === 'rejected') throw tracks.reason;
-  return {
-    tracks: tracks.status === 'fulfilled' ? tracks.value : emptyPage(),
-    artists: artists.status === 'fulfilled' ? artists.value : emptyPage(),
-    playlists: playlists.status === 'fulfilled' ? playlists.value : emptyPage(),
-    signature: await signatureP,
+async function searchAll(q: string, signal: AbortSignal, show: (data: Overview) => void): Promise<Overview> {
+  const data: Overview = { tracks: emptyPage(), artists: emptyPage(), playlists: emptyPage() };
+  const update = (patch: Partial<Overview>) => {
+    Object.assign(data, patch);
+    if (!signal.aborted && (data.tracks.items.length || data.artists.items.length || data.playlists.items.length)) show({ ...data });
   };
+  const artists = music.searchArtists(q, 1, OVERVIEW.cards, signal).then(result => {
+    update({ artists: result });
+    return result;
+  });
+  const signature = artists.then(result => findSignature(q, result.items, signal)).catch(() => undefined);
+  const results = await Promise.allSettled([
+    music.searchTracks(q, 1, signal).then(tracks => update({ tracks })),
+    artists,
+    music.searchPlaylists(q, 1, OVERVIEW.cards, signal, playlists => update({ playlists })).then(playlists => update({ playlists })),
+  ]);
+  if (results[0].status === 'rejected' && results.every(result => result.status === 'rejected')) throw results[0].reason;
+  return { ...data, signature: await signature };
 }
 
 /** 搜的是歌名（或「歌手 歌名」）时，从头号艺人的热门歌里找这首 */
@@ -316,11 +318,15 @@ export function SearchView({ q, type }: { q: string; type: string }) {
     };
   }, [text, q]);
 
+  const [preview, setPreview] = useState<{ q: string; page: number; value: ({ tab: 'all' } & Overview) | ({ tab: 'playlist' } & PagedResult<Playlist>) }>();
   const result = useAsync(async (signal) => {
+    setPreview(undefined);
     if (!q) return null;
-    if (tab === 'all') return { tab, ...(await searchAll(q, signal)) } as const;
+    if (tab === 'all') return { tab, ...(await searchAll(q, signal, data => setPreview({ q, page, value: { tab: 'all', ...data } }))) } as const;
     if (tab === 'artist') return { tab, ...(await music.searchArtists(q, page, api.pageSize, signal)) } as const;
-    if (tab === 'playlist') return { tab, ...(await music.searchPlaylists(q, page, api.pageSize, signal)) } as const;
+    if (tab === 'playlist') return { tab, ...(await music.searchPlaylists(q, page, api.pageSize, signal, data => {
+      if (!signal.aborted) setPreview({ q, page, value: { tab: 'playlist', ...data } });
+    })) } as const;
     return { tab: 'track', ...(await music.searchTracks(q, page, signal)) } as const;
   }, [q, tab, page]);
 
@@ -348,7 +354,8 @@ export function SearchView({ q, type }: { q: string; type: string }) {
     tabsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
 
-  const r = result.data;
+  const visiblePreview = preview?.q === q && preview.page === page && preview.value.tab === tab ? preview.value : undefined;
+  const r = result.loading ? visiblePreview : result.data;
   const paged = r && r.tab !== 'all' ? r : null;
   const pages = paged ? Math.ceil(paged.total / api.pageSize) : 0;
   const showSuggest = focus && suggest.length > 0;
@@ -422,7 +429,7 @@ export function SearchView({ q, type }: { q: string; type: string }) {
             {paged && <span className="mono faint tabs-count">共 {paged.total} 条</span>}
           </div>
 
-          {result.loading && <Loading />}
+          {result.loading && !r && <Loading />}
           {result.error && <ErrorState error={result.error} onRetry={result.reload} />}
           {r?.tab === 'all' && <OverviewView q={q} data={r} goTab={goTab} />}
           {paged && paged.items.length === 0 && (

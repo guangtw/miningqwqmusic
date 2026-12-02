@@ -303,7 +303,7 @@ export function subscribeMiningAvailability(listener: () => void) {
   miningListeners.add(listener);
   return () => { miningListeners.delete(listener); };
 }
-if (typeof window !== 'undefined') {
+if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && typeof window !== 'undefined') {
   const discover = async () => {
     if (!('MiningMemberQueue' in window) || !('MiningNativePlayback' in window)) return;
     const caps = await androidNativeCapabilities();

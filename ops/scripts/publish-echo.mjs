@@ -124,7 +124,12 @@ function testPlan(musicCommit, loginCommit, base) {
     changed = read('git', ['diff', '--name-only', '--no-renames', '-z', base.musicCommit, musicCommit, '--']).split('\0').filter(Boolean);
   } catch { /* An unknown production source keeps the complete browser suite. */ }
   const stylesOnly = changed.length > 0 && changed.every(file => /^src\/frontend\/styles\/[^/]+\.css$/.test(file));
-  return { account: false, browser: stylesOnly ? 'styles' : 'full' };
+  // Recheck both browser download flows for a catalog-only version bump.
+  // Any change to serving code or an unknown base keeps the full suite.
+  const clientCatalog = 'src/lib/client-downloads/catalog.json';
+  const catalogOnly = changed.includes(clientCatalog) &&
+    changed.every(file => file === clientCatalog || file === 'ops/scripts/publish-echo.mjs');
+  return { account: false, browser: catalogOnly ? 'catalog' : stylesOnly ? 'styles' : 'full' };
 }
 
 function writePackage(stage, manifest, base, tested, plan) {
@@ -169,7 +174,7 @@ function prepareRelease(musicCommit, loginCommit, base) {
     // Browser timing and chunk loading must exercise a fixed production build, not dev compilation/HMR.
     npm(path.join(stage, 'music'), ['run', 'build']);
     console.log('BROWSER_TEST_PLAN', plan.browser);
-    npm(path.join(stage, 'music'), ['run', 'test:e2e', ...(plan.browser === 'styles' ? ['--', '--grep', styleSmokeTests] : [])]);
+    npm(path.join(stage, 'music'), ['run', 'test:e2e', ...(plan.browser === 'styles' ? ['--', '--grep', styleSmokeTests] : plan.browser === 'catalog' ? ['--', '--grep', 'client downloads:|native Windows and Android clients hide installer entries'] : [])]);
   }
   phase = 'package';
   return writePackage(stage, manifest, base, !prepareOnly, plan);

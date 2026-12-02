@@ -10,7 +10,7 @@ public class NativePlaybackCapabilitiesTest {
         assertTrue(caps.getBoolean("nativePlayback"));
         assertTrue(caps.getBoolean("mining"));
         assertTrue(caps.getBoolean("backgroundQueue"));
-        assertFalse(caps.getBoolean("eq"));
+        assertTrue(caps.getBoolean("eq"));
     }
     @Test public void productionDoesNotExposeDebugProbeAsPlayback() throws Exception {
         JSONObject caps = NativePlaybackCapabilities.snapshot(false);

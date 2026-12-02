@@ -1,5 +1,6 @@
 #pragma once
 
+#include "StreamEq.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,7 +18,7 @@ public:
     static constexpr int latency = 912;
     explicit FrozenStage(const Kernels& kernels) : kernels_(kernels) {}
 
-    void process(float* stereo, size_t frames) {
+    void process(float* stereo, size_t frames, StreamEq* eq = nullptr) {
         for (size_t i = 0; i < frames; ++i) {
             if (widthFrames_ == 19200) {
                 updateWidth();
@@ -33,9 +34,11 @@ public:
             previousDry_ = direct;
             reflection_[pos_] = static_cast<float>(low_);
             const double room = .16 * low_ + .069 * delay(.0113 * 48000) - .042 * delay(.0187 * 48000);
-            const double center = filter(mid_.data() + pos_, kernels_.center);
-            const double side = direct + filter(mid_.data() + pos_, kernels_.crossfeed)
-                              + sideGain_ * filter(side_.data() + pos_, kernels_.surround) + roomGain_ * room;
+            double center = filter(mid_.data() + pos_, kernels_.center);
+            double side = direct + filter(mid_.data() + pos_, kernels_.crossfeed)
+                              + sideGain_ * filter(side_.data() + pos_, kernels_.surround);
+            if (eq) eq->apply(center, side, mid_[pos_], side_[pos_]);
+            side += roomGain_ * room;
             stereo[2 * i] = static_cast<float>(.70 * (center + side));
             stereo[2 * i + 1] = static_cast<float>(.70 * (center - side));
             sideGain_ += (sideTarget_ - sideGain_) * sideStep_;

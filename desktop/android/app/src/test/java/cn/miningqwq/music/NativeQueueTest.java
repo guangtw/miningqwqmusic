@@ -7,6 +7,16 @@ import static org.junit.Assert.*;
 
 public class NativeQueueTest {
     private NativeQueue.Track track(String id) { return new NativeQueue.Track(id, "sample", 10000); }
+    @Test public void largeShuffleQueueMaintainsAbsoluteIndexAndHistory() {
+        java.util.ArrayList<NativeQueue.Track> tracks = new java.util.ArrayList<>();
+        for (int i = 1; i <= 754; ++i) tracks.add(track(Integer.toString(i)));
+        NativeQueue q = new NativeQueue();
+        q.replace(tracks, 610);
+        assertTrue(q.shuffle());
+        assertNotEquals(610, q.index());
+        assertTrue(q.shufflePrevious());
+        assertEquals("611", q.current().id);
+    }
     @Test public void replacementAndStopInvalidateOldCallbacks() {
         NativeQueue q = new NativeQueue();
         long first = q.replace(Collections.singletonList(track("1")), 0);

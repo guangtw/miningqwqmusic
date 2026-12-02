@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { transformSync } = require('esbuild');
-function rig() {
+function rig(live = {}) {
   let cookie = 'mqm_refresh_token=synthetic';
   const players = [], resolutions = [], pending = [];
   let delay = false;
@@ -23,6 +23,7 @@ function rig() {
     '@kit.ArkWeb': {webview: {WebCookieManager:{fetchCookieSync: () => cookie}}},
     '../offline/OfflineTransfer': { OfflineTransfer: Transfer, validOfflineQuality: v => v === 'exhigh', OFFLINE_ORIGIN: 'https://fixture.invalid' },
     './LocalEvents': {LocalEvents: class {constructor(call){this.call=call;}}},
+    './LiveMemberAudio': live,
     './NativeAudio': {NativeAudio: class {
       constructor(events,url){this.events=events; this.url=url; players.push(this);}
       positionMs(fallback){return this.measuredMs ?? fallback;}
@@ -33,9 +34,12 @@ function rig() {
   const src=fs.readFileSync(path.join(__dirname,'../entry/src/main/ets/player/MemberQueue.ets'),'utf8');
   vm.runInNewContext(transformSync(src,{format:'cjs',loader:'ts'}).code,ctx);
   const metadata = [];
-  const queue=new ctx.module.exports.MemberQueue({update(){},memberTrack(track){metadata.push(track);}});
+  const routes = [], handoffs = [];
+  const queue=new ctx.module.exports.MemberQueue({update(){},memberTrack(track){metadata.push(track);},
+    async finishHandoff(id){handoffs.push(id); return 116000;}, reportOutput(id, route){routes.push(route);}});
+
   const start=(extra={})=>queue.start({tracks:[{id:'11',title:'A'},{id:'12',title:'B'}],index:0,position:1200,quality:'exhigh',mode:'auto',volume:0.4,repeat:'order',...extra});
-  return {queue,players,start,resolutions,pending,metadata,delay(){delay=true;},revoke(){cookie='';},
+  return {queue,players,start,resolutions,pending,metadata,routes,handoffs,delay(){delay=true;},revoke(){cookie='';},
     rotate(nextScope) { cookie += 'x'; scope = nextScope; }};
 }
 test('a rotated cookie resumes the same decoder only after matching the server membership and grant version', async () => {
@@ -205,4 +209,207 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
   session.update(true, 8200, 20000);
   await session.work;
   assert.equal(starts, beforeRecovery + 1);
+});
+
+test('Home at 1:56 in a 754-track queue keeps the absolute index and advances across the old limit', async () => {
+  const h = rig();
+  const tracks = Array.from({ length: 754 }, (_, i) => ({ id: String(i + 1), title: 'track ' + i }));
+  await h.start({ tracks, index: 611, position: 116000, mining: true });
+  assert.equal(h.players[0].position, 116);
+  assert.deepEqual(h.metadata, [tracks[611]]);
+  h.players[0].events.call('ended', true);
+  await new Promise(setImmediate);
+  h.players[1].measuredMs = 4113;
+  const cursor = h.queue.take();
+  assert.deepEqual([cursor.id, cursor.index, cursor.position], [tracks[612].id, 612, 4113]);
+});
+
+function streamRig() {
+  const jobs = [],
+    ticks = new Map();
+  let timer = 0;
+  const nativePcm = {
+    stream(id, address, position, volume, bank, mining, eq) {
+      let finish;
+      const done = new Promise((resolve) => {
+        finish = resolve;
+      });
+      jobs.push({
+        id,
+        address,
+        position,
+        start: position,
+        volume,
+        bank,
+        mining,
+        eq,
+        finish(state) {
+          finish({ state, position: this.position });
+        },
+      });
+      return done;
+    },
+    streamControl(id, action, resume) {
+      const job = jobs.find((j) => j.id === id);
+      if (action === 1) {
+        assert.ok(job.ready);
+        job.enabled = true;
+        job.start = resume;
+      }
+      if (action === 2) job.cancelled = true;
+      if (action === 3) return job.enabled ? job.position - job.start : -1;
+      return job.ready ? job.position : -1;
+    },
+  };
+  const ctx = {
+    module: { exports: {} },
+    require: () => nativePcm,
+    setInterval(fn) {
+      ticks.set(++timer, fn);
+      return timer;
+    },
+    clearInterval(id) {
+      ticks.delete(id);
+    },
+  };
+  const file = path.join(__dirname, '../entry/src/main/ets/player/LiveMemberAudio.ets');
+  vm.runInNewContext(transformSync(fs.readFileSync(file, 'utf8'), { format: 'cjs', loader: 'ts' }).code, ctx);
+  const h = rig(ctx.module.exports);
+  h.queue.renderer = {
+    cancel() {},
+    async kernelBank() {
+      return new ArrayBuffer(8);
+    },
+    async prepare() {
+      assert.fail('stream-only authorization must not write files');
+    },
+    ordinaryOutput() {},
+  };
+  return {
+    ...h,
+    jobs,
+    async tick() {
+      for (const timer of ticks.values()) timer();
+      await new Promise(setImmediate);
+    },
+  };
+}
+
+for (const eq of [false, true]) {
+  test('cold 754-track Mining stream keeps the verse, EQ=' + eq + ', and advances without the page', async () => {
+    const h = streamRig();
+    const tracks = Array.from({ length: 754 }, (_, i) => ({ id: String(i + 1), title: 'T' + i }));
+    await h.start({ tracks, index: 610, position: 116000, mining: true, eq, handoff: 7 });
+    const j = h.jobs[0];
+    assert.deepEqual([j.address, j.position, j.mining, j.eq], ['https://fixture.invalid/611', 116000, true, eq]);
+    assert.equal(h.players.length, 0);
+    await h.tick();
+    assert.equal(j.enabled, undefined);
+    j.ready = true;
+    await h.tick();
+    assert.ok(j.enabled);
+    // At Home+0.7s and Home+4.8s the device reported only the new
+    // decoder's elapsed 62/4113ms. The output head is absolute in the song.
+    for (const elapsed of [62, 4113]) {
+      j.position = 116000 + elapsed;
+      await h.tick();
+      assert.equal(h.queue.cursor.position, j.position);
+    }
+    assert.deepEqual(h.routes, ['mining']);
+    j.finish('ended');
+    await new Promise(setImmediate);
+    const next = h.jobs[1];
+    assert.deepEqual([next.address, next.position, next.eq], ['https://fixture.invalid/612', 0, eq]);
+    next.ready = true;
+    await h.tick();
+    next.position = 1840;
+    await h.tick();
+    const cursor = await h.queue.takeForPage();
+    assert.deepEqual([cursor.index, cursor.id, cursor.position, cursor.route], [611, '612', 1840, 'mining']);
+  });
+}
+
+test('a frozen output head at system mute stays still until take; the app volume stays at the requested level', async () => {
+  const h = streamRig();
+  await h.start({ position: 116000, mining: true, eq: false });
+  const job = h.jobs[0];
+  job.ready = true;
+  job.position = 116062;
+  await h.tick();
+  // No system output progresses between this observation and foreground return.
+  for (let i = 0; i < 6; i++) await h.tick();
+  const cursor = h.queue.take();
+  assert.equal(cursor.position, 116062);
+  assert.equal(job.volume, 0.4);
+});
+
+test('a failed live decoder falls back at its measured head and reports dry output', async () => {
+  const h = streamRig();
+  await h.start({ position: 116000, mining: true, eq: true, handoff: 1 });
+  const job = h.jobs[0];
+  job.ready = true;
+  await h.tick();
+  job.position = 120113;
+  await h.tick();
+  job.finish('error');
+  await new Promise(setImmediate);
+  const ordinary = h.players[0];
+  assert.equal(ordinary.position, 120.113);
+  ordinary.events.call('playing', true);
+  ordinary.events.call('position', 120.5);
+  assert.deepEqual(h.routes, ['mining', 'dry']);
+  assert.equal(h.queue.take().route, 'dry');
+});
+
+test('system next during cold authorization retires the page without seeking the next song to its verse', async () => {
+  const h = streamRig();
+  h.delay();
+  const opening = h.start({ position: 116000, mining: true, eq: true, handoff: 7 });
+  h.queue.command('nexttrack', 0);
+  h.pending[1]();
+  await new Promise(setImmediate);
+  h.pending[0]();
+  await opening;
+  const next = h.jobs[0];
+  next.ready = true;
+  await h.tick();
+  assert.deepEqual(h.handoffs, [7]);
+  assert.equal(next.start, 0);
+  assert.equal(h.queue.take().id, '12');
+});
+
+test('the advancing original-output head crosses tracks in the 190-second control trace', async () => {
+  const h = rig();
+  const tracks = [
+    { id: '11', title: '水星记', durationMs: 260000 },
+    { id: '12', title: '起风了', durationMs: 300000 },
+  ];
+  await h.start({ tracks, position: 116000, mining: false, eq: false, handoff: 7 });
+  const original = h.players[0];
+  original.events.call('playing', true);
+  original.events.call('position', 260);
+  original.events.call('ended', true);
+  await new Promise(setImmediate);
+  const next = h.players[1];
+  next.events.call('playing', true);
+  // 144 seconds on the first track and a further 46 on the second.
+  next.measuredMs = 46000;
+  next.events.call('position', 46);
+  const cursor = h.queue.take();
+  assert.deepEqual([cursor.id, cursor.index, cursor.position, cursor.route], ['12', 1, 46000, 'dry']);
+  assert.equal(next.volume, .4); // App gain is independent of the handset volume step.
+});
+
+test('independent EQ on an ordinary track opens the EQ-only stream and reports its heard output', async () => {
+  const h = streamRig();
+  await h.start({ mining: false, eq: true, handoff: 1 });
+  const job = h.jobs[0];
+  assert.equal(job.mining, false);
+  assert.equal(job.eq, true);
+  job.ready = true;
+  await h.tick();
+  job.position = job.start + 500;
+  await h.tick();
+  assert.deepEqual(h.routes, ['eq']);
+  h.queue.take();
 });

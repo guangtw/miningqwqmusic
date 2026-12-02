@@ -49,6 +49,7 @@ public final class NativePcmPlayer implements AutoCloseable {
     private volatile boolean hasOutput;
     private volatile AudioTrack currentTrack;
     private float volume = 1;
+    private boolean useEq;
     private Source source;
     private StageFactory factory;
 
@@ -57,6 +58,10 @@ public final class NativePcmPlayer implements AutoCloseable {
         start(source, mining, 0, 1);
     }
     synchronized void start(Source source, StageFactory mining, long position, float volume) {
+        start(source, mining, position, volume, false);
+    }
+    synchronized void start(Source source, StageFactory mining, long position, float volume, boolean eq) {
+        useEq = eq;
         if (closed || source == null) throw new IllegalStateException("Player closed or no source");
         this.volume = volume;
         this.source = source; this.factory = mining; paused = false;
@@ -72,7 +77,8 @@ public final class NativePcmPlayer implements AutoCloseable {
         cursor = position;
         hasOutput = false;
         Source chosen = source; StageFactory stage = factory;
-        worker.execute(() -> run(chosen, stage, ticket, position));
+        boolean eq = useEq;
+        worker.execute(() -> run(chosen, stage, ticket, position, eq));
     }
     public synchronized void pause(boolean value) {
         paused = value;
@@ -95,7 +101,7 @@ public final class NativePcmPlayer implements AutoCloseable {
     private boolean active(int ticket) { return !closed && ticket == generation && !Thread.currentThread().isInterrupted(); }
     private void post(int ticket, Runnable action) { main.post(() -> { if (active(ticket)) action.run(); }); }
     private void route(int ticket, String route) { if (listener != null) post(ticket, () -> listener.onRoute(route)); }
-    private void run(Source source, StageFactory stageFactory, int ticket, long startMs) {
+    private void run(Source source, StageFactory stageFactory, int ticket, long startMs, boolean eq) {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
         AudioTrack track = null;
@@ -125,19 +131,22 @@ public final class NativePcmPlayer implements AutoCloseable {
             codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
             codec.configure(format, null, null, 0); codec.start();
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            PcmFormat pcm = null;
-            float[] block = new float[768], dry = new float[768];
+            PcmFormat pcm = null, outputFormat = null;
+            Stereo48k resampler = null;
+            float[] decoded = new float[768], block = decoded, dry = new float[768];
             FrozenStage stage = null;
+            StreamEq equalizer = null;
             boolean inputEnd = false, outputEnd = false, submitted = false;
             int warm = 0;
-            long written = 0;
+            long written = 0, clockBase = startMs;
+            boolean foundStart = false, reportedEq = false;
             route(ticket, "dry");
             while (active(ticket) && !outputEnd) {
                 if (replay && android.os.SystemClock.elapsedRealtime() >= nextAccountCheck) {
                     if (!member.authorizedNow()) throw new IOException("Playback authorization changed");
                     nextAccountCheck = android.os.SystemClock.elapsedRealtime() + 1000;
                 }
-                if (track != null && !ready(track, ticket, startMs, written, pcm, head)) continue;
+                if (track != null && !ready(track, ticket, clockBase, written, outputFormat, head)) continue;
                 if (track == null && paused) { Thread.sleep(10); continue; }
                 if (!inputEnd) {
                     int slot = codec.dequeueInputBuffer(1000);
@@ -158,10 +167,18 @@ public final class NativePcmPlayer implements AutoCloseable {
                     MediaFormat out = codec.getOutputFormat();
                     int encoding = out.containsKey(MediaFormat.KEY_PCM_ENCODING) ? out.getInteger(MediaFormat.KEY_PCM_ENCODING) : PcmFormat.PCM_16;
                     pcm = new PcmFormat(out.getInteger(MediaFormat.KEY_SAMPLE_RATE), out.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding);
+                    outputFormat = pcm;
+                    if ((eq || stageFactory != null) && pcm.supportsMining() && pcm.rate != FrozenStage.RATE) {
+                        resampler = new Stereo48k(pcm.rate);
+                        block = new float[resampler.maxSamples(decoded.length / 2)];
+                        dry = new float[block.length];
+                        outputFormat = new PcmFormat(FrozenStage.RATE, 2, PcmFormat.PCM_FLOAT);
+                    }
+                    if (eq && pcm.channels == 2) equalizer = new StreamEq(outputFormat.rate);
                     int mask = pcm.channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
-                    int min = AudioTrack.getMinBufferSize(pcm.rate, mask, AudioFormat.ENCODING_PCM_FLOAT);
+                    int min = AudioTrack.getMinBufferSize(outputFormat.rate, mask, AudioFormat.ENCODING_PCM_FLOAT);
                     if (min <= 0) throw new IOException("Unsupported output format");
-                    track = new AudioTrack.Builder().setAudioFormat(new AudioFormat.Builder().setSampleRate(pcm.rate)
+                    track = new AudioTrack.Builder().setAudioFormat(new AudioFormat.Builder().setSampleRate(outputFormat.rate)
                             .setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
                             .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -172,7 +189,7 @@ public final class NativePcmPlayer implements AutoCloseable {
                         track.setVolume(volume);
                         currentTrack = track;
                     }
-                    if (member != null && startMs == 0 && volume > 0 && stageFactory != null && pcm.supportsMining() && expectedFrames > 0) {
+                    if (!eq && member != null && startMs == 0 && volume > 0 && stageFactory != null && pcm.supportsMining() && expectedFrames > 0) {
                         try {
                             WetTrackCache.Write writer = member.beginCapture(expectedFrames);
                             if (writer != null) capture = new PlayedPcmCapture(writer, member::mayPublish);
@@ -190,38 +207,52 @@ public final class NativePcmPlayer implements AutoCloseable {
                     bytes.position(info.offset); bytes.limit(info.offset + info.size);
                     int skip = pcm.skipFrames(startMs * 1000, info.presentationTimeUs, info.size / pcm.bytesPerFrame);
                     bytes.position(bytes.position() + skip * pcm.bytesPerFrame);
+                    if (!foundStart && bytes.remaining() >= pcm.bytesPerFrame) {
+                        clockBase = Math.max(startMs, (info.presentationTimeUs + skip * 1_000_000L / pcm.rate) / 1000);
+                        foundStart = true;
+                    }
                     while (active(ticket) && bytes.remaining() >= pcm.bytesPerFrame) {
-                        if (!ready(track, ticket, startMs, written, pcm, head)) continue;
-                        int samples = pcm.readFloats(bytes, block), frames = samples / pcm.channels;
+                        if (!ready(track, ticket, clockBase, written, outputFormat, head)) continue;
+                        int samples = pcm.readFloats(bytes, decoded);
+                        if (resampler != null) samples = resampler.convert(decoded, samples, block);
+                        if (samples == 0) continue;
+                        int frames = samples / pcm.channels;
                         if (pending != null && pending.isDone()) {
-                            try { stage = pending.get(); if (stage == null) route(ticket, "dry-mining-unavailable"); }
-                            catch (Exception failure) { route(ticket, "dry-mining-unavailable"); }
+                            try { stage = pending.get(); if (stage == null && equalizer == null) route(ticket, "dry-mining-unavailable"); }
+                            catch (Exception failure) { if (equalizer == null) route(ticket, "dry-mining-unavailable"); }
                             pending = null;
                         }
                         if (stage != null) {
-                            boolean transition = warm < FrozenStage.LATENCY + 1680;
+                            int transitionFrames = 1680;
+                            boolean transition = warm < FrozenStage.LATENCY + transitionFrames;
                             if (transition) System.arraycopy(block, 0, dry, 0, samples);
-                            stage.process(block, frames);
+                            stage.process(block, frames, equalizer);
                             if (transition) {
                                 for (int f = 0; f < frames; f++) {
-                                    float wet = Math.max(0, Math.min(1, (warm + f - FrozenStage.LATENCY) / 1680f));
+                                    float wet = Math.max(0, Math.min(1, (warm + f - FrozenStage.LATENCY) / (float)transitionFrames));
                                     for (int ch = 0; ch < 2; ch++) { int i = 2*f+ch; block[i] = dry[i] + wet * (block[i]-dry[i]); }
                                 }
                                 // Rendering and writing can lead the output head by several buffers.
-                                if (warm == 0) head.expectMining(written + FrozenStage.LATENCY + 1680 + 1);
+                                if (warm == 0) head.expectMining(written + FrozenStage.LATENCY + transitionFrames + 1);
                                 warm += frames;
                             }
                         }
+                        if (stage == null && equalizer != null) equalizer.process(block, frames);
                         PcmWriteCursor writing = new PcmWriteCursor(samples, pcm.channels);
                         while (active(ticket) && !writing.done()) {
-                            if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                            if (!ready(track, ticket, clockBase, written, outputFormat, head)) continue;
                             int n = track.write(block, writing.offset(), writing.remaining(), AudioTrack.WRITE_NON_BLOCKING);
                             int framesWritten = writing.accept(n);
                             if (n == 0) { Thread.sleep(5); continue; }
                             written += framesWritten;
-                            update(track, ticket, startMs, written, pcm, head);
+                            update(track, ticket, clockBase, written, outputFormat, head);
+                            if (!reportedEq && equalizer != null && hasOutput && !head.playedMining) {
+                                route(ticket, "eq");
+                                reportedEq = true;
+                            }
                             if (!submitted && stageFactory != null && pcm.supportsMining()) {
-                                submitted = true; pending = loader.submit(stageFactory::create);
+                                submitted = true;
+                                pending = loader.submit(requestedStage::create);
                             }
                         }
                         if (capture != null && writing.done()) capture.append(block, samples);
@@ -231,11 +262,12 @@ public final class NativePcmPlayer implements AutoCloseable {
             // Flush delayed DSP samples before draining hardware output.
             int tail = stage == null ? 0 : FrozenStage.LATENCY;
             while (active(ticket) && tail > 0) {
-                if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                if (!ready(track, ticket, clockBase, written, outputFormat, head)) continue;
                 Arrays.fill(block, 0); int frames = Math.min(tail, block.length / 2);
-                stage.process(block, frames); PcmWriteCursor writing = new PcmWriteCursor(frames * 2, 2);
+                stage.process(block, frames, equalizer);
+                PcmWriteCursor writing = new PcmWriteCursor(frames * 2, 2);
                 while (active(ticket) && !writing.done()) {
-                    if (!ready(track, ticket, startMs, written, pcm, head)) continue;
+                    if (!ready(track, ticket, clockBase, written, outputFormat, head)) continue;
                     int n = track.write(block, writing.offset(), writing.remaining(), AudioTrack.WRITE_NON_BLOCKING);
                     int framesWritten = writing.accept(n);
                     if (n == 0) { Thread.sleep(5); continue; }
@@ -245,10 +277,10 @@ public final class NativePcmPlayer implements AutoCloseable {
                 tail -= frames;
             }
             while (active(ticket) && track != null && head.update(track.getPlaybackHeadPosition()) < written) {
-                if (ready(track, ticket, startMs, written, pcm, head)) Thread.sleep(5);
+                if (ready(track, ticket, clockBase, written, outputFormat, head)) Thread.sleep(5);
             }
             if (active(ticket)) {
-                if (track != null) update(track, ticket, startMs, written, pcm, head);
+                if (track != null) update(track, ticket, clockBase, written, outputFormat, head);
                 if (capture != null && stage != null && head.playedMining && written == expectedFrames && member.inputComplete())
                     capture.finish();
                 if (listener != null) post(ticket, listener::onEnded);
@@ -258,7 +290,7 @@ public final class NativePcmPlayer implements AutoCloseable {
                 try {
                     Source fallback = member.streamFallback();
                     long resume = Math.max(startMs, cursor);
-                    worker.execute(() -> run(fallback, requestedStage, ticket, resume));
+                    worker.execute(() -> run(fallback, requestedStage, ticket, resume, eq));
                     return;
                 } catch (IOException | RuntimeException unavailable) { /* Report the original failure. */ }
             }
@@ -275,7 +307,7 @@ public final class NativePcmPlayer implements AutoCloseable {
     private synchronized void update(AudioTrack track, int ticket, long start, long written, PcmFormat pcm, PcmFormat.HeadCounter head) {
         if (active(ticket)) {
             long played = head.update(track.getPlaybackHeadPosition());
-            if (played > 0) hasOutput = true;
+            if (Math.min(played, written) > 0) hasOutput = true;
             if (head.reachedMining(Math.min(played, written))) route(ticket, "mining");
             cursor = pcm.positionMs(start, played, written);
         }

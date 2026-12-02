@@ -1,6 +1,6 @@
 package cn.miningqwq.music;
 
-/** Streaming 48 kHz stereo port of the frozen B spatial path with smart EQ off. */
+/** Streaming 48 kHz stereo port of the frozen B spatial path with optional adaptive tone controls. */
 public final class FrozenStage {
     public static final int RATE = 48000;
     public static final int LATENCY = 912;
@@ -53,7 +53,11 @@ public final class FrozenStage {
     }
 
     /** Interleaved stereo floats. Carries FIR, room and width history between decoder buffers. */
-    public void process(float[] stereo, int frames) {
+    interface Tone {
+        void apply(float[] frame, int at, double center, double sides, double rawMid, double rawSide);
+    }
+    public void process(float[] stereo, int frames) { process(stereo, frames, null); }
+    void process(float[] stereo, int frames, Tone eq) {
         for (int i = 0; i < frames; i++) {
             if (widthFrame == WIDTH_STEP) { updateWidth(); widthFrame = 0; }
             float l = stereo[2 * i], r = stereo[2 * i + 1];
@@ -69,7 +73,12 @@ public final class FrozenStage {
                     - .042 * delayedReflection(.0187 * RATE);
             double center = convolve(mid, pos, kernels[0]);
             double sides = direct + convolve(mid, pos, kernels[1])
-                    + sideGain * convolve(side, pos, kernels[2]) + roomGain * room;
+                    + sideGain * convolve(side, pos, kernels[2]);
+            if (eq != null) {
+                eq.apply(stereo, 2*i, center, sides, mid[pos], side[pos]);
+                center = stereo[2*i]; sides = stereo[2*i+1];
+            }
+            sides += roomGain * room;
             stereo[2 * i] = (float) (.70 * (center + sides));
             stereo[2 * i + 1] = (float) (.70 * (center - sides));
             sideGain += (sideTarget - sideGain) * sideStep;

@@ -38,6 +38,8 @@ export interface PlayerState {
   miningDetail: string | null;
   /** EQ variant actually loaded in the decoder. null for ordinary audio. */
   activeMiningEq: boolean | null;
+  /** EQ observed on the native output while the shell owns playback. */
+  nativeEq: boolean | null;
   /** 后端报告的音质（可低于偏好）；未取到地址或缺少字段时为 null。 */
   level: PlayQualityLevel | null;
   /** 本次请求的策略与实际命中的链路分开提供给展示层。 */
@@ -64,7 +66,7 @@ export const playerStore = createStore<PlayerState>({
   lyric: null,
   preview: false,
   mining: 'idle', miningDetail: null,
-  activeMiningEq: null,
+  activeMiningEq: null, nativeEq: null,
   level: null,
   unblockMode: 'auto',
   resolvedVia: null,
@@ -164,7 +166,7 @@ async function softPlay(): Promise<void> {
   if (audio === eqAudio && token === loadToken && audible()) {
     sound.markRunning();
     if (liveMiningSelected() && loaded?.liveAllowed) {
-      set({ mining: 'ready', activeMiningEq: getSettings().eq });
+      set({ mining: 'ready', activeMiningEq: getSettings().eq, miningDetail: null });
       recordOutput();
     }
   }
@@ -352,7 +354,7 @@ function activate(el: HTMLAudioElement) {
 
 const nativeBackground = () => !catalogPlayback && mobilePlayback && document.hidden;
 let backgroundGeneration = 0;
-const backgroundDetail = '后台使用原音续播，下一首在前台播放时可恢复声场。';
+const backgroundDetail = '后台正在使用原音续播。';
 
 async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioElement> {
   const plain = () => audio === eqAudio ? plainAudio() : audio;
@@ -380,20 +382,72 @@ async function ordinaryDecoder(url: string, spatial = false): Promise<HTMLAudioE
   return attached && (spatial || getSettings().eq) ? eqAudio : plain();
 }
 
-function bypassEq(failure: sound.DspFailure | null) {
+// ArkWeb only forwards a seek to its new native player after media readiness.
+function seekPrepared(el: HTMLMediaElement, seconds: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const target = Math.min(seconds, Number.isFinite(el.duration) ? el.duration : Infinity);
+  if (Math.abs(el.currentTime - target) < .05) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer);
+      el.removeEventListener('seeked', finish);
+      el.removeEventListener('error', finish);
+      signal.removeEventListener('abort', finish);
+      if (signal.aborted || el.error || el.seeking || Math.abs(el.currentTime - target) > .5) {
+        reject(new Error('解码器未完成进度定位。'));
+      } else resolve();
+    };
+    const timer = setTimeout(finish, 20000);
+    el.addEventListener('seeked', finish);
+    el.addEventListener('error', finish);
+    signal.addEventListener('abort', finish, { once: true });
+    try { el.currentTime = target; } catch { finish(); return; }
+    if (!el.seeking && Math.abs(el.currentTime - target) < .05) finish();
+  });
+}
+
+let bypassController: AbortController | undefined;
+let lastUserSeek: { position: number } | undefined;
+async function bypassEq(failure: sound.DspFailure | null) {
   if (audio !== eqAudio || !loaded || loaded.mining) return;
   const url = audio.getAttribute('src');
   if (!url) return;
-  const position = audio.currentTime;
-  activate(plainAudio());
+  const previous = audio;
+  const replacement = plainAudio();
+  const owner = loaded;
+  const start = previous.currentTime;
+  const seekAtStart = lastUserSeek;
+  bypassController?.abort();
+  const controller = bypassController = new AbortController();
+  const background = nativeBackground();
+  const signal = loadController ? AbortSignal.any([controller.signal, loadController.signal]) : controller.signal;
+  try {
+    await waitForMedia(replacement, url, signal);
+    if (previous !== audio || loaded !== owner || signal.aborted || (background && !document.hidden)) return;
+    // A lock-screen seek during preparation supersedes the original handoff verse.
+    let acceptedSeek: typeof lastUserSeek;
+    do {
+      acceptedSeek = lastUserSeek;
+      const target = acceptedSeek && acceptedSeek !== seekAtStart
+        ? acceptedSeek.position / 1000 : Math.max(start, previous.currentTime);
+      await seekPrepared(replacement, target, signal);
+    } while (acceptedSeek !== lastUserSeek);
+    if (previous !== audio || loaded !== owner || signal.aborted || (background && !document.hidden)) return;
+    activate(replacement);
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    return;
+  } finally {
+    if (bypassController === controller) bypassController = undefined;
+    if (audio !== replacement) discard(replacement);
+  }
   sound.markBypassed(failure);
-  audio.src = url;
-  audio.currentTime = position;
-  if (liveMiningSelected()) set({ mining: 'unavailable', activeMiningEq: null });
+  if (liveMiningSelected()) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: background ? backgroundDetail : null });
   if (intendedPlaying) return playDecoder();
 }
 
 if (!catalogPlayback) sound.onProcessingFailure(reason => {
+  if (document.hidden && handedLoad === loadToken) return;
   if (audio === eqAudio && loaded) void bypassEq(reason)?.catch(() => set({ playing: false }));
 });
 
@@ -407,7 +461,7 @@ function syncPosition() {
   if (!outgoing() && !(mobilePlayback && document.hidden)) set({ position: audio.currentTime * 1000 });
 }
 export function advanceOnEnd() {
-  if (outgoing()) return;
+  if (outgoing() || (document.hidden && handedLoad === loadToken)) return;
   if (!canAutoAdvance()) { set({ playing: false }); return; }
   if (get().mode === 'one') {
     audio.currentTime = 0;
@@ -551,15 +605,26 @@ async function restoreMemberQueue() {
     if (wasHanded && intendedPlaying && audio.paused) await softPlay();
   } else {
     const q = get().queue;
+    if (get().mode === 'shuffle' && Array.isArray(cursor.history)) {
+      history.splice(0, history.length, ...cursor.history.slice(-2048).filter(i => Number.isInteger(i) && i >= 0 && i < q.length));
+    }
     const index = q[cursor.index]?.id === cursor.id ? cursor.index : q.findIndex(t => t.id === cursor.id);
     if (index < 0 || !Number.isFinite(cursor.position) || cursor.position < 0) return;
     if (wasHanded && index === get().index && loaded?.id === cursor.id && !expiringSoon() &&
         audio.readyState >= 1 && audio.getAttribute('src')) {
+      if (liveMiningSelected() && cursor.route && cursor.route !== 'mining') {
+        set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
+      }
       intendedPlaying = cursor.playing;
-      audio.currentTime = cursor.position / 1000;
-      set({ position: cursor.position, playing: false, loading: cursor.playing });
+      // On a quick return the first native block may still be preparing
+      // while the outgoing page has kept playing past its submitted position.
+      const position = cursor.route === 'pending' && !audio.paused && cursor.playing
+        ? Math.max(cursor.position, audio.currentTime * 1000) : cursor.position;
+      audio.currentTime = position / 1000;
+      set({ position, playing: false, loading: cursor.playing });
       if (cursor.playing) await softPlay();
       else audio.pause();
+      if (audio !== eqAudio && (liveMiningSelected() || getSettings().eq)) await applyLiveSound();
       return;
     }
     await resolveAndPlay(index, { startAt: cursor.position, autoplay: cursor.playing, nativeResume: true });
@@ -569,8 +634,8 @@ function handoffMemberQueue(): boolean {
   const bridge = memberBridge();
   const s = get();
   if (attemptedHiddenLoad === loadToken || !bridge || !loaded?.memberAllowed || loaded.offlinePick ||
-      !audible() || !intendedPlaying || remoteTarget || !canAutoAdvance() || s.mode === 'shuffle' ||
-      s.queue.length > 200 || getSettings().eq || (miningSelected() && !(bridge.wetCache === true && liveMiningSelected() && !loaded.mining)) || !loaded.quality) return false;
+      !audible() || !intendedPlaying || remoteTarget || !canAutoAdvance() || (s.mode === 'shuffle' && !bridge.shuffle) ||
+      s.queue.length > (bridge.maxTracks ?? 200) || (getSettings().eq && !bridge.soundOptions) || (miningSelected() && !(bridge.wetCache === true && liveMiningSelected() && !loaded.mining)) || !loaded.quality) return false;
   const revision = ++handoffRevision;
   const token = loadToken;
   attemptedHiddenLoad = token;
@@ -578,6 +643,16 @@ function handoffMemberQueue(): boolean {
   cancelPreparation();
   pendingEqStart = null;
   const position = audio.currentTime * 1000;
+  const seekAtStart = lastUserSeek;
+  if (bridge.soundOptions) {
+    Reflect.set(window, 'miningNativeOutput', (request: number, route: string) => {
+      if (request !== revision || revision !== handoffRevision || !document.hidden) return;
+      const wet = route === 'mining';
+      set({ nativeEq: route === 'eq' || (wet && getSettings().eq),
+        ...(liveMiningSelected() ? { mining: wet ? 'ready' : 'unavailable',
+          activeMiningEq: wet ? getSettings().eq : null, miningDetail: wet ? null : backgroundDetail } : {}) });
+    });
+  }
   if (bridge.preparedHandoff) {
     // The trusted shell calls this only after its replacement AVPlayer is prepared.
     let finished = false;
@@ -586,14 +661,17 @@ function handoffMemberQueue(): boolean {
       finished = true;
       const cursor = audio.currentTime * 1000;
       audio.pause();
-      return Number.isFinite(cursor) ? cursor : position;
+      if (lastUserSeek && seekAtStart !== lastUserSeek) return lastUserSeek.position;
+      return Number.isFinite(cursor) ? Math.max(cursor, position) : position;
     });
   }
   const starting = bridge.start({ tracks: s.queue.map(t => ({ id: t.id, title: t.name.slice(0, 256), durationMs: Math.max(0, Math.round(t.durationMs || 0)),
     ...(bridge.trackMetadata ? { artist: t.artists.map(a => a.name).join(' / ').slice(0, 192),
       album: t.album?.name?.slice(0, 192) ?? '', cover: (coverOf(t) ?? '').replace(/^http:\/\//i, 'https://').slice(0, 1024) } : {}) })),
+    ...(bridge.shuffle && s.mode === 'shuffle' ? { history: history.slice(-2048).filter(i => i >= 0 && i < s.queue.length) } : {}),
     index: s.index, position, repeat: s.mode, quality: s.level ?? loaded.quality, mode: s.unblockMode,
-    volume: s.muted ? 0 : s.volume, ...(bridge.preparedHandoff ? { handoff: revision } : {}),
+    ...(bridge.soundOptions ? { eq: getSettings().eq } : {}),
+    volume: s.muted ? 0 : s.volume, ...(bridge.preparedHandoff || bridge.soundOptions ? { handoff: revision } : {}),
     ...(bridge.wetCache === true && liveMiningSelected() ? { mining: true } : {}) });
   // Keep the outgoing decoder audible during the native authorization and source lookup.
   // A foreground return or a user action can supersede this request before it acknowledges.
@@ -603,6 +681,7 @@ function handoffMemberQueue(): boolean {
     if (token !== loadToken || revision !== handoffRevision) return;
     handedLoad = -1;
     if (!intendedPlaying) return;
+    if (audio.ended) { advanceOnEnd(); return; }
     if (nativeBackground() && audio === eqAudio) {
       void bypassEq('suspended')?.catch(() => set({ playing: false }));
     } else void softPlay().catch(() => set({ playing: false }));
@@ -622,10 +701,18 @@ if (mobilePlayback) document.addEventListener('visibilitychange', () => {
     gain = 1;
     applyVolume();
   }
-  if (!document.hidden) attemptedHiddenLoad = -1;
+  if (!document.hidden) {
+    set({ nativeEq: null });
+    attemptedHiddenLoad = -1;
+    bypassController?.abort();
+  }
   if (memberBridge()) {
-    if (!document.hidden) void restoreMemberQueue().catch(() => {});
-    else if (handoffMemberQueue()) return;
+    if (!document.hidden) {
+      void restoreMemberQueue().catch(() => {});
+      if (handedLoad !== loadToken && loaded && audio !== eqAudio && (liveMiningSelected() || getSettings().eq)) {
+        void applyLiveSound();
+      }
+    } else if (handedLoad === loadToken || handoffMemberQueue()) return;
   }
   if (!nativeBackground()) return;
   ++backgroundGeneration;
@@ -636,7 +723,7 @@ if (mobilePlayback) document.addEventListener('visibilitychange', () => {
   void bypassEq('suspended')?.catch(() => {
     if (loaded === current && audio.paused) set({ playing: false });
   });
-  if (liveMiningSelected()) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
+  if (audio !== eqAudio && liveMiningSelected()) set({ mining: 'unavailable', activeMiningEq: null, miningDetail: backgroundDetail });
 });
 
 function expiryOf(src: { expiresAt?: string; ttlSeconds?: number }) {
@@ -793,7 +880,7 @@ async function resolveAndPlay(
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
   set({ loading: true, unblockMode, canSwitchToStableSource: false,
-    activeMiningEq: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
+    activeMiningEq: null, nativeEq: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining || spatial ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, preview: false } : {}) });
 
   try {
     // Coalesce same-tick changes before starting either request.
@@ -832,6 +919,14 @@ async function resolveAndPlay(
       await waitForMedia(audio, src.url, signal);
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
+    if (preloadCursor) {
+      let target: number;
+      do {
+        target = pendingLoad.position;
+        await seekPrepared(audio, target / 1000, signal);
+        if (signal.aborted || token !== loadToken || !pendingLoad) return;
+      } while (pendingLoad.position !== target);
+    }
     const at = pendingLoad.position;
     pendingLoad = null;
     loaded = { id: track.id, mining, offlinePick: !!opts.offlineEntry || !!opts.forceOriginal, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: mining || local ? Infinity : expiryOf(src), local,
@@ -858,7 +953,7 @@ async function resolveAndPlay(
     if (remoteTarget) audio.addEventListener('loadedmetadata', alignRemote, { once: true });
     // 暂停状态下不会触发 timeupdate，进度条的位置要自己同步一下
     if (at || opts.resumeAt != null || opts.startAt != null || mining || opts.offlineEntry) {
-      audio.currentTime = at / 1000;
+      if (!preloadCursor) audio.currentTime = at / 1000;
       set({ position: at });
     }
     const sourceLevel = src.levelInferred ? null : src.level ?? null;
@@ -1074,6 +1169,7 @@ export function seek(ms: number) {
   if (pendingLoad?.id === track.id) pendingLoad.position = position;
   else if (loaded?.id === track.id) audio.currentTime = position / 1000;
   else return;
+  lastUserSeek = { position };
   if (remoteTarget) remoteTarget = null;
   set({ position });
   emit('seek');
@@ -1184,7 +1280,7 @@ function unload(keepSourceChoice = false) {
     lastQualityNotice = '';
     stableSourceTrackId = null;
   }
-  set({ playing: false, loading: false, mining: 'idle', activeMiningEq: null, level: null, resolvedVia: null, access: null,
+  set({ playing: false, loading: false, mining: 'idle', activeMiningEq: null, nativeEq: null, level: null, resolvedVia: null, access: null,
     canSwitchToStableSource: false, unblockMode: keepSourceChoice ? get().unblockMode : 'auto' });
 }
 
@@ -1399,6 +1495,7 @@ async function applyOrdinaryEq() {
 
 // Prepare the same authorized URL while the current decoder continues to play.
 async function applyLiveSound() {
+  bypassController?.abort();
   cancelPreparation();
   const previous = loaded;
   if (!previous || pendingLoad) return;

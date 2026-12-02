@@ -105,8 +105,10 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   }, [open, place]);
 
   // 实际档位只认后端这次播放响应报的；正在放却没报档位时如实说「未确认」，不拿请求值顶替
+  const nativeEq = useStore(playerStore, (s) => s.nativeEq);
   const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);
-  const ordinaryEq = useStore(soundStore, (s) => s.dsp === 'on' && s.eq);
+  const localEq = useStore(soundStore, (s) => s.dsp === 'on' && s.eq);
+  const ordinaryEq = nativeEq ?? localEq;
   const actual = !!audioSource();
   const miningChosen = choice === 'mining';
   const unconfirmed = activeMiningEq === null && actual && !!track && !loading && !level;

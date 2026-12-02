@@ -1,6 +1,9 @@
-export interface MemberCursor { id: string; index: number; position: number; playing: boolean }
+export interface MemberCursor { id: string; index: number; position: number; playing: boolean; route?: string; history?: number[] }
 interface MemberBridge {
   version: number;
+  maxTracks?: number;
+  soundOptions?: boolean;
+  shuffle?: boolean;
   wetCache?: boolean;
   trackMetadata?: boolean;
   preparedHandoff?: boolean;

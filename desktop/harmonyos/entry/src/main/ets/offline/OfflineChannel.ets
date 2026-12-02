@@ -45,7 +45,7 @@ function receiver(label: string, origin: string, cold: boolean): string {
         if (pending.size >= 32) return reject(new Error('queue_full'));
         const seq = ++sequence;
         const text = JSON.stringify({seq, command, payload});
-        if (text.length > (command === 'member-start' ? 524288 : 24576)) return reject(new Error('invalid_request'));
+        if (text.length > (command === 'member-start' ? 8388608 : 24576)) return reject(new Error('invalid_request'));
         const timer = setTimeout(() => { pending.delete(seq); reject(new Error('timeout')); }, 60000);
         pending.set(seq, {resolve, reject, timer});
         port.postMessage(text);
@@ -54,7 +54,7 @@ function receiver(label: string, origin: string, cold: boolean): string {
         if (caps?.version !== 1) return;
         Object.defineProperty(window, 'MiningOffline', {configurable: true, value: Object.freeze({version: 1, request})});
         if (!${cold}) Object.defineProperty(window, 'MiningMemberQueue', {configurable: true, value: Object.freeze({
-          version: 1, wetCache: true, trackMetadata: true, preparedHandoff: true,
+          version: 1, maxTracks: 2048, shuffle: true, soundOptions: true, wetCache: true, trackMetadata: true, preparedHandoff: true,
           start: data => request('member-start', data), take: () => request('member-take'),
           stop: () => request('member-stop')
         })});
@@ -105,7 +105,7 @@ export class OfflineChannel {
     let active = 0;
     native.onMessageEvent(async (raw: webview.WebMessage): Promise<void> => {
       if (this.port !== native || revision !== this.generation || !this.trusted() ||
-        typeof raw !== 'string' || raw.length > 524288 || active >= 32) return;
+        typeof raw !== 'string' || raw.length > 8388608 || active >= 32) return;
       let message: Envelope;
       try { message = JSON.parse(raw) as Envelope; } catch { return; }
       if (!message || !Number.isSafeInteger(message.seq) || message.seq <= 0 || typeof message.command !== 'string' ||

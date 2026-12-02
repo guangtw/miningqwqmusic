@@ -19,6 +19,14 @@ export class MemberRender {
   ordinaryOutput(track: string): void { this.store.ordinaryOutput(track); }
   cancel(): void { if (this.rendering) nativePcm.cancel(); }
 
+  async kernelBank(): Promise<ArrayBuffer> {
+    if (!this.bank) {
+      const data = await this.context.resourceManager.getRawFileContent('mining_kernels.bin');
+      this.bank = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    }
+    return this.bank;
+  }
+
   async prepare(track: string, transfer: OfflineTransfer, account: string, quality: string, mode: string, valid: () => boolean): Promise<PreparedWet | undefined> {
     const src = transfer.memberCache;
     if (!src || !account || !valid()) return undefined;
@@ -29,13 +37,10 @@ export class MemberRender {
     const lease: WetGrant = { identity: digest.digest(), valid: valid };
     const prepared = await this.store.prepareWet(track, src, lease, async (input, size, output, limit): Promise<number> => {
       if (!valid() || !networkAllowed(true) || this.rendering) return 0;
-      if (!this.bank) {
-        const data = await this.context.resourceManager.getRawFileContent('mining_kernels.bin');
-        this.bank = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-      }
+      const bank = await this.kernelBank();
       if (!valid() || this.rendering) return 0;
       this.rendering = true;
-      try { return await nativePcm.render(input, size, output, limit, this.bank); }
+      try { return await nativePcm.render(input, size, output, limit, bank); }
       finally { this.rendering = false; }
     }, async (write): Promise<void> => {
       if (!valid() || !networkAllowed(true)) throw new Error('interrupted');

@@ -29,7 +29,10 @@ import java.util.List;
 
 /** Foreground service for WebView controls or a service-owned member playback queue. */
 public final class PlaybackService extends Service {
-    interface Commands { void send(String action, long position); }
+    interface Commands {
+        void send(String action, long position);
+        default void output(long request, String route) {}
+    }
     final class LocalBinder extends Binder { PlaybackService service() { return PlaybackService.this; } }
 
     private static final String CHANNEL = "playback";
@@ -57,13 +60,16 @@ public final class PlaybackService extends Service {
     private AudioFocusRequest focus;
     private String repeat = "order";
     private float nativeVolume = 1;
-    private long initialPosition;
+    private long initialPosition, handoffId;
+    private String reportedRoute = "";
+    private boolean completed;
     private boolean advance(boolean natural) {
         if (natural && repeat.equals("one")) return queue.current() != null;
+        if (repeat.equals("shuffle")) return queue.shuffle();
         if (queue.next()) return true;
-        return repeat.equals("loop") && queue.first();
+        return (!natural || repeat.equals("loop")) && queue.first();
     }
-    private boolean heldFocus, resumeOnGain, mining, ordinaryRecorded;
+    private boolean heldFocus, resumeOnGain, mining, eq, ordinaryRecorded;
     private String lastError = "";
     private long previousHead = -1, lastHeadAdvance;
     private String quality, mode, route = "dry", nativeStatus = "idle";
@@ -73,6 +79,10 @@ public final class PlaybackService extends Service {
             if (!mining && !ordinaryRecorded && pcm.hasOutput()) {
                 ordinaryRecorded = true;
                 playbackCache.ordinaryOutput(queue.current().id);
+            }
+            if (pcm.hasOutput() && !route.equals(reportedRoute)) {
+                reportedRoute = route;
+                if (commands != null && handoffId > 0) commands.output(handoffId, route);
             }
             publishNative();
             if (!queue.paused()) handler.postDelayed(this, 500);
@@ -87,7 +97,7 @@ public final class PlaybackService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         playbackCache = new NativeOfflineAudio(this);
-        sources = (id, level, unblock) -> new MemberPlaybackSource(id, level, unblock, mining ? playbackCache : null);
+        sources = (id, level, unblock) -> new MemberPlaybackSource(id, level, unblock, mining && !eq ? playbackCache : null);
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -102,7 +112,10 @@ public final class PlaybackService extends Service {
             }
             @Override public void onEnded() {
                 if (advance(true)) startSelected();
-                else stopNative();
+                else {
+                    completed = true;
+                    nativeCommand("pause", 0);
+                }
             }
             @Override public void onError(String reason) { lastError = reason; stopNative(); }
         });
@@ -234,6 +247,7 @@ public final class PlaybackService extends Service {
         String action = request.getString("action");
         if ("member-take".equals(action)) {
             JSONObject cursor = nativeSnapshot().put("playing", queue.current() != null && !queue.paused());
+            if (repeat.equals("shuffle")) cursor.put("history", new JSONArray(queue.shuffleHistory()));
             if (queue.current() != null) stopNative();
             return cursor;
         }
@@ -248,7 +262,8 @@ public final class PlaybackService extends Service {
             String nextQuality = request.getString("quality"), nextMode = request.getString("mode");
             for (int i = 0; i < tracks.length(); i++) {
                 JSONObject item = tracks.getJSONObject(i);
-                NativeQueue.Track entry = new NativeQueue.Track(item.getString("id"), item.getString("title"), item.getLong("durationMs"));
+                NativeQueue.Track entry = new NativeQueue.Track(item.getString("id"), item.getString("title"), item.getLong("durationMs"),
+                        item.optString("artist"), item.optString("album"), item.optString("cover"));
                 NativeOfflineAudio.playbackEndpoint(entry.id, nextQuality, nextMode);
                 items.add(entry);
             }
@@ -256,15 +271,28 @@ public final class PlaybackService extends Service {
             double volume = handoff ? request.getDouble("volume") : 1;
             String playbackMode = handoff ? request.getString("repeat") : "order";
             if (position < 0 || position > 86400000 || !Double.isFinite(volume) || volume < 0 || volume > 1 ||
-                    !("loop".equals(playbackMode) || "one".equals(playbackMode) || "order".equals(playbackMode)))
+                    !("loop".equals(playbackMode) || "one".equals(playbackMode) || "order".equals(playbackMode) || "shuffle".equals(playbackMode)))
                 throw new IllegalArgumentException("Invalid playback state");
+            List<Integer> history = new ArrayList<>();
+            JSONArray saved = request.optJSONArray("history");
+            if (saved != null && "shuffle".equals(playbackMode)) {
+                if (saved.length() > NativeQueue.MAX_TRACKS) throw new IllegalArgumentException("Invalid history");
+                for (int i=0; i<saved.length(); i++) {
+                    int index = saved.getInt(i);
+                    if (index < 0 || index >= items.size()) throw new IllegalArgumentException("Invalid history index");
+                    history.add(index);
+                }
+            }
             if (!gainFocus()) throw new IOException("Audio focus unavailable");
+            handoffId = handoff ? request.optLong("handoff", 0) : 0;
             initialPosition = position; nativeVolume = (float)volume; repeat = playbackMode;
             lastError = "";
             quality = nextQuality;
             mode = nextMode;
             mining = request.optBoolean("mining");
+            eq = request.optBoolean("eq");
             queue.replace(items, selected);
+            queue.restoreHistory(history);
             startSelected();
         } else if (!"state".equals(action)) {
             if (!queue.accepts(request.getLong("generation"))) throw new IllegalStateException("Stale transport");
@@ -297,14 +325,16 @@ public final class PlaybackService extends Service {
         switch (action) {
             case "stop": stopNative(); return;
             case "next": if (advance(false)) startSelected(); return;
-            case "previous": if (queue.previous()) startSelected(); return;
+            case "previous": if (repeat.equals("shuffle") ? queue.shufflePrevious() : queue.previous()) startSelected(); return;
             case "seek":
+                completed = false;
                 queue.seek();
                 pcm.seek(Math.max(0, item.durationMs > 0 ? Math.min(position, item.durationMs) : position));
                 resetClock();
                 break;
             case "play":
                 if (!gainFocus()) return;
+                if (completed) { startSelected(); return; }
                 queue.pause(false);
                 pcm.pause(false);
                 break;
@@ -319,13 +349,15 @@ public final class PlaybackService extends Service {
     }
 
     private void startSelected() {
+        completed = false;
+        reportedRoute = "";
         ordinaryRecorded = false;
         resumeOnGain = false;
         queue.pause(false);
         resetClock();
         try {
             pcm.start(sources.member(queue.current().id, quality, mode),
-                    mining ? () -> StageAssets.load(getAssets()) : null, initialPosition, nativeVolume);
+                    mining ? () -> StageAssets.load(getAssets()) : null, initialPosition, nativeVolume, eq);
             initialPosition = 0;
         } catch (IOException invalid) {
             stopNative();
@@ -338,7 +370,10 @@ public final class PlaybackService extends Service {
     private JSONObject nativeSnapshot() throws JSONException {
         NativeQueue.Track item = queue.current();
         long position = pcm.positionMs();
-        return new JSONObject().put("generation", queue.generation()).put("index", queue.index())
+        boolean same = item != null && track != null && item.id.equals(track.optString("id"));
+        return new JSONObject().put("artist", item == null ? "" : item.artist)
+                .put("album", item == null ? "" : item.album).put("cover", item == null ? "" : item.cover)
+                .put("lyric", same ? track.optString("lyric") : "").put("generation", queue.generation()).put("index", queue.index())
                 .put("id", item == null ? "" : item.id).put("title", item == null ? "" : item.title)
                 .put("duration", item == null ? 0 : item.durationMs).put("position", position).put("route", route)
                 .put("error", lastError).put("status", item == null ? "idle" : queue.paused() ? "paused" : nativeStatus);

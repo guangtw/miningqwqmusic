@@ -224,3 +224,13 @@ test('classifies a lost or metered network even if RCP rejects before the next c
     assert.ok(h.sessions.every(s => s.closed));
   }
 });
+
+test('background queue retrieves the selected track lyric for the system card', async () => {
+  const h = harness();
+  const lines = [{timeMs: 116000, text: ' Verse '}, {timeMs: 120113, text: 'Next line'}];
+  h.queue.push({chunks: [json({data: {trackId: '42', lines}})]},
+    {chunks: [json({data: {trackId: '43', lines}})]});
+  assert.equal(await h.transfer.memberLyrics('42'), '[01:56.00]Verse\n[02:00.11]Next line\n');
+  assert.equal(h.calls[0].url, 'https://echo.miningqwq.cn/api/music/track/42/lyric');
+  assert.equal(await h.transfer.memberLyrics('42'), '');
+});

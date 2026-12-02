@@ -9,6 +9,6 @@ final class NativePlaybackCapabilities {
 
     static JSONObject snapshot(boolean connected) throws JSONException {
         return new JSONObject().put("version", 1).put("nativePlayback", connected)
-                .put("eq", false).put("mining", connected).put("backgroundQueue", connected);
+                .put("eq", connected).put("mining", connected).put("backgroundQueue", connected);
     }
 }

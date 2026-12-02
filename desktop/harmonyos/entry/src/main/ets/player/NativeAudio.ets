@@ -1,3 +1,4 @@
+import type { QueueAudio } from './LiveMemberAudio';
 import { webview } from '@kit.ArkWeb';
 import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
@@ -5,13 +6,15 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 
 export type PlaybackUpdate = (playing: boolean, position: number, duration: number, buffering?: boolean) => void;
 
-export class NativeAudio implements webview.NativeMediaPlayerBridge {
+export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio {
   private player?: media.AVPlayer;
   private localFile?: fs.File;
   private released: boolean = false;
   private wantsPlay: boolean = false;
   private pendingSeek: number = -1;
   private seekingMs: number = -1;
+  private seekRevision: number = 0;
+  private seekRetried: boolean = false;
   private handoffPosition?: () => Promise<number>;
   private primingSeek: boolean = false;
   private requestedVolume: number = 1;
@@ -60,11 +63,26 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
         this.update(true, player.currentTime, player.duration, this.buffering);
     });
     player.on('timeUpdate', (ms: number) => {
-      if (!this.released) this.handler.handleTimeUpdate(ms / 1000);
+      if (!this.released && this.seekingMs < 0 && this.pendingSeek < 0) this.handler.handleTimeUpdate(ms / 1000);
     });
     player.on('seekDone', (ms: number) => {
       if (this.released) return;
+      const expected = this.seekingMs;
       this.seekingMs = -1;
+      if (this.pendingSeek >= 0) { this.seek(this.pendingSeek); return; }
+      if (expected >= 0 && (!Number.isFinite(ms) || Math.abs(ms - expected) > 500)) {
+        // A decoder can acknowledge a cold seek with its old (often zero)
+        // clock. Do not release playback or publish that clock as the cursor.
+        if (this.seekRetried) {
+          this.pendingSeek = expected / 1000;
+          this.wantsPlay = false;
+          this.fail();
+          return;
+        }
+        this.seek(expected / 1000);
+        this.seekRetried = true;
+        return;
+      }
       if (this.primingSeek) {
         this.primingSeek = false;
         this.startPrepared(ms).catch(() => this.fail());
@@ -72,8 +90,9 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
       }
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
-      const starting = this.wantsPlay && player.state === 'prepared';
+      const starting = this.wantsPlay && (player.state === 'prepared' || player.state === 'paused');
       this.update(player.state === 'playing' || starting, ms, player.duration, this.buffering || starting);
+      if (starting) this.play();
     });
     player.on('audioInterrupt', (event: audio.InterruptEvent) => {
       if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
@@ -130,10 +149,11 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
 
   private async startPrepared(primedMs: number): Promise<void> {
     if (this.handoffPosition) {
+      const revision = this.seekRevision;
       const position = await this.handoffPosition();
       if (this.released) return;
       this.handoffPosition = undefined;
-      if (Number.isFinite(position) && position >= 0 && Math.abs(position - primedMs) > 50)
+      if (revision === this.seekRevision && Number.isFinite(position) && position >= 0 && Math.abs(position - primedMs) > 50)
         this.pendingSeek = position / 1000;
     }
     if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
@@ -143,7 +163,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
 
   play(): void {
     this.wantsPlay = true;
-    if (this.handoffPosition) return;
+    if (this.handoffPosition || this.pendingSeek >= 0 || this.seekingMs >= 0) return;
     if (this.ready() && this.player?.state !== 'playing') this.player?.play().catch(() => this.fail());
   }
 
@@ -154,14 +174,16 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge {
 
   seek(seconds: number): void {
     if (!Number.isFinite(seconds) || seconds < 0) return;
+    this.seekRevision++;
     this.pendingSeek = seconds;
-    if (!this.ready()) return;
+    if (!this.ready() || this.seekingMs >= 0) return;
     this.pendingSeek = -1;
+    this.seekRetried = false;
     this.handler.handleSeeking();
     const ms = Math.round(seconds * 1000);
-    this.seekingMs = ms;
     const duration = this.player?.duration ?? 0;
-    this.player?.seek(duration > 0 ? Math.min(duration, ms) : ms);
+    this.seekingMs = duration > 0 ? Math.min(duration, ms) : ms;
+    this.player?.seek(this.seekingMs, media.SeekMode.SEEK_CLOSEST);
   }
 
   positionMs(fallback: number): number {

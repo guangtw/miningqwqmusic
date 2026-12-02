@@ -6,6 +6,7 @@
 #include <memory>
 #include <unistd.h>
 
+void registerMemberStream(napi_env env, napi_value exports);
 namespace {
 struct Job final : mining::PcmSink {
     napi_async_work work{};
@@ -98,6 +99,7 @@ napi_value init(napi_env env, napi_value exports) {
         {"cancel", nullptr, cancel, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     napi_define_properties(env, exports, 2, methods);
+    registerMemberStream(env, exports);
     return exports;
 }
 napi_module module = {1, 0, nullptr, init, "mining_pcm", nullptr, {nullptr}};

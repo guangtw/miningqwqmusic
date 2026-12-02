@@ -6,10 +6,10 @@ import java.nio.ByteOrder;
 import static org.junit.Assert.*;
 
 public class PcmFormatTest {
-    @Test public void formatGateKeepsOtherRatesAndMonoDry() {
+    @Test public void formatGateSupportsFrozenBankRatesAndKeepsMonoDry() {
         assertTrue(new PcmFormat(48000, 2, PcmFormat.PCM_16).supportsMining());
         assertTrue(new PcmFormat(48000, 2, PcmFormat.PCM_FLOAT).supportsMining());
-        assertFalse(new PcmFormat(44100, 2, PcmFormat.PCM_16).supportsMining());
+        assertTrue(new PcmFormat(44100, 2, PcmFormat.PCM_16).supportsMining());
         assertFalse(new PcmFormat(48000, 1, PcmFormat.PCM_16).supportsMining());
         assertThrows(IllegalArgumentException.class, () -> new PcmFormat(48000, 6, PcmFormat.PCM_16));
         assertThrows(IllegalArgumentException.class, () -> new PcmFormat(48000, 2, 99));
@@ -26,6 +26,18 @@ public class PcmFormatTest {
         samples = ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putFloat(.25f).putFloat(-.75f);
         samples.flip(); assertEquals(2, mono.readFloats(samples, out));
         assertEquals(.25f, out[0], 0); assertEquals(-.75f, out[1], 0);
+    }
+    @Test public void packedFlacOutputPreservesSign() {
+        ByteBuffer input = ByteBuffer.wrap(new byte[]{0,0,-128,0,0,64});
+        float[] out = new float[2];
+        assertEquals(2, new PcmFormat(44100, 2, PcmFormat.PCM_24).readFloats(input,out));
+        assertArrayEquals(new float[]{-1,.5f},out,0);
+    }
+    @Test public void firstPlayClockIncludesSeekOffsetAndDoesNotAdvanceWhileFrozen() {
+        PcmFormat output = new PcmFormat(48000, 2, PcmFormat.PCM_FLOAT);
+        assertEquals(116062,output.positionMs(116000,2976,8192));
+        assertEquals(120113,output.positionMs(116000,197424,208000));
+        assertEquals(120113,output.positionMs(116000,197424,215000));
     }
     @Test public void seekRoundsUpAndLimitsToDecoderBuffer() {
         PcmFormat pcm = new PcmFormat(48000, 2, PcmFormat.PCM_16);

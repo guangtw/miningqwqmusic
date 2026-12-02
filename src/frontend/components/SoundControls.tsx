@@ -25,10 +25,11 @@ export function SoundStatus() {
   const settings = useSyncExternalStore(subscribeSettings, getSettings, getSettings);
   const mining = useStore(playerStore, (s) => s.mining);
   const detail = useStore(playerStore, (s) => s.miningDetail);
+  const nativeEq = useStore(playerStore, (s) => s.nativeEq);
   const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);
   const dsp = useStore(soundStore, (s) => s);
   const d = describeSound(settings.sound === 'mining' && settings.quality === 'hires', settings.eq, mining, {
-    detail, loaded: !!audioSource(), miningEq: activeMiningEq, ordinaryEq: dsp.dsp === 'on' && dsp.eq, eqFailure: dsp.failure,
+    detail, loaded: !!audioSource(), miningEq: activeMiningEq, ordinaryEq: nativeEq ?? (dsp.dsp === 'on' && dsp.eq), eqFailure: dsp.failure,
   });
   return (
     <p className={`q-sound tone-${d.tone}`} role="status">

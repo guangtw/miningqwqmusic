@@ -65,10 +65,18 @@ public final class MainActivity extends Activity {
     private JSONObject lastPlayback, lastArtwork;
     private boolean bound;
     private JavaScriptReplyProxy mediaPage;
-    private final PlaybackService.Commands controls = (action, position) -> {
-        if (mediaPage != null && !destroyed) {
-            mediaPage.postMessage("{\"type\":\"media-command\",\"action\":" + JSONObject.quote(action)
-                    + ",\"position\":" + position + "}");
+    private final PlaybackService.Commands controls = new PlaybackService.Commands() {
+        @Override public void send(String action, long position) {
+            if (mediaPage != null && !destroyed) {
+                mediaPage.postMessage("{\"type\":\"media-command\",\"action\":" + JSONObject.quote(action)
+                        + ",\"position\":" + position + "}");
+            }
+        }
+        @Override public void output(long request, String route) {
+            if (mediaPage != null && !destroyed) {
+                mediaPage.postMessage("{\"type\":\"native-output\",\"request\":" + request
+                        + ",\"route\":" + JSONObject.quote(route) + "}");
+            }
         }
     };
     private final ServiceConnection playbackConnection = new ServiceConnection() {

@@ -8,6 +8,10 @@
   if (window.MiningAndroid) window.MiningAndroid.onmessage = event => {
     try {
       const reply = JSON.parse(event.data);
+      if (reply.type === 'native-output') {
+        window.miningNativeOutput?.(reply.request, reply.route);
+        return;
+      }
       if (reply.type === 'media-command') {
         window.dispatchEvent(new CustomEvent('android-media-command', { detail: reply }));
         return;
@@ -33,7 +37,7 @@
     const connectQueue = () => queue('state').then(() => {
       if (window.MiningMemberQueue) return;
       Object.defineProperty(window, 'MiningMemberQueue', { value: Object.freeze({
-        version: 1, wetCache: true, start: data => queue('member-start', data),
+        version: 1, maxTracks: 2048, shuffle: true, soundOptions: true, trackMetadata: true, wetCache: true, start: data => queue('member-start', data),
         take: () => queue('member-take'), stop: () => queue('member-take'),
       }) });
       window.dispatchEvent(new Event('mining-offline-ready'));

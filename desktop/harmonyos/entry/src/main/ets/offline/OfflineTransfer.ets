@@ -113,6 +113,10 @@ function sourceFromReply(text: string, kind: string, trackId: string, expected?:
   return source;
 }
 
+interface LyricLine { timeMs: number; text: string; }
+interface LyricData { trackId: string; lines: LyricLine[]; }
+interface LyricReply { data?: LyricData; }
+
 // One instance owns one job. Only the fresh server-resolved URL can reach the media
 // transport. Its isolated session never receives account cookies or web headers.
 export class OfflineTransfer {
@@ -245,6 +249,24 @@ export class OfflineTransfer {
       } catch { /* Only the streaming permission was granted. */ }
     }
     return mediaUrl;
+  }
+
+  async memberLyrics(trackId: string): Promise<string> {
+    if (!/^[1-9][0-9]{0,19}$/.test(trackId)) return '';
+    const json = await this.metadata(OFFLINE_ORIGIN + '/api/music/track/' + trackId + '/lyric');
+    const reply = JSON.parse(json) as LyricReply;
+    if (reply?.data?.trackId !== trackId || !Array.isArray(reply.data.lines)) return '';
+    let lrc = '';
+    for (const line of reply.data.lines) {
+      if (!line || !Number.isFinite(line.timeMs) || line.timeMs < 0 || typeof line.text !== 'string') continue;
+      const time = Math.floor(line.timeMs / 10);
+      const stamp = [Math.floor(time / 6000), Math.floor(time / 100) % 60, time % 100]
+        .map((part: number) => String(part).padStart(2, '0'));
+      const row = '[' + stamp[0] + ':' + stamp[1] + '.' + stamp[2] + ']' + line.text.trim() + '\n';
+      if (lrc.length + row.length > 10000) break;
+      lrc += row;
+    }
+    return lrc;
   }
 
   async playbackGrant(cookie: string): Promise<string> {

@@ -61,13 +61,19 @@ export class SystemSession {
   private playbackRevision: number = 0;
 
   member: MemberQueue;
-  memberTrack(track: QueueTrack): void {
+  memberTrack(track: QueueTrack): boolean {
     const previous = this.track;
     const same = previous?.title === track.title && (!track.artist || previous.artist === track.artist)
       && (!track.album || previous.album === track.album);
     this.applyMetadata({ title: track.title, artist: track.artist || (same ? previous?.artist : '') || '',
       album: track.album || (same ? previous?.album : '') || '',
       cover: track.cover || (same ? previous?.cover : '') || '', lyric: same ? previous?.lyric || '' : '' });
+    return !this.track?.lyric;
+  }
+  memberLyrics(lrc: string): void {
+    if (this.closed || !this.track || !this.member.active()) return;
+    this.track.lyric = lrc;
+    this.enqueue(() => this.publish());
   }
   private packaged: boolean;
 
@@ -118,6 +124,12 @@ export class SystemSession {
       await session.destroy();
       throw new Error('系统媒体会话初始化失败');
     }
+  }
+
+  reportOutput(request: number, route: string): void {
+    if (!this.controller || !Number.isSafeInteger(request)) return;
+    this.controller.runJavaScript('window.miningNativeOutput?.(' + request + ',' + JSON.stringify(route) + ')')
+      .catch(() => {});
   }
 
   async finishHandoff(revision: number): Promise<number> {

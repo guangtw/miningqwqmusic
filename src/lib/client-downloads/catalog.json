@@ -4,16 +4,16 @@
     {
       "platform": "windows",
       "name": "Windows",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "architecture": "x64",
-      "releaseTag": "windows-v1.0.2",
-      "publishedAt": "2026-12-02T02:06:18Z",
+      "releaseTag": "windows-v1.0.3",
+      "publishedAt": "2026-12-02T08:43:05Z",
       "artifacts": [
         {
           "variant": "installer",
-          "fileName": "MiningQwQMusic-Windows-1.0.2-x64-Setup.exe",
-          "size": 88311750,
-          "sha256": "f4338c68380dc5c0f337c9d50470eb72676906600b3e30d47696e6b7216192b6",
+          "fileName": "MiningQwQMusic-Windows-1.0.3-x64-Setup.exe",
+          "size": 88327801,
+          "sha256": "70eb64af3a34d58e4af06194e850fc05d25a57113c8dbe1739b17b2b52ec573c",
           "contentType": "application/vnd.microsoft.portable-executable"
         }
       ]
@@ -21,16 +21,16 @@
     {
       "platform": "android",
       "name": "Android",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "architecture": "universal",
-      "releaseTag": "android-v1.0.6",
-      "publishedAt": "2026-12-02T02:06:27Z",
+      "releaseTag": "android-v1.0.7",
+      "publishedAt": "2026-12-02T08:44:37Z",
       "artifacts": [
         {
           "variant": "apk",
-          "fileName": "MiningQwQMusic-android-v1.0.6.apk",
-          "size": 1063372,
-          "sha256": "775bb0ac3af528d98effadb965e889d4ce23b118df7b21d457c2762804621c78",
+          "fileName": "MiningQwQMusic-android-v1.0.7.apk",
+          "size": 1440470,
+          "sha256": "1e5884ae9f78d98206c9d2df416e7420de9faf4e6e64497f62e13eaac1db2991",
           "contentType": "application/vnd.android.package-archive"
         }
       ]

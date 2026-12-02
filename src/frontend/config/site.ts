@@ -2,6 +2,7 @@
 // 构建时可用 VITE_* 环境变量覆盖其中几项（见 .env.example）。
 import { PLAY_QUALITY_LABELS, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { DiscoverItemType, PlayQualityLevel } from '../api/types';
+import { androidNativeCapabilities } from '../player/androidNative';
 import { isAndroid, isIOS } from '../lib/device';
 
 const env = {
@@ -295,8 +296,25 @@ export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '0' |
   (process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' && !mobilePlayback);
 // Current released clients do not own a background DSP transport. An injected
 // UA/bridge flag cannot turn Web Audio into a native playback capability.
-export const miningAvailable = process.env.NODE_ENV !== 'production' &&
+export let miningAvailable = process.env.NODE_ENV !== 'production' &&
   process.env.NEXT_PUBLIC_MINING_LAB === '1';
+const miningListeners = new Set<() => void>();
+export function subscribeMiningAvailability(listener: () => void) {
+  miningListeners.add(listener);
+  return () => { miningListeners.delete(listener); };
+}
+if (typeof window !== 'undefined') {
+  const discover = async () => {
+    if (!('MiningMemberQueue' in window) || !('MiningNativePlayback' in window)) return;
+    const caps = await androidNativeCapabilities();
+    if (!miningAvailable && caps.nativePlayback && caps.mining && caps.backgroundQueue) {
+      miningAvailable = true;
+      miningListeners.forEach(listener => listener());
+    }
+  };
+  window.addEventListener('mining-offline-ready', discover);
+  void discover();
+}
 export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',

@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             playback = ((PlaybackService.LocalBinder) binder).service();
             playback.attach(controls);
+            if (webView != null) webView.evaluateJavascript("window.dispatchEvent(new Event('mining-service-connected'))", null);
             if (lastPlayback != null) playback.update(lastPlayback);
             if (lastArtwork != null) playback.artwork(lastArtwork);
         }
@@ -128,7 +129,7 @@ public final class MainActivity extends Activity {
         // The site resolves a signed URL asynchronously after a user taps Play.
         // WebView otherwise rejects that later play() call after the gesture expires.
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " MiningQwQMusicAndroid/1.0.6");
+        settings.setUserAgentString(settings.getUserAgentString() + " MiningQwQMusicAndroid/" + BuildConfig.VERSION_NAME);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         webView.setBackgroundColor(Color.TRANSPARENT);
@@ -157,7 +158,7 @@ public final class MainActivity extends Activity {
                             if (payload.optString("type").equals("native-playback-capabilities")) {
                                 // The PCM probe is debug-only and cannot play authorized production sources.
                                 // Never advertise it as a production transport until the service owns playback.
-                                JSONObject capabilities = NativePlaybackCapabilities.snapshot();
+                                JSONObject capabilities = NativePlaybackCapabilities.snapshot(BuildConfig.INTERNAL_NATIVE_QUEUE && playback != null);
                                 reply.postMessage(new JSONObject().put("ack", payload.optString("ack"))
                                         .put("ok", true).put("data", capabilities).toString());
                             } else if (payload.optString("type").equals("native-queue")) {

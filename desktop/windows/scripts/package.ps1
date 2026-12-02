@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid package version.' }
 $workspace = Split-Path -Parent $PSScriptRoot
 if (!$SkipBuild) {
-    & (Join-Path $PSScriptRoot 'build.ps1')
+    & (Join-Path $PSScriptRoot 'build.ps1') -Version $Version
     & dotnet run --project (Join-Path $workspace 'tests\Offline.Tests\Offline.Tests.csproj') -c Release
     if ($LASTEXITCODE -ne 0) { throw 'Offline protocol/storage checks failed.' }
     & dotnet run --project (Join-Path $workspace 'tests\Offline.Windows.Tests\Offline.Windows.Tests.csproj') -c Release

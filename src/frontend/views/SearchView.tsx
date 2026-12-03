@@ -8,6 +8,7 @@ import { useRail } from '../components/Rail';
 import { Empty, ErrorState, Loading } from '../components/States';
 import { TrackList } from '../components/TrackList';
 import { api, searchTabs } from '../config/site';
+import { artistNames } from '../lib/format';
 import { markHero, setPreview } from '../lib/motion';
 import { tintVars, useTint } from '../lib/palette';
 import { href, replaceRoute } from '../lib/router';
@@ -119,7 +120,7 @@ function BestMatch({ best, tracks }: { best: Best; tracks: Track[] }) {
 
   const meta = artist
     ? [artist.musicSize && `${artist.musicSize} 首歌`, artist.albumSize && `${artist.albumSize} 张专辑`].filter(Boolean).join(' · ')
-    : [track!.artists.map((a) => a.name).join(' / '), track!.album?.name].filter(Boolean).join(' · ');
+    : [artistNames(track!.artists), track!.album?.name].filter(Boolean).join(' · ');
 
   return (
     <article className={`best ${tint ? 'tinted' : ''}`} style={tintVars(tint)}>

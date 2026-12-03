@@ -81,6 +81,7 @@ class Job {
   written = 0;
   waveFile?: FileHandle;
   waveWritten = 0;
+  pcmBytes = 0;
   reserved = 0;
   readers = 0;
   lastUsed = Date.now();
@@ -187,13 +188,16 @@ async function render(job: Job, url: string, maxBytes: number, nativeWave: boole
       return renderPriority(rendered, cursor);
     };
     return pool.scheduler.acquire(lead, signal);
-  }, job.waveFile ? async bytes => {
-    if (job.waveWritten + bytes.length > waveSize) throw unavailable();
-    await job.waveFile!.writeFile(bytes);
-    job.waveWritten += bytes.length;
+  }, async bytes => {
+    if (job.waveFile) {
+      if (job.waveWritten + bytes.length > waveSize) throw unavailable();
+      await job.waveFile.writeFile(bytes);
+      job.waveWritten += bytes.length;
+    }
+    job.pcmBytes += bytes.length;
     job.events.emit("progress");
-  } : undefined);
-  if (job.written <= job.audioStart) throw unavailable();
+  });
+  if (job.written <= job.audioStart || job.pcmBytes !== job.frames * 6) throw unavailable();
   job.outputMd5 = outputDigest.digest("hex");
   job.done = true;
   job.reserved = job.written + job.waveWritten;
@@ -268,7 +272,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     while (job.written <= job.audioStart) await once(job.events, "progress", { signal });
     job.lastUsed = Date.now();
     return { trackId: id, eq: true, audience: "playback-authorized", preview: false, frames: job.frames,
-      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, renderVersion: "mining-session-flac-v1",
+      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, seekPreparation: true, renderVersion: "mining-session-flac-v1",
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
   } catch (error) {
     const cause = current.job?.controller.signal.reason ?? error;
@@ -321,6 +325,19 @@ export async function openSessionMining(request: Request, id: string, key: strin
   const mediaFile = spool ? { read: readWave } : pcm?.file ?? { read: readFlac };
   let deliveredEnd = 0;
   return { size: spool ? 44 + job.frames * 6 : pcm?.size ?? (job.done ? job.written : undefined),
+    async prepareSeek(frame: number) {
+      if (!Number.isSafeInteger(frame) || frame < 1 || frame > job.frames) throw unavailable();
+      ticket.demand.openRange(44 + frame * 6, Date.now());
+      const timeout = AbortSignal.timeout(5000);
+      const wait = AbortSignal.any([signal, timeout]);
+      try {
+        while (!job.done && job.pcmBytes < frame * 6) await once(job.events, "progress", { signal: wait });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!timeout.aborted) throw error;
+      }
+      return Math.min(job.frames, Math.floor(job.pcmBytes / 6));
+    },
     async complete() {
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;

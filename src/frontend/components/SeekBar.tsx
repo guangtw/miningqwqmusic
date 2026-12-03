@@ -25,6 +25,7 @@ export function SeekBar({ compact = false }: { compact?: boolean }) {
   const railRef = useRef<HTMLDivElement>(null);
   const curRef = useRef<HTMLSpanElement>(null);
   const [drag, setDrag] = useState<number | null>(null);
+  const dragPointer = useRef<number | null>(null);
   const painted = useRef({ text: '' });
 
   const anims = useRef<Animation[]>([]);
@@ -131,20 +132,27 @@ export function SeekBar({ compact = false }: { compact?: boolean }) {
         aria-label="播放进度"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
-        aria-valuenow={Math.round(position)}
-        aria-valuetext={formatTime(position)}
+        aria-valuenow={Math.round(drag ?? position)}
+        aria-valuetext={formatTime(drag ?? position)}
         onPointerDown={(e) => {
-          if (duration <= 0) return;
+          if (duration <= 0 || dragPointer.current !== null || e.button !== 0) return;
+          dragPointer.current = e.pointerId;
           e.currentTarget.setPointerCapture(e.pointerId);
           setDrag(valueAt(e.clientX));
         }}
-        onPointerMove={(e) => drag != null && setDrag(valueAt(e.clientX))}
+        onPointerMove={(e) => dragPointer.current === e.pointerId && setDrag(valueAt(e.clientX))}
         onPointerUp={(e) => {
-          if (drag == null) return;
+          if (dragPointer.current !== e.pointerId) return;
+          dragPointer.current = null;
           seek(valueAt(e.clientX));
           setDrag(null);
         }}
-        onPointerCancel={() => setDrag(null)}
+        onLostPointerCapture={(e) => {
+          if (dragPointer.current === e.pointerId) {
+            dragPointer.current = null;
+            setDrag(null);
+          }
+        }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight') seek(position + 5000);
           else if (e.key === 'ArrowLeft') seek(position - 5000);

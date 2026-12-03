@@ -184,7 +184,7 @@ let loaded: {
   cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
 } | null = null;
 // User seeks during resolution take precedence over the starting cursor, including zero.
-let pendingLoad: { id: string; position: number; mining: boolean; remote: boolean } | null = null;
+let pendingLoad: { id: string; position: number; mining: boolean; remote: boolean; seekController?: AbortController } | null = null;
 let loadToken = 0;
 /** 本次加载是否已经因为地址失效重取过一次 */
 let renewedOnce = false;
@@ -312,10 +312,47 @@ function seekableUrl(source: { url: string; growing?: boolean }) {
   return source.growing ? source.url.replace(/\.flac$/, '.wav') : source.url + '?indexed=1';
 }
 
+async function waitForRenderedPosition(url: string, ms: number, duration: number, signal: AbortSignal) {
+  const frame = Math.max(1, Math.round(Math.min(duration, ms + 1000) * 48));
+  let previous = -1;
+  let progressedAt = performance.now();
+  while (true) {
+    const request = new AbortController();
+    const cancel = () => request.abort();
+    signal.throwIfAborted();
+    signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, 15000);
+    let response: Response;
+    try {
+      response = await fetch(url + '?seekFrame=' + frame, {
+        method: 'HEAD', credentials: 'same-origin', cache: 'no-store', signal: request.signal,
+      });
+    } catch (error) {
+      if (!signal.aborted && request.signal.aborted) throw Error('读取 Mining 渲染进度超时。');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+    }
+    if (response.status === 204) return;
+    const frames = response.headers.get('X-Mining-Rendered-Frames');
+    const rendered = Number(frames);
+    if (response.status !== 202 || !frames || !Number.isSafeInteger(rendered) || rendered < 0) {
+      throw Error('无法读取目标位置的 Mining 音频。');
+    }
+    if (rendered > previous) progressedAt = performance.now();
+    if (performance.now() - progressedAt > 30000) throw Error('目标位置的 Mining 渲染已停止。');
+    previous = rendered;
+  }
+}
+
 function needsIndexedMedia(el: HTMLAudioElement, position: number) {
   const url = el.getAttribute('src');
-  if (!url || !sessionFlac.test(url) || position <= 0) return false;
-  const ranges = el.seekable;
+  if (!url || !sessionFlac.test(url.replace(/\.wav$/, '.flac')) || position <= 0) return false;
+  // A finite WAVE advertises the whole track as seekable before the server has
+  // rendered it. Only bytes buffered by this decoder are safe for a direct seek.
+  const ranges = el.buffered;
+  if (!ranges) return true;
   for (let i = 0; i < ranges.length; i++) {
     if (position >= ranges.start(i) && position <= ranges.end(i)) return false;
   }
@@ -595,8 +632,8 @@ async function resolveAndPlay(
     recentPushed = false;
     set({ index, position: pendingLoad.position, duration: track.durationMs, lyric: null, preview: false, level: null,
       resolvedVia: null, catalogFileMatch: false, access: null, canSwitchToStableSource: false });
-    updateMediaSession(track);
   }
+  if (fresh || !navigator.mediaSession?.metadata) updateMediaSession(track);
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
   set({ loading: true, unblockMode, canSwitchToStableSource: false,
@@ -627,29 +664,44 @@ async function resolveAndPlay(
       await waitForMedia(audio, src.url, signal, true);
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
-    if (mining) {
-      // AVPlayer needs a finite byte length even for sequential playback on a cold render.
-      const coldNative = harmonyMedia() && 'growing' in src && src.growing;
-      const indexed = (pendingLoad.position > 0 || coldNative) && sessionFlac.test(src.url);
-      const bufferDeadline = performance.now() + 7000;
-      await waitForMedia(audio, indexed ? seekableUrl(src) : src.url, signal);
-      if (!signal.aborted && pendingLoad && needsIndexedMedia(audio, pendingLoad.position / 1000)) {
-        await waitForMedia(audio, seekableUrl(src), signal);
-      }
-      if (client === 'windows' && pendingLoad?.position === 0 && intendedPlaying && sessionFlac.test(src.url)) {
-        await bufferWindowsMining(audio, signal, bufferDeadline);
+    const cold = mining && 'growing' in src && src.growing === true && sessionFlac.test(src.url);
+    const bufferDeadline = performance.now() + 7000;
+    const needsResume = pendingLoad.position > 0;
+    let mediaUrl = '';
+    while (pendingLoad) {
+      const cursor = pendingLoad;
+      const target = Math.min(cursor.position, src.durationMs ?? Infinity);
+      cursor.position = target;
+      const revision = new AbortController();
+      cursor.seekController = revision;
+      const cancelSeek = () => revision.abort();
+      signal.addEventListener('abort', cancelSeek, { once: true });
+      const seeking = revision.signal;
+      try {
+        if (mining) {
+          if (cold && target > 0 && 'seekPreparation' in src && src.seekPreparation) {
+            await waitForRenderedPosition(src.url, target, src.durationMs!, seeking);
+          }
+          const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && harmonyMedia()));
+          const url = indexed ? seekableUrl(src) : src.url;
+          if (url !== mediaUrl) {
+            await waitForMedia(audio, url, seeking, indexed && target > 0);
+            mediaUrl = url;
+          }
+          if (client === 'windows' && target === 0 && intendedPlaying && sessionFlac.test(src.url)) {
+            await bufferWindowsMining(audio, seeking, bufferDeadline);
+          }
+        }
+        if (mining || audio.readyState !== undefined && needsResume) await alignDecoder(audio, target, seeking);
+      } catch (error) {
+        if (!revision.signal.aborted || signal.aborted) throw error;
+      } finally {
+        signal.removeEventListener('abort', cancelSeek);
       }
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
+      if (cursor.position === target && !revision.signal.aborted) break;
     }
-    const needsResume = pendingLoad.position > 0;
-    if (needsResume && (mining || audio.readyState !== undefined)) {
-      let target: number;
-      do {
-        target = pendingLoad.position;
-        await alignDecoder(audio, target, signal);
-        if (signal.aborted || token !== loadToken || !pendingLoad) return;
-      } while (pendingLoad.position !== target);
-    }
+    if (!pendingLoad) return;
     const at = pendingLoad.position;
     pendingLoad = null;
     loaded = { id: track.id, cursor: at, mining: mining || local?.rendition === 'mining', cloudSource: mining && !local ? src as Awaited<ReturnType<typeof music.miningSource>> : undefined, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: local ? Infinity : expiryOf(src), local,
@@ -878,17 +930,25 @@ export function prev() {
 export function seek(ms: number) {
   const track = currentTrack();
   if (!track || !Number.isFinite(ms)) return;
-  const position = Math.max(0, ms);
+  const position = Math.min(audioDuration() || Infinity, Math.max(0, ms));
   trace?.('seek-request', position);
-  if (pendingLoad?.id === track.id) pendingLoad.position = position;
+  if (pendingLoad?.id === track.id) {
+    if (pendingLoad.position !== position) {
+      pendingLoad.position = position;
+      pendingLoad.seekController?.abort();
+    }
+  }
   else if (loaded?.id === track.id) {
     repairedClock = false;
     loaded.cursor = position;
     if (loaded.mining && needsIndexedMedia(audio, position / 1000)) {
-      void resolveAndPlay(get().index, { resumeAt: position, autoplay: isPlaybackIntended(), resumeCloud: loaded.cloudSource });
+      void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, resumeCloud: loaded.cloudSource });
     } else audio.currentTime = position / 1000;
   }
-  else return;
+  else {
+    // The restored queue can be scrubbed before its first play.
+    writeJSON(cursorKey, { id: track.id, ms: position });
+  }
   if (remoteTarget) remoteTarget = null;
   set({ position });
   saveCursor(true);
@@ -1122,7 +1182,10 @@ function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline
   const enough = () => {
     const ranges = el.buffered;
     if (!ranges || !intendedPlaying || pendingLoad?.position !== 0) return true;
-    const end = Math.min(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity, 8);
+    // WebView2 may suspend its own preload below eight seconds until play().
+    // Once idle, waiting cannot grow this buffer. Keep enough for a short dropout.
+    const lead = el.networkState === HTMLMediaElement.NETWORK_IDLE ? 2.25 : 8;
+    const end = Math.min(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity, lead);
     for (let i = 0; i < ranges.length; i++) {
       if (ranges.start(i) <= 0.05 && ranges.end(i) >= end - 0.05) return true;
     }
@@ -1133,6 +1196,7 @@ function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline
     const finish = (error?: Error) => {
       clearTimeout(timer);
       el.removeEventListener('progress', progress);
+      el.removeEventListener('suspend', progress);
       el.removeEventListener('error', fail);
       signal.removeEventListener('abort', cancel);
       if (error) reject(error); else resolve();
@@ -1142,6 +1206,7 @@ function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline
     const fail = () => finish(new Error('这台设备暂时无法播放本曲的 Mining 音频。'));
     const timer = setTimeout(finish, Math.max(0, deadline - performance.now()));
     el.addEventListener('progress', progress);
+    el.addEventListener('suspend', progress);
     el.addEventListener('error', fail);
     signal.addEventListener('abort', cancel, { once: true });
   });

@@ -37,6 +37,7 @@ interface MiningSource {
   durationMs: number;
   renderVersion: string;
   growing?: boolean;
+  seekPreparation?: boolean;
   expiresAt?: string;
   audience?: 'public' | 'playback-authorized';
 }

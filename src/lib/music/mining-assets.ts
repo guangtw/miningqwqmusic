@@ -250,6 +250,14 @@ export async function miningAudio(request: Request, id: string, name: string) {
     retentionSignal = asset.retentionSignal;
     retentionSignal?.throwIfAborted();
     if (Date.now() >= asset.deadline()) throw unavailable();
+    const seekFrame = new URL(request.url).searchParams.get("seekFrame");
+    if (seekFrame !== null) {
+      if (!sessionAudio || match[3] !== "flac" || request.method !== "HEAD" || !/^\d{1,9}$/.test(seekFrame) || !("prepareSeek" in asset)) throw unavailable();
+      const frames = await asset.prepareSeek(Number(seekFrame));
+      if (Date.now() >= asset.deadline()) throw unavailable();
+      headers.set("X-Mining-Rendered-Frames", String(frames));
+      return new Response(null, { status: frames >= Number(seekFrame) ? 204 : 202, headers });
+    }
     let size = asset.size;
     const etag = '"' + match[2] + (sessionAudio ? "." + match[3] : "") + '"';
     const ifRange = request.headers.get("if-range");

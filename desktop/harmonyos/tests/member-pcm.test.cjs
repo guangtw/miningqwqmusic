@@ -8,9 +8,15 @@ const test = require('node:test');
 test('first-play stereo FLAC produces spatial PCM and independent EQ at common rates', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'member-pcm-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const run = path.join(root, 'member-pcm'),
+  const run = path.join(root, process.platform === 'win32' ? 'member-pcm.exe' : 'member-pcm'),
     bank = path.join(root, 'kernels');
-  execFileSync('c++', ['-O2', '-std=c++17', path.join(__dirname, 'member-pcm.cpp'), '-o', run]);
+  const source = path.join(__dirname, 'member-pcm.cpp');
+  if (process.platform === 'win32') {
+    // Run from a Visual Studio developer shell for native Windows pipes and paths.
+    execFileSync('cl', ['/nologo', '/EHsc', '/O2', '/std:c++17', '/D_USE_MATH_DEFINES', source, '/Fe:' + run], { cwd: root });
+  } else {
+    execFileSync(process.env.CXX || 'c++', ['-O2', '-std=c++17', source, '-o', run]);
+  }
   execFileSync(run, ['clock']);
   const android = path.join(__dirname, '../../android/app/src/main/java/cn/miningqwq/music');
   execFileSync('javac', [

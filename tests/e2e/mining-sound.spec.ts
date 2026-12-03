@@ -257,6 +257,61 @@ test('unavailable Mining stays silent until the listener chooses ordinary playba
   expect(log.localDSP).toEqual([]);
 });
 
+test('dragging a cold track selects the latest uncached position beyond the decoder timeout', async ({ page, isMobile }) => {
+  test.setTimeout(60000);
+  const log = await prepare(page, { sound: 'mining' }, { queueLength: 2, seconds: 30, clockMarkers: true });
+  const url = '/api/music/track/201/mining/session-' + 'e'.repeat(64) + '.flac';
+  const pcm = probeWav(true, true, 400, 30);
+  let resolveDescriptor!: () => void;
+  const descriptor = new Promise<void>(resolve => { resolveDescriptor = resolve; });
+  const queries: number[] = [];
+  let ready!: () => void;
+  const rendered = new Promise<void>(resolve => { ready = resolve; });
+  await page.route('**/201/mining?eq=1', async route => {
+    await descriptor;
+    await route.fulfill({ json: { code: 0, data: { trackId: '201', url, eq: true, preview: false, frames: 1440000,
+      durationMs: 30000, sampleRate: 48000, growing: true, seekPreparation: true,
+      audience: 'playback-authorized', renderVersion: 'mining-session-flac-v1' } } });
+  });
+  await page.route('**' + url + '?seekFrame=*', async route => {
+    queries.push(Number(new URL(route.request().url()).searchParams.get('seekFrame')));
+    await rendered;
+    await route.fulfill({ status: 204 }).catch(() => {});
+  });
+  await page.route('**' + url.replace(/\.flac$/, '.wav'), async route => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+    const start = Number(range?.[1] ?? 0), end = Math.min(pcm.length - 1, Number(range?.[2] || pcm.length - 1));
+    await route.fulfill({ status: range ? 206 : 200, headers: { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes',
+      'Content-Length': String(end - start + 1), ...(range ? { 'Content-Range': `bytes ${start}-${end}/${pcm.length}` } : {}) },
+      body: pcm.subarray(start, end + 1) });
+  });
+  try {
+    await play(page);
+    await controls(page, isMobile);
+    const bar = slider(page);
+    const drag = async (fraction: number) => {
+      await bar.click({ trial: true });
+      const box = (await bar.boundingBox())!;
+      await page.mouse.move(box.x + 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2, { steps: 5 });
+      await page.mouse.up();
+    };
+    await drag(.75);
+    resolveDescriptor();
+    await expect.poll(() => queries.length).toBe(1);
+    await drag(.5);
+    await expect.poll(() => queries.length).toBe(2);
+    expect(queries[1]).toBeLessThan(queries[0]);
+    await page.waitForTimeout(12500);
+    await expect(bar).toHaveAttribute('aria-valuenow', /^(14|15)\d{3}$/);
+    ready();
+    await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(15);
+    expect((await mediaState(page))!.time).toBeLessThan(20);
+    expect(log.original).toHaveLength(0);
+  } finally { resolveDescriptor(); ready(); }
+});
+
 test('a pending full recording preserves the lyric and selected cursor until playback', async ({ page }) => {
   test.skip(process.env.PLAYWRIGHT_MINING_FULL_TRACK !== '1');
   const log = await prepare(page, { sound: 'mining' }, { trackId: '201' });

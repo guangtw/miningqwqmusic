@@ -1,4 +1,4 @@
-import { pasteboard } from '@kit.BasicServicesKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { PlaybackLog } from '../player/PlaybackLog';
 import { MemberRender } from '../player/MemberRender';
 import { common } from '@kit.AbilityKit';
@@ -17,6 +17,14 @@ import { LocalLibrary } from '../player/LocalLibrary';
 import { SystemSession } from '../player/SystemSession';
 import { INSTALL_CONTROLS } from '../player/SiteControls';
 import { INSTALL_LAYOUT, SETTINGS_PATH } from './WebLayout';
+
+// SystemSession owns the Ability's single media session. An automatic ArkWeb
+// video session can claim it before the application registers its audio card.
+class AppMediaSession implements AttributeModifier<WebAttribute> {
+  applyNormalAttribute(web: WebAttribute): void {
+    if (deviceInfo.sdkApiVersion >= 18) web.enableWebAVSession(false);
+  }
+}
 
 function siteOrigin(value: string): string {
   const address = value.trim().replace(/^(?:https?:)?\/\//i, '');
@@ -193,6 +201,7 @@ struct MusicSurface {
   private library?: LocalLibrary;
   private current?: NativeAudio;
   private playerRevision: number = 0;
+  private mediaSessionPolicy: AppMediaSession = new AppMediaSession();
   private attached: boolean = false;
   private checkingBack: boolean = false;
   @StorageProp('musicWindowInsets') @Watch('windowInsetsChanged') private windowInsets: string = '[]';
@@ -270,6 +279,7 @@ struct MusicSurface {
     Stack() {
       if (!this.site && this.library) {
         Web({ src: $rawfile('local.html'), controller: this.controller })
+          .attributeModifier(this.mediaSessionPolicy)
           .darkMode(WebDarkMode.Auto)
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
           .blockNetwork(true).domStorageAccess(true).fileAccess(false).javaScriptAccess(true)
@@ -287,6 +297,7 @@ struct MusicSurface {
           .onPageVisible(() => { this.installLayout(); })
       } else {
         Web({ src: this.cold ? SAVED_PAGE : this.site + '/', controller: this.controller })
+          .attributeModifier(this.mediaSessionPolicy)
           .darkMode(WebDarkMode.Auto)
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
           .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mediaPlayGestureAccess(false)

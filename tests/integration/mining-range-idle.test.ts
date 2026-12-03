@@ -13,7 +13,7 @@ vi.mock('@/src/lib/music/mining-stream', async importOriginal => ({
     header.write('fLaC');
     header[4] = 128;
     header.writeUIntBE(34, 5, 3);
-    await save(Buffer.alloc(90 * 288000));
+    await save(Buffer.alloc(_frames * 6));
     await append(header);
     return 'fixture';
   }
@@ -34,6 +34,8 @@ it('retains a native session across 75 seconds of buffered playback between HTTP
   try {
     const first = await openSessionMining(req, track, key, true);
     try {
+      expect(await first.prepareSeek(80 * 48000)).toBe(120 * 48000);
+      await expect(first.prepareSeek(121 * 48000)).rejects.toThrow();
       // Finishing a range at 80 seconds leaves the next request up to 80 seconds away.
       expect((await first.file.read(Buffer.alloc(4096), 0, 4096, 44 + 80 * 288000 - 4096)).bytesRead).toBe(4096);
     } finally { await first.release(); }

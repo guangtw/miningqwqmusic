@@ -17,8 +17,7 @@ test('first-play stereo FLAC produces spatial PCM and independent EQ at common r
   } else {
     execFileSync(process.env.CXX || 'c++', ['-O2', '-std=c++17', source, '-o', run]);
   }
-  execFileSync(run, ['clock']);
-  const android = path.join(__dirname, '../../android/app/src/main/java/cn/miningqwq/music');
+  const android = path.join(__dirname, '../../android/app/src/debug/java/cn/miningqwq/music');
   execFileSync('javac', [
     '-d',
     root,

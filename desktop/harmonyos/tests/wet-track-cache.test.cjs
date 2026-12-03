@@ -27,7 +27,7 @@ test('Java DSP render opens in ArkTS and reopened ArkTS stream decodes identical
   const asset = path.join(root, 'kernels.bin');
   const expected = path.join(root, 'render.pcm');
   fs.writeFileSync(asset, Buffer.concat(bank.map(value => Buffer.from(value, 'base64'))));
-  execFileSync('javac', ['-d', root, path.join(src, 'FrozenStage.java'), path.join(src, 'WetTrackCache.java'),
+  execFileSync('javac', ['-d', root, path.join(__dirname, '../../android/app/src/debug/java/cn/miningqwq/music/FrozenStage.java'), path.join(src, 'WetTrackCache.java'),
     path.join(__dirname, 'WetCacheFixture.java')]);
   const java = mode => execFileSync('java', ['-cp', root, 'cn.miningqwq.music.WetCacheFixture', mode, dir, asset, expected]);
   java('write');

@@ -16,10 +16,6 @@
         window.dispatchEvent(new CustomEvent('mining-client-update', { detail: reply }));
         return;
       }
-      if (reply.type === 'native-output') {
-        window.miningNativeOutput?.(reply.request, reply.route, reply.level);
-        return;
-      }
       if (reply.type === 'media-command') {
         window.dispatchEvent(new CustomEvent('android-media-command', { detail: reply }));
         return;
@@ -37,24 +33,7 @@
     pending.set(ack, { resolve, reject, timer });
     send({ ...data, ack });
   });
-  let cardLyrics;
   if (window.MiningAndroid) {
-    Object.defineProperty(window, 'MiningNativePlayback', {
-      value: Object.freeze({ version: 1, capabilities: () => transfer({ type: 'native-playback-capabilities' }) }),
-    });
-    const queue = (action, data = {}) => transfer({ ...data, type: 'native-queue', action });
-    const connectQueue = () => queue('state').then(() => {
-      if (window.MiningMemberQueue) return;
-      Object.defineProperty(window, 'MiningMemberQueue', { value: Object.freeze({
-        version: 1, maxTracks: 2048, shuffle: true, soundOptions: true, trackMetadata: true, wetCache: true,
-        start: data => queue('member-start', cardLyrics && cardLyrics.trackId === data.tracks[data.index]?.id
-          ? { ...data, cardLyrics } : data),
-        take: () => queue('member-take'), stop: () => queue('member-take'),
-      }) });
-      window.dispatchEvent(new Event('mining-offline-ready'));
-    }).catch(() => {});
-    window.addEventListener('mining-service-connected', connectQueue);
-    void connectQueue();
     Object.defineProperty(window, 'MiningOffline', {
       value: Object.freeze({
         version: 1,
@@ -200,7 +179,6 @@
     }
     const syncLine = () => { if (lastLine !== lineAtPosition()) publish(); };
     function loadTrack() {
-      cardLyrics = undefined;
       track = null;
       timeline = [];
       if (location.pathname === '/__android/offline') return;
@@ -216,9 +194,6 @@
       request.then(lines => {
         if (sequence !== token) return;
         timeline = lines;
-        if (lines.length) {
-          cardLyrics = { trackId: id, lines: lines.map(({ timeMs, text }) => ({ timeMs, text: text.slice(0, 512) })) };
-        }
         syncLine();
       });
     }

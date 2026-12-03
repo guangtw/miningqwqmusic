@@ -1,7 +1,7 @@
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
-import { api, harmonyMedia, miningAvailable, mobilePlayback } from '../config/site';
+import { api, legacyHarmonyTransport, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
 import {
@@ -682,7 +682,7 @@ async function resolveAndPlay(
           if (cold && target > 0 && 'seekPreparation' in src && src.seekPreparation) {
             await waitForRenderedPosition(src.url, target, src.durationMs!, seeking);
           }
-          const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && harmonyMedia()));
+          const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && legacyHarmonyTransport()));
           const url = indexed ? seekableUrl(src) : src.url;
           if (url !== mediaUrl) {
             await waitForMedia(audio, url, seeking, indexed && target > 0);

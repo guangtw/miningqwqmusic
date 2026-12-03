@@ -1,4 +1,4 @@
-param([string]$Version = '1.0.10', [string]$SourceCommit)
+param([string]$Version = '1.0.11', [string]$SourceCommit)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {

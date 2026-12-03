@@ -33,7 +33,7 @@ const available = (base, names) => names.filter(name => fs.existsSync(path.join(
 const configs = ['package.json', 'package-lock.json', 'next.config.mjs', 'next-env.d.ts', 'tsconfig.json', 'postcss.config.mjs', '.eslintrc.json'];
 const runtime = ['app', 'src', 'public', ...configs];
 // Only the music server launches the renderer, on an entitled cache miss.
-const musicRuntime = [...runtime, 'instrumentation.ts', 'ops/mining-stream', 'desktop/harmonyos/entry/src/main/cpp/FrozenStage.h', 'desktop/harmonyos/entry/src/main/cpp/StreamEq.h', 'ops/scripts/render-mining.mjs', 'ops/scripts/register-mining-master.mjs'];
+const musicRuntime = [...runtime, 'instrumentation.ts', 'ops/mining-stream', 'ops/scripts/render-mining.mjs', 'ops/scripts/register-mining-master.mjs'];
 const loginRuntime = [...runtime, 'prisma/schema.prisma', 'prisma/migrations', 'scripts'];
 const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.config.ts'];
 const musicTestFixtures = [

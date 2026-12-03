@@ -1,7 +1,5 @@
 import { PlaybackLog } from './PlaybackLog';
 import type { BusinessError } from '@kit.BasicServicesKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
-import type { QueueAudio } from './LiveMemberAudio';
 import { webview } from '@kit.ArkWeb';
 import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
@@ -9,7 +7,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 
 export type PlaybackUpdate = (playing: boolean, position: number, duration: number, buffering?: boolean) => void;
 
-export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio {
+export class NativeAudio implements webview.NativeMediaPlayerBridge {
   private player?: media.AVPlayer;
   private localFile?: fs.File;
   private released: boolean = false;
@@ -19,10 +17,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
   private lastPosition: number = 0;
   private pendingSeek: number = -1;
   private seekingMs: number = -1;
-  private seekRevision: number = 0;
   private seekRetried: boolean = false;
-  private handoffPosition?: () => Promise<number>;
-  private primingSeek: boolean = false;
   private requestedVolume: number = 1;
   private muted: boolean;
   private speed: number = 1;
@@ -32,15 +27,13 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
   private onRelease: () => void;
 
   constructor(handler: webview.NativeMediaPlayerHandler, source: string, muted: boolean,
-    update: PlaybackUpdate, onRelease: () => void, headers: Record<string, string> = {}, localFile?: fs.File,
-    handoffPosition?: () => Promise<number>) {
-    this.handoffPosition = handoffPosition;
+    update: PlaybackUpdate, onRelease: () => void, localFile?: fs.File) {
     this.localFile = localFile;
     this.handler = handler;
     this.muted = muted;
     this.update = update;
     this.onRelease = onRelease;
-    this.open(source, headers).catch(() => {
+    this.open(source).catch(() => {
       if (!this.player) this.closeFile();
       this.fail();
     });
@@ -52,14 +45,14 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
     this.handler.handleError(webview.MediaError.NETWORK_ERROR, '无法播放此音源');
   }
 
-  private async open(source: string, headers: Record<string, string>): Promise<void> {
+  private async open(source: string): Promise<void> {
     const player = await media.createAVPlayer();
     if (this.released) {
       await player.release();
       return;
     }
     this.player = player;
-    PlaybackLog.event(source.includes('/mining/') ? 'decoder-mining' : 'decoder-ordinary');
+    PlaybackLog.event('decoder-local-file');
     player.on('error', (err: BusinessError) => {
       if (!this.released) PlaybackLog.event('decoder-error code=' + err.code, this.lastPosition);
       this.fail();
@@ -102,11 +95,6 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
         this.seekRetried = true;
         return;
       }
-      if (this.primingSeek) {
-        this.primingSeek = false;
-        this.startPrepared(ms).catch(() => this.fail());
-        return;
-      }
       this.lastPosition = ms;
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
@@ -137,12 +125,9 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
         this.handler.handleNetworkStateChanged(webview.NetworkState.IDLE);
         this.handler.handleReadyStateChanged(webview.ReadyState.HAVE_ENOUGH_DATA);
         this.applyVolume();
-        if (this.handoffPosition && this.pendingSeek > 0) {
-          // First fetch the range around the current verse. ArkWeb keeps
-          // outputting during the cold network seek.
-          this.primingSeek = true;
-          this.seek(this.pendingSeek);
-        } else await this.startPrepared(-1);
+        if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
+        if (this.speed !== 1) this.setPlaybackRate(this.speed);
+        if (this.wantsPlay) this.play();
       } else if (state === 'playing' || state === 'paused') {
         const playing = state === 'playing';
         this.handler.handleStatusChanged(playing ? webview.PlaybackStatus.PLAYING : webview.PlaybackStatus.PAUSED);
@@ -156,21 +141,8 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
       }
     });
     this.handler.handleNetworkStateChanged(webview.NetworkState.LOADING);
-    if (this.localFile || source.startsWith('/')) {
-      if (!this.localFile) this.localFile = fs.openSync(source, fs.OpenMode.READ_ONLY);
-      player.fdSrc = { fd: this.localFile.fd };
-    } else if (Object.keys(headers).length > 0 || source.includes('/mining/session-')) {
-      const sourceWithHeaders = media.createMediaSourceWithUrl(source, headers);
-      if (!sourceWithHeaders) {
-        this.fail();
-        return;
-      }
-      if (source.includes('/mining/session-') && deviceInfo.sdkApiVersion >= 18) {
-        await player.setMediaSource(sourceWithHeaders, { preferredBufferDurationForPlaying: 3 });
-      } else await player.setMediaSource(sourceWithHeaders);
-    } else {
-      player.url = source;
-    }
+    if (!this.localFile) this.localFile = fs.openSync(source, fs.OpenMode.READ_ONLY);
+    player.fdSrc = { fd: this.localFile.fd };
   }
 
   private ready(): boolean {
@@ -178,23 +150,9 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
     return state === 'prepared' || state === 'playing' || state === 'paused' || state === 'completed';
   }
 
-  private async startPrepared(primedMs: number): Promise<void> {
-    if (this.handoffPosition) {
-      const revision = this.seekRevision;
-      const position = await this.handoffPosition();
-      if (this.released) return;
-      this.handoffPosition = undefined;
-      if (revision === this.seekRevision && Number.isFinite(position) && position >= 0 && Math.abs(position - primedMs) > 50)
-        this.pendingSeek = position / 1000;
-    }
-    if (this.pendingSeek >= 0) this.seek(this.pendingSeek);
-    if (this.speed !== 1) this.setPlaybackRate(this.speed);
-    if (this.wantsPlay) this.play();
-  }
-
   play(): void {
     this.wantsPlay = true;
-    if (this.released || this.focusPaused || this.handoffPosition || this.pendingSeek >= 0 || this.seekingMs >= 0) return;
+    if (this.released || this.focusPaused || this.pendingSeek >= 0 || this.seekingMs >= 0) return;
     if (this.ready() && this.player?.state !== 'playing') this.player?.play().catch(() => this.fail());
   }
 
@@ -207,7 +165,6 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
 
   seek(seconds: number): void {
     if (!Number.isFinite(seconds) || seconds < 0) return;
-    this.seekRevision++;
     this.pendingSeek = seconds;
     if (!this.ready() || this.seekingMs >= 0) return;
     this.pendingSeek = -1;
@@ -217,13 +174,6 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
     const duration = this.player?.duration ?? 0;
     this.seekingMs = duration > 0 ? Math.min(duration, ms) : ms;
     this.player?.seek(this.seekingMs, media.SeekMode.SEEK_CLOSEST);
-  }
-
-  positionMs(fallback: number): number {
-    if (this.pendingSeek >= 0) return this.pendingSeek * 1000;
-    if (this.seekingMs >= 0) return this.seekingMs;
-    const position = this.player?.currentTime;
-    return this.ready() && position !== undefined && Number.isFinite(position) && position >= 0 ? position : fallback;
   }
 
   private applyVolume(): void {

@@ -1,4 +1,4 @@
-#include "../entry/src/main/cpp/FrozenStage.h"
+#include "../../../ops/mining-stream/FrozenStage.h"
 #include <cstdio>
 #include <vector>
 #include <cstdint>

@@ -290,6 +290,8 @@ export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key
 
 export const harmonyMedia = () => typeof window !== 'undefined' &&
   (/OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
+// Older installed shells hand HTTPS audio to AVPlayer, which requires a finite length.
+export const legacyHarmonyTransport = () => harmonyMedia() && ('recordStoreMedia' in window || 'miningArkPcm' in window) && !('miningUsesWebAudioElement' in window);
 export const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() || harmonyMedia());
 export const miningAvailable = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1';
 export const miningOption = {

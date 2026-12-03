@@ -73,18 +73,11 @@ public final class MainActivity extends Activity {
                         + ",\"position\":" + position + "}");
             }
         }
-        @Override public void output(long request, String route, String level) {
-            if (mediaPage != null && !destroyed) {
-                mediaPage.postMessage("{\"type\":\"native-output\",\"request\":" + request
-                        + ",\"route\":" + JSONObject.quote(route) + ",\"level\":" + JSONObject.quote(level) + "}");
-            }
-        }
     };
     private final ServiceConnection playbackConnection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             playback = ((PlaybackService.LocalBinder) binder).service();
             playback.attach(controls);
-            if (webView != null) webView.evaluateJavascript("window.dispatchEvent(new Event('mining-service-connected'))", null);
             if (lastPlayback != null) playback.update(lastPlayback);
             if (lastArtwork != null) playback.artwork(lastArtwork);
         }
@@ -168,21 +161,11 @@ public final class MainActivity extends Activity {
                             if (payload.optString("type").equals("client-update")) {
                                 updater.command(payload, reply);
                             } else if (payload.optString("type").equals("native-playback-capabilities")) {
-                                // The PCM probe is debug-only and cannot play authorized production sources.
-                                // Never advertise it as a production transport until the service owns playback.
-                                JSONObject capabilities = NativePlaybackCapabilities.snapshot(BuildConfig.INTERNAL_NATIVE_QUEUE && playback != null);
                                 reply.postMessage(new JSONObject().put("ack", payload.optString("ack"))
-                                        .put("ok", true).put("data", capabilities).toString());
+                                        .put("ok", true).put("data", NativePlaybackCapabilities.snapshot()).toString());
                             } else if (payload.optString("type").equals("native-queue")) {
-                                JSONObject result = new JSONObject().put("ack", payload.optString("ack"));
-                                try {
-                                    if (!BuildConfig.INTERNAL_NATIVE_QUEUE || playback == null)
-                                        throw new IllegalStateException("Transport unavailable");
-                                    result.put("data", playback.nativeRequest(payload)).put("ok", true);
-                                } catch (IOException | JSONException | RuntimeException failure) {
-                                    result.put("ok", false).put("error", "Native transport unavailable");
-                                }
-                                reply.postMessage(result.toString());
+                                reply.postMessage(new JSONObject().put("ack", payload.optString("ack"))
+                                        .put("ok", false).put("error", "Native transport unavailable").toString());
                             } else if (payload.optString("type").equals("persist-session")) {
                                 // Refresh rotates and revokes the previous server token. Commit
                                 // its replacement before the page treats the request as complete.

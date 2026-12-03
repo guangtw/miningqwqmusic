@@ -54,11 +54,11 @@ async function bundlePage(entry, styles, mediaSource) {
   fs.writeFileSync(output, html);
 }
 async function build() {
-  const bank = JSON.parse(fs.readFileSync(path.join(web, 'public/audio/mining-kernels.json'), 'utf8'))['48000'];
   const raw = path.join(app, 'entry/src/main/resources/rawfile');
   fs.mkdirSync(raw, { recursive: true });
-  fs.copyFileSync(path.join(web, 'public/audio/mining-kernels.NOTICE.txt'), path.join(raw, 'mining_kernels_notice.txt'));
-  fs.writeFileSync(path.join(raw, 'mining_kernels.bin'), Buffer.concat(bank.map(value => Buffer.from(value, 'base64'))));
+  for (const oldAsset of ['mining_kernels.bin', 'mining_kernels_notice.txt']) {
+    fs.rmSync(path.join(raw, oldAsset), { force: true });
+  }
   const layout = fs.readFileSync(path.join(web, 'app/layout.tsx'), 'utf8');
   const styles = [...layout.matchAll(/^import "(@fontsource[^"]+|@\/src\/frontend\/styles\/[^"]+)";/gm)]
     .map(([, name]) => name)

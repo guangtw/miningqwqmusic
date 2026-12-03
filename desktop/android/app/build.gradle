@@ -1,18 +1,18 @@
 plugins { id 'com.android.application' }
 
-def stageAssets = tasks.register('prepareStageAssets', Sync) {
-    from('../../../public/audio') { include 'mining-kernels.json', 'mining-kernels.NOTICE.txt' }
-    into layout.buildDirectory.dir('generated/stageAssets')
-}
-
 android {
     buildFeatures.buildConfig true
-    sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/stageAssets"))
 
     namespace 'cn.miningqwq.music'
     compileSdk 35
 
     if (project.hasProperty('miningProbeAssets')) {
+        def probeKernels = tasks.register('prepareProbeKernels', Sync) {
+            from('../../../public/audio') { include 'mining-kernels.json', 'mining-kernels.NOTICE.txt' }
+            into layout.buildDirectory.dir('generated/probeKernels')
+        }
+        sourceSets.debug.assets.srcDir(layout.buildDirectory.dir('generated/probeKernels'))
+        tasks.named('preBuild') { dependsOn(probeKernels) }
         buildTypes.debug.applicationIdSuffix '.pcmprobe'
         sourceSets.debug.manifest.srcFile '../probe/AndroidManifest.xml'
         sourceSets.debug.assets.srcDir project.property('miningProbeAssets')
@@ -23,8 +23,8 @@ android {
         applicationId 'cn.miningqwq.music'
         minSdk 26
         targetSdk 35
-        versionCode 11
-        versionName '1.0.10'
+        versionCode 12
+        versionName '1.0.11'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     signingConfigs {
@@ -43,10 +43,8 @@ android {
     buildTypes {
         debug {
             if (project.hasProperty('nativeQueueValidation')) applicationIdSuffix '.queuevalidation'
-            buildConfigField 'boolean', 'INTERNAL_NATIVE_QUEUE', project.hasProperty('nativeQueueValidation') ? 'true' : 'false'
         }
         release {
-            buildConfigField 'boolean', 'INTERNAL_NATIVE_QUEUE', 'true'
             if (rootProject.file('signing.properties').exists()) {
                 signingConfig signingConfigs.release
             }
@@ -59,7 +57,6 @@ android {
     }
 }
 
-tasks.named('preBuild') { dependsOn(stageAssets) }
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'

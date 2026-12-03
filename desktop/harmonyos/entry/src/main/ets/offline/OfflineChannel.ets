@@ -1,4 +1,3 @@
-import { MemberQueue, QueueRequest } from '../player/MemberQueue';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { OfflineMedia } from './OfflineMedia';
@@ -45,7 +44,7 @@ function receiver(label: string, origin: string, cold: boolean): string {
         if (pending.size >= 32) return reject(new Error('queue_full'));
         const seq = ++sequence;
         const text = JSON.stringify({seq, command, payload});
-        if (text.length > (command === 'member-start' ? 8388608 : 24576)) return reject(new Error('invalid_request'));
+        if (text.length > 24576) return reject(new Error('invalid_request'));
         const timer = setTimeout(() => { pending.delete(seq); reject(new Error('timeout')); }, 60000);
         pending.set(seq, {resolve, reject, timer});
         port.postMessage(text);
@@ -53,11 +52,6 @@ function receiver(label: string, origin: string, cold: boolean): string {
       request('capabilities').then(caps => {
         if (caps?.version !== 1) return;
         Object.defineProperty(window, 'MiningOffline', {configurable: true, value: Object.freeze({version: 1, request})});
-        if (!${cold}) Object.defineProperty(window, 'MiningMemberQueue', {configurable: true, value: Object.freeze({
-          version: 1, maxTracks: 2048, shuffle: true, soundOptions: true, wetCache: true, trackMetadata: true, preparedHandoff: true,
-          start: data => request('member-start', data), take: () => request('member-take'),
-          stop: () => request('member-stop')
-        })});
         if (${cold}) Object.defineProperty(window, 'harmonyOfflineSite', {configurable: true,
           value: Object.freeze({reconnect: () => request('return-to-site')})});
         window.dispatchEvent(new Event('mining-offline-ready'));
@@ -68,7 +62,6 @@ function receiver(label: string, origin: string, cold: boolean): string {
 }
 
 export class OfflineChannel {
-  private member: MemberQueue;
   private port?: webview.WebMessagePort;
   private generation: number = 0;
   private controller: webview.WebviewController;
@@ -78,8 +71,7 @@ export class OfflineChannel {
   private reconnect: () => void;
 
   constructor(controller: webview.WebviewController, service: OfflineService, media: OfflineMedia,
-    cold: boolean, reconnect: () => void, member: MemberQueue) {
-    this.member = member;
+    cold: boolean, reconnect: () => void) {
     this.controller = controller;
     this.service = service;
     this.media = media;
@@ -105,24 +97,15 @@ export class OfflineChannel {
     let active = 0;
     native.onMessageEvent(async (raw: webview.WebMessage): Promise<void> => {
       if (this.port !== native || revision !== this.generation || !this.trusted() ||
-        typeof raw !== 'string' || raw.length > 8388608 || active >= 32) return;
+        typeof raw !== 'string' || raw.length > 24576 || active >= 32) return;
       let message: Envelope;
       try { message = JSON.parse(raw) as Envelope; } catch { return; }
-      if (!message || !Number.isSafeInteger(message.seq) || message.seq <= 0 || typeof message.command !== 'string' ||
-        (raw.length > 24576 && (this.cold || message.command !== 'member-start'))) return;
+      if (!message || !Number.isSafeInteger(message.seq) || message.seq <= 0 || typeof message.command !== 'string') return;
       const reply: Reply = { seq: message.seq };
       let returnToSite = false;
       active++;
       try {
-        if (!this.cold && message.command === 'member-start') {
-          await this.member.start(message.payload as QueueRequest);
-          reply.data = new OfflineAck();
-        } else if (!this.cold && message.command === 'member-take') {
-          reply.data = await this.member.takeForPage();
-        } else if (!this.cold && message.command === 'member-stop') {
-          this.member.take();
-          reply.data = new OfflineAck();
-        } else if (this.cold && message.command === 'return-to-site') {
+        if (this.cold && message.command === 'return-to-site') {
           returnToSite = true;
           reply.data = new OfflineAck();
         } else {

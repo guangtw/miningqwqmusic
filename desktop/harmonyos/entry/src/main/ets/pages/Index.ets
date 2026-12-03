@@ -1,6 +1,5 @@
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { PlaybackLog } from '../player/PlaybackLog';
-import { MemberRender } from '../player/MemberRender';
 import { common } from '@kit.AbilityKit';
 import { url } from '@kit.ArkTS';
 import { window } from '@kit.ArkUI';
@@ -12,7 +11,6 @@ import { OfflineMedia } from '../offline/OfflineMedia';
 import { OfflineService } from '../offline/OfflineService';
 import { OfflineStore } from '../offline/OfflineStore';
 import { OFFLINE_ORIGIN, networkAllowed } from '../offline/OfflineTransfer';
-import { NativeAudio } from '../player/NativeAudio';
 import { LocalLibrary } from '../player/LocalLibrary';
 import { SystemSession } from '../player/SystemSession';
 import { INSTALL_CONTROLS } from '../player/SiteControls';
@@ -199,8 +197,6 @@ struct MusicSurface {
   private controller: webview.WebviewController = new webview.WebviewController();
   private session?: SystemSession;
   private library?: LocalLibrary;
-  private current?: NativeAudio;
-  private playerRevision: number = 0;
   private mediaSessionPolicy: AppMediaSession = new AppMediaSession();
   private attached: boolean = false;
   private checkingBack: boolean = false;
@@ -211,9 +207,8 @@ struct MusicSurface {
     const context = getContext(this) as common.UIAbilityContext;
     this.session = SystemSession.forSurface(context, this.controller, this.site === OFFLINE_ORIGIN, this.cold);
     if (this.site === OFFLINE_ORIGIN && this.files && this.service) {
-      if (!this.cold) this.session.member.renderer = new MemberRender(context, this.files);
       this.media = new OfflineMedia(this.site, this.files);
-      this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect, this.session.member);
+      this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect);
     }
     if (!this.site) this.library = new LocalLibrary(context, this.controller, this.session, this.configure);
     this.registerBack(() => {
@@ -235,44 +230,9 @@ struct MusicSurface {
   aboutToDisappear(): void {
     this.attached = false;
     this.channel?.reset();
-    this.current?.release();
     this.library?.close();
     this.session?.detach(this.controller);
     this.session = undefined;
-  }
-
-  private registerPlayer(): void {
-    // ArkWeb uses null to keep its own decoder. The SDK callback type omits that sentinel.
-    this.controller.onCreateNativeMediaPlayer((handler: webview.NativeMediaPlayerHandler, info: webview.MediaInfo) =>
-      this.createPlayer(handler, info)!);
-  }
-
-  private createPlayer(handler: webview.NativeMediaPlayerHandler, info: webview.MediaInfo): NativeAudio | null {
-    // ArkWeb must own the dedicated Web Audio element so its decoded PCM reaches the graph.
-    // The ordinary element continues through the existing AVPlayer and AVSession.
-    if (info.attributes['data-mining-pcm'] === '1') return null;
-    const source = info.mediaSrcList.find(item => item.type === webview.SourceType.URL && item.source.startsWith('https://'));
-    if (info.mediaType !== webview.MediaType.AUDIO || !source) return null;
-    const reserved = this.media?.isReserved(source.source) ?? false;
-    const local = reserved ? this.media?.open(source.source) : undefined;
-    if ((reserved || this.cold) && !local) return null;
-    const revision = ++this.playerRevision;
-    this.current?.release();
-    if (this.session) this.session.nativePlayback = true;
-    const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration, buffering) => {
-      if (revision === this.playerRevision && !this.session?.member.active()) this.session?.update(playing, position, duration, buffering);
-    }, () => {
-      if (revision !== this.playerRevision) return;
-      this.current = undefined;
-      if (this.session) {
-        this.session.activePlayer = undefined;
-        this.session.nativePlayback = false;
-      }
-      if (!this.session?.member.active()) this.session?.update(false, 0, 0);
-    }, local ? {} : info.headers, local?.file);
-    this.current = player;
-    if (this.session) this.session.activePlayer = player;
-    return player;
   }
 
   build() {
@@ -302,7 +262,6 @@ struct MusicSurface {
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
           .javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mediaPlayGestureAccess(false)
           .javaScriptProxy({ object: this.bars, name: 'recordStoreBars', methodList: ['setDarkTheme', 'getInsets', 'persistSession'], controller: this.controller })
-          .enableNativeMediaPlayer({ enable: true, shouldOverlay: false })
           .javaScriptOnDocumentStart([{ script: INSTALL_CONTROLS, scriptRules: [this.site] },
             { script: INSTALL_LAYOUT, scriptRules: [this.site] }])
           .onLoadIntercept((event: OnLoadInterceptEvent) => {
@@ -323,8 +282,7 @@ struct MusicSurface {
           .onControllerAttached(() => {
             this.attached = true;
             if (this.session) this.controller.registerJavaScriptProxy(this.session, 'recordStoreMedia',
-              ['metadataChanged', 'webPlayback', 'ownsNativeAudio', 'beginPreparation', 'finishPreparation']);
-            this.registerPlayer();
+              ['metadataChanged', 'webPlayback', 'beginPreparation', 'finishPreparation']);
           })
           .onPageBegin(() => { this.unavailable = false; this.channel?.reset(); })
           .onPageEnd(() => {

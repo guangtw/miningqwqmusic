@@ -1,7 +1,7 @@
 // The site's player registers its queue and playback actions with the browser Media Session API.
 // Keep these handlers in the document so lock-screen controls follow the same application logic.
 export const INSTALL_CONTROLS = `(() => {
-  window.miningArkPcm = true;
+  window.miningUsesWebAudioElement = true;
   if (self !== top || window.echoMusicCommand) return;
   const handlers = new Map();
   let track = null;
@@ -42,8 +42,10 @@ export const INSTALL_CONTROLS = `(() => {
       const milliseconds = value => Number.isFinite(value) ? Math.max(0, Math.round(value * 1000)) : 0;
       const playing = () => !audio.paused && !audio.ended;
       let reportedMs = -1;
-      audio.addEventListener('play', () => { if (playing()) activeAudio = audio; });
+      const ownsTransport = () => audio.miningTransportOwner === true || !activeAudio?.miningTransportOwner;
+      audio.addEventListener('play', () => { if (playing() && ownsTransport()) activeAudio = audio; });
       const sync = event => {
+        if (!ownsTransport()) return;
         if (event.type === 'playing' && playing()) activeAudio = audio;
         if (audio !== activeAudio) {
           // A handover while paused can load or seek the replacement before its first play.
@@ -53,12 +55,12 @@ export const INSTALL_CONTROLS = `(() => {
         }
         const position = milliseconds(audio.currentTime);
         if (event.type === 'timeupdate') {
-          if (!playing() || Math.abs(position - reportedMs) < 500) return;
+          if (!playing() || Math.abs(position - reportedMs) < 1000) return;
         } else publish();
         reportedMs = position;
-        window.recordStoreMedia?.webPlayback(playing(), position, milliseconds(audio.duration));
+        window.recordStoreMedia?.webPlayback(playing(), position, milliseconds(audio.duration), playing() && audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA);
       };
-      for (const event of ['playing', 'pause', 'seeked', 'ended', 'durationchange', 'timeupdate']) audio.addEventListener(event, sync);
+      for (const event of ['playing', 'waiting', 'pause', 'seeked', 'ended', 'durationchange', 'timeupdate']) audio.addEventListener(event, sync);
       return audio;
     }
   });

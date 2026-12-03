@@ -315,7 +315,22 @@ public class ShellInstrumentedTest {
         waitForShell();
         assertEquals("true", js("(() => { const a=new Audio();a.preload='none';a.src='http://m701.music.126.net/test.mp3';return a.src==='https://m701.music.126.net/test.mp3'; })()"));
         assertEquals("true", js("(() => { const a=new Audio();a.preload='none';a.setAttribute('src','http://bd-er.kuwo.cn/test.mp3');return a.src==='https://bd-er.kuwo.cn/test.mp3'; })()"));
-        assertEquals("An original progress indicator must remain visible", "true", js("[...document.querySelectorAll('.player .mini-progress,.player .progress-row')].some(element=>getComputedStyle(element).display!=='none' && element.getClientRects().length>0)"));
+        // The empty player and collapsed disc deliberately hide the seek bar. Open the
+        // actual player from a paused queue, without depending on an account or CDN.
+        String queue = js("localStorage.getItem('cph.player.v2')");
+        String settings = js("localStorage.getItem('cph.settings.v2')");
+        try {
+            js("localStorage.setItem('cph.player.v2', JSON.stringify({index:0,queue:[{id:'201',name:'QA',"
+                    + "durationMs:60000,artists:[],album:{id:'1',name:'QA'}}]}));"
+                    + "localStorage.setItem('cph.settings.v2',JSON.stringify({npMode:'classic'}));true");
+            instrumentation.runOnMainSync(web::reload);
+            awaitJs("document.querySelector('.player:not(.is-empty) [aria-label=打开正在播放]')?.getClientRects().length > 0");
+            tap(".player [aria-label=打开正在播放]");
+            awaitJs("document.querySelector('.player.np-open [role=slider][aria-label=播放进度]')?.getBoundingClientRect().width > 0");
+        } finally {
+            js("for (const [key,value] of [['cph.player.v2'," + queue + "],['cph.settings.v2'," + settings
+                    + "]]) { if(value === null) localStorage.removeItem(key); else localStorage.setItem(key,value); }");
+        }
     }
 
     @Test public void coversAndPaletteImagesLoadOverHttps() throws Exception {

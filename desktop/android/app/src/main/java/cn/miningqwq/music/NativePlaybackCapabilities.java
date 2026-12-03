@@ -7,8 +7,8 @@ import org.json.JSONObject;
 final class NativePlaybackCapabilities {
     private NativePlaybackCapabilities() {}
 
-    static JSONObject snapshot(boolean connected) throws JSONException {
-        return new JSONObject().put("version", 1).put("nativePlayback", connected)
-                .put("eq", connected).put("mining", connected).put("backgroundQueue", connected);
+    static JSONObject snapshot() throws JSONException {
+        return new JSONObject().put("version", 1).put("nativePlayback", false)
+                .put("eq", false).put("mining", false).put("backgroundQueue", false);
     }
 }

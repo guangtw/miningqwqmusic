@@ -1,6 +1,6 @@
 #pragma once
-#include "FrozenStage.h"
-#include "StreamEq.h"
+#include "../../../ops/mining-stream/FrozenStage.h"
+#include "../../../ops/mining-stream/StreamEq.h"
 #include "StreamFormat.h"
 #include <memory>
 

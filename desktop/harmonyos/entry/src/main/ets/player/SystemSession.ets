@@ -1,7 +1,5 @@
 import { PlaybackLog } from './PlaybackLog';
-import { MemberQueue, QueueTrack } from './MemberQueue';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
-import type { NativeAudio } from './NativeAudio';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
@@ -25,21 +23,17 @@ export class SystemSession {
   private session?: avSession.AVSession;
   private launch?: WantAgent;
   private background: boolean = false;
+  private nextTaskCheck: number = 0;
   private releaseTimer: number = -1;
   private preparingRequest: number = 0;
   private preparingTimer: number = -1;
   private work: Promise<void> = Promise.resolve();
   private context: common.UIAbilityContext;
   private controller?: webview.WebviewController;
-  // Keep the active queue with its ability when ArkUI destroys the Web component.
+  // Release the system media session when its owning ability is destroyed.
   private static retained: Map<common.UIAbilityContext, SystemSession> = new Map();
   static forSurface(context: common.UIAbilityContext, controller: webview.WebviewController,
     trusted: boolean, packaged: boolean): SystemSession {
-    const previous = SystemSession.retained.get(context);
-    if (previous && trusted && !packaged && previous.member.active()) {
-      previous.controller = controller;
-      return previous;
-    }
     SystemSession.releaseAbility(context);
     const next = new SystemSession(context, controller, packaged);
     if (trusted && !packaged) SystemSession.retained.set(context, next);
@@ -51,12 +45,9 @@ export class SystemSession {
   detach(controller: webview.WebviewController): void {
     if (controller !== this.controller) return;
     this.controller = undefined;
-    this.activePlayer = undefined;
-    this.nativePlayback = false;
-    if (!this.member.active() || SystemSession.retained.get(this.context) !== this) this.close();
+    this.close();
   }
   private track?: TrackInfo;
-  private memberTrackId: string = '';
   private cover?: image.PixelMap;
   private duration: number = 0;
   private position: number = 0;
@@ -65,31 +56,11 @@ export class SystemSession {
   private published?: avSession.AVMetadata;
   private generation: number = 0;
   private closed: boolean = false;
-  nativePlayback: boolean = false;
-  activePlayer?: NativeAudio;
-  ownsNativeAudio(): boolean { return this.member.active() || (this.nativePlayback && !!this.activePlayer); }
   private playbackRevision: number = 0;
 
-  member: MemberQueue;
-  memberTrack(track: QueueTrack): boolean {
-    const previous = this.track;
-    const same = (!this.memberTrackId || this.memberTrackId === track.id) && previous?.title === track.title && (!track.artist || previous.artist === track.artist)
-      && (!track.album || previous.album === track.album);
-    this.memberTrackId = track.id;
-    this.applyMetadata({ title: track.title, artist: track.artist || (same ? previous?.artist : '') || '',
-      album: track.album || (same ? previous?.album : '') || '',
-      cover: track.cover || (same ? previous?.cover : '') || '', lyric: same ? previous?.lyric || '' : '' });
-    return !this.track?.lyric;
-  }
-  memberLyrics(lrc: string): void {
-    if (this.closed || !this.track || !this.member.active()) return;
-    this.track.lyric = lrc;
-    this.enqueue(() => this.publish());
-  }
   private packaged: boolean;
 
   constructor(context: common.UIAbilityContext, controller: webview.WebviewController, packaged: boolean = false) {
-    this.member = new MemberQueue(this);
     this.packaged = packaged;
     this.context = context;
     this.controller = controller;
@@ -103,13 +74,6 @@ export class SystemSession {
     if (action === 'pause') this.finishPreparation(this.preparingRequest);
     // System play, pause and seek must reach the output even while ArkWeb sleeps.
     PlaybackLog.event('system-' + action, this.position);
-    if (this.member.active()) { this.member.command(action, time); return; }
-    const player = this.activePlayer;
-    if (player && this.nativePlayback) {
-      if (action === 'play') { player.play(); return; }
-      if (action === 'pause') { player.pause(); return; }
-      if (action === 'seekto') { player.seek(time / 1000); return; }
-    }
     this.controller?.runJavaScript(`window.echoMusicCommand?.('${action}', ${time / 1000})`)
       .catch(() => console.warn('网页暂时无法接收播控操作'));
   }
@@ -137,26 +101,6 @@ export class SystemSession {
       await session.destroy();
       throw new Error('系统媒体会话初始化失败');
     }
-  }
-
-  reportOutput(request: number, route: string, level: string): void {
-    if (!this.controller || !Number.isSafeInteger(request)) return;
-    this.controller.runJavaScript('window.miningNativeOutput?.(' + request + ',' + JSON.stringify(route) + ',' + JSON.stringify(level) + ')')
-      .catch(() => {});
-  }
-
-  async finishHandoff(revision: number): Promise<number> {
-    if (!this.controller || !Number.isSafeInteger(revision) || revision <= 0) return -1;
-    // ArkWeb may already be asleep. Native playback must be able to start independently.
-    let timer = -1;
-    try {
-      const result = await Promise.race<string>([
-        this.controller.runJavaScript('window.miningFinishHandoff?.(' + revision + ') ?? -1'),
-        new Promise<string>((resolve) => { timer = setTimeout(() => resolve('-1'), 200); })
-      ]);
-      return Number(result);
-    } catch { return -1; }
-    finally { if (timer >= 0) clearTimeout(timer); }
   }
 
   private async stopBackground(): Promise<void> {
@@ -219,12 +163,11 @@ export class SystemSession {
   }
 
   metadataChanged(json: string): void {
-    if (this.closed || this.member.active() || typeof json !== 'string' || json.length > 32000) return;
+    if (this.closed || typeof json !== 'string' || json.length > 32000) return;
     let next: TrackInfo;
     try { next = JSON.parse(json) as TrackInfo; } catch { return; }
     if (!next || typeof next.title !== 'string' || !next.title || typeof next.cover !== 'string' ||
       typeof next.artist !== 'string' || typeof next.album !== 'string' || typeof next.lyric !== 'string') return;
-    this.memberTrackId = '';
     this.applyMetadata(next);
   }
 
@@ -260,7 +203,6 @@ export class SystemSession {
   }
 
   selectLocal(path: string, filename: string): void {
-    this.memberTrackId = '';
     const generation = ++this.generation;
     this.replaceCover();
     this.track = { title: filename.replace(/\.[^.]+$/, ''), artist: '', album: '', cover: '', lyric: '' };
@@ -291,15 +233,16 @@ export class SystemSession {
     } finally { await reader.release(); }
   }
 
-  webPlayback(playing: boolean, position: number, duration: number): void {
-    if (this.member.active() || this.nativePlayback || typeof playing !== 'boolean' || !Number.isFinite(position) || !Number.isFinite(duration)) return;
-    this.update(playing, position, duration);
+  webPlayback(playing: boolean, position: number, duration: number, buffering: boolean = false): void {
+    if (typeof playing !== 'boolean' || !Number.isFinite(position) || !Number.isFinite(duration)) return;
+    if (playing && !buffering) PlaybackLog.progress(position);
+    this.update(playing, position, duration, buffering);
   }
 
   // The old decoder ends before ArkWeb obtains the next song's playback URL.
   // Retain the existing task while that request is outstanding, including decoder startup.
   beginPreparation(request: number): void {
-    if (!this.background || this.closed || this.packaged || this.member.active() ||
+    if (!this.background || this.closed || this.packaged ||
       !Number.isSafeInteger(request) || request <= 0) return;
     this.clearPreparation();
     this.preparingRequest = request;
@@ -328,8 +271,7 @@ export class SystemSession {
     const revision = ++this.playbackRevision;
     const measuredAt = Date.now();
     this.position = Math.max(0, Math.round(position));
-    // A decoder handoff emits pause before the successor announces buffering. Keep the
-    // existing audio task across that transition, including the first seek on the new player.
+    // Keep the task between the previous track ending and the next source becoming playable.
     if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
     this.releaseTimer = -1;
     if (!playing) {
@@ -350,8 +292,8 @@ export class SystemSession {
           (buffering ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING : avSession.PlaybackState.PLAYBACK_STATE_PLAY),
         speed: 1, position: { elapsedTime: Math.max(0, Math.round(position)), updateTime: measuredAt }
       }).catch((err: BusinessError) => console.warn('更新媒体播放状态失败', err.code));
-      if (playing && !buffering && this.background && (this.nativePlayback || this.member.active()) && backgroundTaskManager.getAllContinuousTasks) {
-        // The OS can remove the old decoder's task during a silent seek.
+      if (playing && !buffering && this.background && measuredAt >= this.nextTaskCheck && backgroundTaskManager.getAllContinuousTasks) {
+        this.nextTaskCheck = measuredAt + 5000;
         try {
           const tasks = await backgroundTaskManager.getAllContinuousTasks(this.context);
           this.background = tasks.some(task => !task.isFromWebView && task.abilityName === this.context.abilityInfo.name &&
@@ -382,7 +324,6 @@ export class SystemSession {
     this.clearPreparation();
     if (SystemSession.retained.get(this.context) === this) SystemSession.retained.delete(this.context);
     this.controller = undefined;
-    this.member.take();
     this.closed = true;
     if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
     this.generation++;

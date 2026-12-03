@@ -673,18 +673,21 @@ function assertTimingAndMarkers(capture: Awaited<ReturnType<typeof captureOutput
   }
 }
 
-for (const shell of ['Harmony', 'Android']) {
+for (const shell of ['legacy Harmony', 'Harmony', 'Android']) {
   test(shell + ' uses the web media URL across background, seek and foreground without native DSP', async ({ page, isMobile }) => {
     test.skip(!isMobile);
     test.setTimeout(55000);
     const log = await prepare(page, { sound: 'mining', eq: false }, { webAudio: true, seconds: 30 });
     const url = '/api/music/track/201/mining/session-' + 'a'.repeat(64) + '.flac';
     const wave = url.replace(/\.flac$/, '.wav');
-    let completed = shell !== 'Harmony', waveRequests = 0;
-    await page.route('**/201/mining?eq=1', route => route.fulfill({ json: { code: 0, data: {
+    let completed = shell === 'Android', waveRequests = 0;
+    const transports: (string | undefined)[] = [];
+    await page.route('**/201/mining?eq=1', route => {
+      transports.push(route.request().headers()['x-mining-transport']);
+      return route.fulfill({ json: { code: 0, data: {
       trackId: '201', eq: true, url, audience: 'playback-authorized', preview: false, frames: 1440000,
       sampleRate: 48000, durationMs: 30000, growing: !completed, renderVersion: 'mining-session-flac-v1',
-    } } }));
+    } } }); });
     const flac = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=550:sample_rate=48000:duration=30',
       '-ac', '2', '-c:a', 'flac', '-f', 'flac', 'pipe:1']);
     flac.writeUInt32BE(1440000, 22);
@@ -704,23 +707,26 @@ for (const shell of ['Harmony', 'Android']) {
     await page.addInitScript(shell => {
       // Progressive FLAC can expose an empty seekable range until the final byte count is known.
       const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seekable')!;
-      if (shell === 'Harmony') Object.defineProperty(HTMLMediaElement.prototype, 'seekable', {
+      if (shell === 'legacy Harmony') Object.defineProperty(HTMLMediaElement.prototype, 'seekable', {
         ...descriptor, get(this: HTMLMediaElement) {
           if (/session-.*\.flac$/.test(this.src)) return { length: 0 };
           return descriptor.get!.call(this);
         },
       });
-      Reflect.set(window, shell === 'Harmony' ? 'recordStoreMedia' : 'MiningAndroid', {});
+      Reflect.set(window, shell === 'Android' ? 'MiningAndroid' : 'recordStoreMedia', {});
+      if (shell === 'Harmony') Reflect.set(window, 'miningUsesWebAudioElement', true);
       Reflect.set(window, 'MiningMemberQueue', { version: 1, wetCache: true, start() { throw Error('Unexpected native queue'); },
         take() { throw Error('Unexpected native takeover'); }, stop() {} });
     }, shell);
     await play(page);
-    await expectPlaying(page, shell === 'Harmony' ? /session-.*\.wav$/ : /session-.*\.flac$/);
+    await expectPlaying(page, shell === 'legacy Harmony' ? /session-.*\.wav$/ : /session-.*\.flac$/);
+    expect(transports).toEqual([shell === 'legacy Harmony' ? 'wave' : undefined]);
+    expect(log.original).toHaveLength(0);
     await visibility(page, true);
     await systemAction(page, 'seekto', 5);
     await visibility(page, false);
     await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(5);
-    if (shell === 'Harmony') {
+    if (shell === 'legacy Harmony') {
       await expect.poll(() => waveRequests).toBeGreaterThan(0);
       await expect.poll(async () => (await mediaState(page))?.url).toContain(wave);
       await expect.poll(async () => (await mediaState(page))?.time ?? 0, { timeout: 35000 }).toBeGreaterThan(26);

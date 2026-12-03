@@ -1,4 +1,4 @@
-import { api, covers, harmonyMedia } from '../config/site';
+import { api, covers, legacyHarmonyTransport } from '../config/site';
 import { toplistCover } from '../lib/covers';
 import { authed } from '../lib/account';
 import { ApiError, path, request, requestResponse } from './http';
@@ -69,7 +69,7 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal, unbloc
     while (!controller.signal.aborted) {
       if (Date.now() >= deadline) { cancel(); break; }
       const response = await requestResponse<MiningSource | { state: 'preparing'; retryAfterMs: number }>(
-        endpoint, { query: { eq: Number(eq), ...(unblockMode === 'auto' ? {} : { unblockMode }) }, signal: controller.signal, sameOrigin: true, miningPlayer, nativeWave: harmonyMedia() },
+        endpoint, { query: { eq: Number(eq), ...(unblockMode === 'auto' ? {} : { unblockMode }) }, signal: controller.signal, sameOrigin: true, miningPlayer, nativeWave: legacyHarmonyTransport() },
       ).catch(async error => {
         if (retried || !(error instanceof ApiError) || error.status !== 503 || !error.retryable) throw error;
         const delay = (error.retryAfterSeconds ?? 1) * 1000;

@@ -17,7 +17,7 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 
-/** Opt-in experiment using the same PCM engine compiled into the main source set. */
+/** Opt-in experiment for local PCM measurements in a debug build. */
 public final class ProbePlaybackService extends Service {
     private static final String TAG = "MiningPcmProbe";
     private final Handler main = new Handler(Looper.getMainLooper());

@@ -1,4 +1,4 @@
-// Adapter for the site's SeekBar. ArkWeb hands the attached audio element to AVPlayer.
+// Adapter for the site's SeekBar. The saved file is played by the attached audio element.
 import { createStore } from 'record-store/lib/store';
 
 declare global {

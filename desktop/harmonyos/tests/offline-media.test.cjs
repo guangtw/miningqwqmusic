@@ -116,7 +116,7 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   });
   const handler = new Proxy({}, { get: () => () => {} });
   const create = fd => new NativeAudio(handler, '', false, (...update) => updates.push(update),
-    () => {}, {}, { fd });
+    () => {}, { fd });
   const early = create(17);
   early.release();
   finishCreation(player);
@@ -149,52 +149,20 @@ test('AVPlayer fd lifecycle and seconds-to-ms seek after preparation', async () 
   await new Promise(setImmediate);
   assert.deepEqual(closed, [17, 18]);
 
-  let handoffs = 0, plays = 0;
-  const incoming = new NativeAudio(handler, 'https://fixture.invalid/song', false, () => {}, () => {},
-    {}, undefined, async () => { handoffs++; return 8900; });
-  player.play = async () => { plays++; };
-  player.state = 'idle';
-  incoming.seek(4);
-  incoming.play();
-  finishCreation(player);
-  await new Promise(setImmediate);
-  player.state = 'prepared';
-  await callbacks.get('stateChange')('prepared');
-  assert.equal(handoffs, 0);
-  assert.equal(plays, 0);
-  assert.equal(seeks.at(-1), 4000);
-  callbacks.get('seekDone')(4000);
-  await new Promise(setImmediate);
-  assert.equal(handoffs, 1);
-  assert.equal(plays, 0, 'wait for the final seekDone before starting output');
-  assert.equal(seeks.at(-1), 8900);
-  callbacks.get('seekDone')(62);
-  assert.equal(plays, 0, 'a premature zero-clock acknowledgement cannot release output');
-  assert.equal(incoming.positionMs(0), 8900);
-  callbacks.get('seekDone')(8900);
-  assert.equal(plays, 1);
-  incoming.release();
 });
 
-test('system keys reach the active native player while ArkWeb is asleep', async () => {
+test('system keys control the website player and convert the seek position to seconds', async () => {
   const calls = [];
   const { SystemSession } = loadEts('player/SystemSession.ets', {
-    './MemberQueue': { MemberQueue: class { active() { return false; } } }, '@kit.AbilityKit': {}, '@kit.AVSessionKit': {}, '@kit.BackgroundTasksKit': {},
+    '@kit.AbilityKit': {}, '@kit.AVSessionKit': {}, '@kit.BackgroundTasksKit': {},
     '@kit.ArkWeb': {}, '@kit.ImageKit': {}, '@kit.MediaKit': {}, '@kit.NetworkKit': {}
   });
   const controller = { async runJavaScript(command) { calls.push(command); } };
   const session = new SystemSession({}, controller);
-  session.activePlayer = {
-    play() { calls.push('play'); }, pause() { calls.push('pause'); }, seek(seconds) { calls.push(seconds); }
-  };
-  session.nativePlayback = true;
   session.command('pause');
   session.command('seekto', 4250);
   session.command('play');
-  assert.deepEqual(calls, ['pause', 4.25, 'play']);
-  session.activePlayer = undefined;
-  session.command('pause');
-  assert.match(calls.at(-1), /echoMusicCommand/);
+  assert.deepEqual(calls, ["window.echoMusicCommand?.('pause', 0)", "window.echoMusicCommand?.('seekto', 4.25)", "window.echoMusicCommand?.('play', 0)"]);
 });
 
 function pcm(seconds) {

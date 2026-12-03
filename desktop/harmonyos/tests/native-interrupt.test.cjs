@@ -8,7 +8,7 @@ const { transformSync } = require('esbuild');
 
 const hints = { INTERRUPT_HINT_PAUSE: 1, INTERRUPT_HINT_RESUME: 2, INTERRUPT_HINT_STOP: 3 };
 
-async function fixture(sourceUrl = 'https://fixture.invalid/music.wav', sdkApiVersion = 20) {
+async function fixture() {
   const clock = { now: () => now };
   let now = 10000;
   const updates = [];
@@ -20,11 +20,10 @@ async function fixture(sourceUrl = 'https://fixture.invalid/music.wav', sdkApiVe
     async release() {}
   });
   const deps = {
-    '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion } },
     './PlaybackLog': { PlaybackLog: { event: name => trace.push(name), progress() {} } },
     '@kit.ArkWeb': { webview: { PlaybackStatus: { PLAYING: 1, PAUSED: 0 } } },
     '@kit.MediaKit': { media: { createAVPlayer: async () => av, createMediaSourceWithUrl: (url, headers) => ({ url, headers }) } },
-    '@kit.AudioKit': { audio: { InterruptHint: hints } }, '@kit.CoreFileKit': {}
+    '@kit.AudioKit': { audio: { InterruptHint: hints } }, '@kit.CoreFileKit': {fileIo: {OpenMode: {READ_ONLY: 0}, openSync: () => ({fd: 42})}}
   };
   const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/NativeAudio.ets'), 'utf8');
   const ctx = { module: { exports: {} }, require: k => deps[k], Date: clock };
@@ -32,7 +31,7 @@ async function fixture(sourceUrl = 'https://fixture.invalid/music.wav', sdkApiVe
   const handler = new Proxy({}, { get: () => () => {} });
   deps['@kit.ArkWeb'].webview.NetworkState = { LOADING: 1 };
   av.setMediaSource = async (src, strategy) => { av.url = src.url; av.strategy = strategy; };
-  const bridge = new ctx.module.exports.NativeAudio(handler, sourceUrl, false,
+  const bridge = new ctx.module.exports.NativeAudio(handler, '/imported/song.wav', false,
     (...args) => updates.push(args), () => {});
   await new Promise(setImmediate);
   bridge.play();
@@ -72,13 +71,6 @@ test('a playing decoder refreshes the background session from its native clock w
   const count = updates.length;
   tick(6000);
   assert.equal(updates.length, count);
-});
-
-test('requests a native startup buffer for cloud media on supported systems', async () => {
-  const url = 'https://fixture.invalid/mining/session-example.wav';
-  assert.equal((await fixture(url, 18)).av.strategy.preferredBufferDurationForPlaying, 3);
-  assert.equal((await fixture(url, 17)).av.strategy, undefined);
-  assert.equal((await fixture()).av.strategy, undefined);
 });
 
 test('background diagnostics preserve recent events across a process restart and bound clock samples', async () => {

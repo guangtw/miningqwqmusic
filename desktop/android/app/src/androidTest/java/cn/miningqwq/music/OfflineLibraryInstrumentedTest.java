@@ -348,7 +348,8 @@ public class OfflineLibraryInstrumentedTest extends OfflineWebViewFixture {
         long now = System.currentTimeMillis();
         long old = now - TimeUnit.DAYS.toMillis(8);
         Files.write(new File(library, expired + ".audio").toPath(), wav);
-        JSONObject stale = row(expired, "cache", "ready").put("verifiedAt", old).put("lastUsedAt", old);
+        JSONObject stale = row(expired, "cache", "ready").put("trackId", "907005")
+                .put("createdAt", old).put("verifiedAt", old).put("lastUsedAt", old);
         SharedPreferences.Editor fixtures = index.edit().putString("entry:" + expired, stale.toString());
 
         // Two 33 MiB, 16-bit silent WAVs. Sparse PCM keeps emulator disk usage small.

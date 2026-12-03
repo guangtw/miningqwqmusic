@@ -27,7 +27,7 @@ import type {
 const p = api.paths;
 let miningPlayer: string | undefined;
 
-interface MiningSource {
+interface MiningSource extends Pick<PlaySource, 'resolvedVia' | 'catalogFileMatch'> {
   trackId: string;
   url: string;
   preview: false;

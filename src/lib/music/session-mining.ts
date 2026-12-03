@@ -6,7 +6,7 @@ import { once, EventEmitter } from "node:events";
 import { AppError } from "@/src/lib/errors";
 import { retryAfterMs } from "@/src/lib/http";
 import { accountServiceUrl } from "@/src/lib/account-service";
-import type { PlayUnblockMode } from "@/src/types/music";
+import type { PlaySource, PlayUnblockMode } from "@/src/types/music";
 import { officialAudioHttpsUrl } from "./offline-audio";
 import { miningSessionCookie, miningSessionOwner, recentSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
@@ -71,6 +71,7 @@ async function session(request: Request) {
 }
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode; demand: MiningPlaybackDemand;
+  recording?: Pick<PlaySource, "resolvedVia" | "catalogFileMatch">;
   cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; nativeWave: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 class Job {
   readonly controller = new AbortController();
@@ -214,6 +215,7 @@ async function resolveRecording(ticket: Ticket) {
   if (!url || source.trackId !== ticket.id || source.preview !== false || source.restrictionReason ||
       !["primary", "unblock"].includes(source.resolvedVia ?? "") || !["free", "vip"].includes(source.access ?? "") ||
       !source.durationMs) throw unavailable();
+  ticket.recording = { resolvedVia: source.resolvedVia, catalogFileMatch: source.catalogFileMatch };
   const { frames, maxBytes } = streamGeometry(source.durationMs);
   ticket.until = Math.min(ticket.until, source.expiresAt ? Date.parse(source.expiresAt) : Infinity,
     Date.now() + (source.ttlSeconds ?? MAX_AGE / 1000) * 1000);
@@ -269,6 +271,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     job.lastUsed = Date.now();
     return { trackId: id, eq: true, audience: "playback-authorized", preview: false, frames: job.frames,
       sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, renderVersion: "mining-session-flac-v1",
+      ...current.recording,
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
   } catch (error) {
     const cause = current.job?.controller.signal.reason ?? error;

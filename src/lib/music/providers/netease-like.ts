@@ -159,6 +159,7 @@ type PlayCandidate = {
   data: PlayData;
   resolvedVia: "primary" | "unblock";
   catalogLevel?: ApiQualityLevel;
+  directCatalogLookup?: true;
   offline?: ApiPlaySource["offline"];
 };
 
@@ -611,7 +612,12 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
   }
 
   private toPlaySource(trackId: string, candidate: PlayCandidate, requestedLevel: string): ApiPlaySource {
-    const { raw, data, resolvedVia, offline } = candidate;
+    const { raw, data, resolvedVia, offline, catalogLevel, directCatalogLookup } = candidate;
+    // byfuns queries the requested catalog ID but can respond with just a URL.
+    // For that shape, require the exact, unique official lossless catalog size.
+    const directLosslessMatch = directCatalogLookup && typeof asObject(raw).data === "string" &&
+      data.id == null && (catalogLevel === "lossless" || catalogLevel === "hires");
+    const catalogFileMatch = catalogLevel && (asIdString(data.id) === trackId || directLosslessMatch);
     const preview = this.isVipPreview(data);
     const format = asString(data.type)?.toLowerCase();
     const bitrate = asNumber(data.br);
@@ -626,7 +632,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       level: evidencedLevel ?? inferredLevel,
       ...((data.time || data.expectedDurationMs) ? { durationMs: data.time || data.expectedDurationMs } : {}),
       ...(offline ? { offline } : {}),
-      ...(candidate.catalogLevel && asIdString(data.id) === trackId && !preview ? { catalogFileMatch: true as const } : {}),
+      ...(catalogFileMatch && !preview ? { catalogFileMatch: true as const } : {}),
       ...(inferredLevel ? { levelInferred: true as const } : {}),
       access: data.access,
       bitrate,
@@ -983,7 +989,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       const raw = await candidateRequest(unblockPath, { id: trackId, level: tier, ...(source ? { source } : {}) });
       const data = await candidateData(raw);
       if (!this.hasPlayableUrl(data)) return null;
-      const candidate: PlayCandidate = { raw, data, resolvedVia: "unblock" };
+      const candidate: PlayCandidate = { raw, data, resolvedVia: "unblock",
+        ...(source === "byfuns" ? { directCatalogLookup: true as const } : {}) };
       return await shouldRejectCandidate(candidate, source ? `match-${source}` : "match-default") ? null : candidate;
     };
     const bestOrdinaryTier = async () => {
@@ -1023,7 +1030,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     const data = await candidateData(raw);
     const primaryRestricted = this.isRestrictedPlaySource(raw, data);
     let bestCandidate: PlayCandidate | null = this.hasPlayableUrl(data)
-      ? { raw, data, resolvedVia: unblockMode === "force_on" && !nativeEdition ? "unblock" : "primary" }
+      ? { raw, data, resolvedVia: unblockMode === "force_on" && !nativeEdition ? "unblock" : "primary",
+        ...(directMatchFirst ? { directCatalogLookup: true as const } : {}) }
       : null;
     if (bestCandidate && (await shouldRejectCandidate(bestCandidate, "primary"))) {
       bestCandidate = null;

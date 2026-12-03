@@ -32,6 +32,7 @@ it('retains a native session across 75 seconds of buffered playback between HTTP
   const src = await prepareSessionMining(req, track, 'auto');
   const key = src.url.split('session-')[1].split('.')[0];
   try {
+    expect(src).toMatchObject({ trackId: track, resolvedVia: 'primary' });
     const first = await openSessionMining(req, track, key, true);
     try {
       // Finishing a range at 80 seconds leaves the next request up to 80 seconds away.

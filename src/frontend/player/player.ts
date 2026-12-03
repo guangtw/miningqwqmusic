@@ -516,10 +516,14 @@ async function loadPlayback(
 type CloudPlayback = Awaited<ReturnType<typeof music.miningSource>> & { local?: OfflinePlayback };
 async function miningPlayback(id: string, eq: boolean, signal: AbortSignal, mode: PlayUnblockMode): Promise<CloudPlayback> {
   if (!remoteTarget && 'MiningOffline' in window) {
-    const local = await findRenderedCopy(id, mode, signal).catch(() => undefined);
+    const copy = await findRenderedCopy(id, mode, signal).catch(() => undefined);
     signal.throwIfAborted();
-    if (local) return { trackId: id, url: local.url, local, preview: false, eq: true, sampleRate: 48000,
-      frames: local.durationMs * 48, durationMs: local.durationMs, renderVersion: 'mining-session-flac-v1' };
+    if (copy) {
+      const { local, resolvedVia, catalogFileMatch } = copy;
+      return { trackId: id, url: local.url, local, preview: false, eq: true, sampleRate: 48000,
+        frames: local.durationMs * 48, durationMs: local.durationMs, renderVersion: 'mining-session-flac-v1',
+        resolvedVia, catalogFileMatch };
+    }
   }
   return music.miningSource(id, eq, signal, mode);
 }

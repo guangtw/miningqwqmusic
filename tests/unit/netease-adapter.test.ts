@@ -124,6 +124,21 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it.each(["auto", "force_on"] as const)("recognizes the lossless catalog recording from the direct-ID URL response in %s mode", async unblockMode => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns"] });
+    const cdn = "https://m801.music.126.net/full";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "HEAD") return headResponse(29312378);
+      const path = new URL(String(input)).pathname;
+      if (path === "/song/detail") return jsonResponse({ songs: [
+        { id: 436346833, dt: 250653, fee: 1, sq: { size: 29312378, br: 935551 } }] });
+      if (path === "/song/url/match") return jsonResponse({ data: cdn });
+      return jsonResponse({ data: [{ id: 436346833, url: "https://cdn.test/preview", time: 30040 }] });
+    });
+    const source = await adapter.getPlaySource("436346833", { level: "hires", unblockMode });
+    expect(source).toMatchObject({ url: cdn, preview: false, resolvedVia: "unblock", catalogFileMatch: true });
+  });
+
   it.each([
     [undefined, "https://m801.music.126.net/full", 28051793],
     [108485, "https://cdn.test/full", 28051793],

@@ -41,12 +41,14 @@
   };
   const scheduleCaption = () => { if (!captionScheduled) { captionScheduled = true; requestAnimationFrame(updateCaption); } };
   const send = (type, payload = {}) => window.chrome.webview.postMessage({ type, ...payload });
+  window.MiningClientUpdater = { command: (action, version) => send('client-update', { action, version }) };
   const commands = {
     play: () => document.querySelector('.player .play-btn')?.click(),
     previous: () => document.querySelector('.player [aria-label="上一首"]')?.click(),
     next: () => document.querySelector('.player [aria-label="下一首"]')?.click(),
   };
   window.chrome.webview.addEventListener('message', ({ data }) => {
+    if (data.type === 'client-update-state') window.dispatchEvent(new CustomEvent('mining-client-update', { detail: data }));
     if (data.type === 'command' && Object.hasOwn(commands, data.command)) commands[data.command]();
     if (data.type === 'window') {
       document.documentElement.dataset.desktopFullscreen = String(!!data.fullScreen);

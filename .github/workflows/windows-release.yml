@@ -33,6 +33,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bridge checks failed' }
           dotnet run --project tests/ShellPolicy.Tests/ShellPolicy.Tests.csproj
           if ($LASTEXITCODE -ne 0) { throw 'Policy checks failed' }
+          dotnet run --project tests/Update.Tests/Update.Tests.csproj
+          if ($LASTEXITCODE -ne 0) { throw 'Client updater checks failed' }
       - name: Install packaging tools
         run: choco install innosetup --no-progress --yes
       - name: Package client

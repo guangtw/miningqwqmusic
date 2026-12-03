@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     private static final int FILE_REQUEST = 42;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
+    private ClientUpdater updater;
     private FrameLayout root;
     private String shellScript;
     private boolean failed;
@@ -98,6 +99,7 @@ public final class MainActivity extends Activity {
 
     @Override @SuppressWarnings("deprecation") public void onCreate(Bundle state) {
         super.onCreate(state);
+        updater = new ClientUpdater(this);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(243, 242, 238));
         // Set this on BOTH the ancestor and the WebView before the first navigation.
@@ -163,7 +165,9 @@ public final class MainActivity extends Activity {
                         if (!mainFrame || !NavigationPolicy.isTrusted(origin.toString())) return;
                         try {
                             JSONObject payload = new JSONObject(message.getData());
-                            if (payload.optString("type").equals("native-playback-capabilities")) {
+                            if (payload.optString("type").equals("client-update")) {
+                                updater.command(payload, reply);
+                            } else if (payload.optString("type").equals("native-playback-capabilities")) {
                                 // The PCM probe is debug-only and cannot play authorized production sources.
                                 // Never advertise it as a production transport until the service owns playback.
                                 JSONObject capabilities = NativePlaybackCapabilities.snapshot(BuildConfig.INTERNAL_NATIVE_QUEUE && playback != null);
@@ -296,6 +300,7 @@ public final class MainActivity extends Activity {
     }
 
     void navigationStarted(String url) {
+        updater.detach();
         resetPlayback();
         offlinePage = (NavigationPolicy.ORIGIN + NativeOfflineAudio.SHELL_PATH).equals(url);
         offlinePageReady = false;
@@ -356,6 +361,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ClientUpdater.SOURCE_SETTINGS) { updater.returnedFromSettings(); return; }
         if (request != FILE_REQUEST || fileCallback == null) return;
         Uri[] files = null;
         if (result == RESULT_OK && data != null) {
@@ -412,6 +418,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        updater.close();
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
         if (connectivity != null) connectivity.unregisterNetworkCallback(networkCallback);

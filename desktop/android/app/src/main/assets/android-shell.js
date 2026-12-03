@@ -3,11 +3,19 @@
   if (window.top !== window || location.origin !== 'https://echo.miningqwq.cn' || window.__miningAndroidShell) return;
   Object.defineProperty(window, '__miningAndroidShell', { value: true });
   const send = data => window.MiningAndroid?.postMessage(JSON.stringify(data));
+  if (window.MiningAndroid) {
+    window.MiningClientUpdater = { command: (action, version) => send({ type: 'client-update', action, version }) };
+    window.dispatchEvent(new Event('mining-updater-ready'));
+  }
   const pending = new Map();
   let sequence = 0;
   if (window.MiningAndroid) window.MiningAndroid.onmessage = event => {
     try {
       const reply = JSON.parse(event.data);
+      if (reply.type === 'client-update-state') {
+        window.dispatchEvent(new CustomEvent('mining-client-update', { detail: reply }));
+        return;
+      }
       if (reply.type === 'native-output') {
         window.miningNativeOutput?.(reply.request, reply.route, reply.level);
         return;

@@ -18,6 +18,7 @@ namespace MiningQwQMusic;
 public sealed partial class MainWindow : Window
 {
     private static readonly string? ClientVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
+    private readonly ClientUpdater updater;
     private readonly AppPreferences preferences = AppPreferences.Load();
     private readonly SemaphoreSlim dialogQueue = new(1, 1);
     private readonly List<CoreWebView2DownloadOperation> downloads = [];
@@ -38,6 +39,10 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        updater = new ClientUpdater((phase, version, percent) => {
+            if (!closed && Core is { } core && NavigationPolicy.IsTrusted(core.Source))
+                core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "client-update-state", phase, version, percent }));
+        });
         InitializeComponent();
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         ExtendsContentIntoTitleBar = true;
@@ -343,6 +348,19 @@ public sealed partial class MainWindow : Window
         {
             using var json = JsonDocument.Parse(args.WebMessageAsJson);
             var root = json.RootElement;
+            if (root.TryGetProperty("type", out var messageType) && messageType.GetString() == "client-update")
+            {
+                var action = root.GetProperty("action").GetString();
+                var version = root.TryGetProperty("version", out var value) ? value.GetString() ?? "" : "";
+                switch (action)
+                {
+                    case "status": updater.Report(); break;
+                    case "cancel": updater.Cancel(); break;
+                    case "download": _ = updater.DownloadAsync(version, lifetime.Token); break;
+                    case "install": _ = InstallClientUpdateAsync(version); break;
+                }
+                return;
+            }
             if (root.TryGetProperty("type", out var type) && type.GetString() == "caption-layout")
             {
                 if (root.TryGetProperty("regions", out var regions) && regions.ValueKind == JsonValueKind.Array && regions.GetArrayLength() <= 32)
@@ -495,6 +513,14 @@ public sealed partial class MainWindow : Window
         AppWindow.Show();
         if (AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
         Activate();
+    }
+    private async Task InstallClientUpdateAsync(string version)
+    {
+        var started = await updater.InstallAsync(version, async () => await ShowDialogAsync(new ContentDialog {
+            Title = $"安装 Windows 客户端 v{version}？", Content = "将关闭唱片行并打开安装向导。安装结束后可重新打开唱片行。",
+            PrimaryButtonText = "退出并安装", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+        }) == ContentDialogResult.Primary, lifetime.Token);
+        if (started && !closed) ExitApplication();
     }
     private void ExitApplication() { exiting = true; Close(); }
     private void Back_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { if (Core?.CanGoBack == true) Core.GoBack(); args.Handled = true; }

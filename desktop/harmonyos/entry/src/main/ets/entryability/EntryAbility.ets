@@ -1,5 +1,7 @@
 import { PlaybackLog } from '../player/PlaybackLog';
 import { preferences } from '@kit.ArkData';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { SystemSession } from '../player/SystemSession';
 import { UIAbility } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
@@ -21,7 +23,28 @@ export default class EntryAbility extends UIAbility {
     } catch { console.warn('无法更新窗口安全区'); }
   };
 
-  onDestroy(): void { PlaybackLog.event('ability-destroy'); SystemSession.releaseAbility(this.context); }
+  private taskCancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+    PlaybackLog.event('os-task-cancel reason=' + info.reason);
+  };
+  private taskSuspended = (info: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
+    PlaybackLog.event('os-task-suspend state=' + info.suspendState + ' reason=' + info.suspendReason);
+  };
+
+  onCreate(): void {
+    try {
+      if (deviceInfo.sdkApiVersion >= 15) backgroundTaskManager.on('continuousTaskCancel', this.taskCancelled);
+      if (deviceInfo.sdkApiVersion >= 20) backgroundTaskManager.on('continuousTaskSuspend', this.taskSuspended);
+    } catch { PlaybackLog.event('os-task-observer-unavailable'); }
+  }
+
+  onDestroy(): void {
+    PlaybackLog.event('ability-destroy');
+    try {
+      if (deviceInfo.sdkApiVersion >= 15) backgroundTaskManager.off('continuousTaskCancel', this.taskCancelled);
+      if (deviceInfo.sdkApiVersion >= 20) backgroundTaskManager.off('continuousTaskSuspend', this.taskSuspended);
+    } catch { /* The system also releases observers with the ability. */ }
+    SystemSession.releaseAbility(this.context);
+  }
 
   onForeground(): void { PlaybackLog.visibility(false); this.updateInsets(); }
 

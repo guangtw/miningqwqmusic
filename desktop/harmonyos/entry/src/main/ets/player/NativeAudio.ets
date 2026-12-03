@@ -1,5 +1,6 @@
 import { PlaybackLog } from './PlaybackLog';
 import type { BusinessError } from '@kit.BasicServicesKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import type { QueueAudio } from './LiveMemberAudio';
 import { webview } from '@kit.ArkWeb';
 import { audio } from '@kit.AudioKit';
@@ -158,13 +159,15 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
     if (this.localFile || source.startsWith('/')) {
       if (!this.localFile) this.localFile = fs.openSync(source, fs.OpenMode.READ_ONLY);
       player.fdSrc = { fd: this.localFile.fd };
-    } else if (Object.keys(headers).length > 0) {
+    } else if (Object.keys(headers).length > 0 || source.includes('/mining/session-')) {
       const sourceWithHeaders = media.createMediaSourceWithUrl(source, headers);
       if (!sourceWithHeaders) {
         this.fail();
         return;
       }
-      await player.setMediaSource(sourceWithHeaders);
+      if (source.includes('/mining/session-') && deviceInfo.sdkApiVersion >= 18) {
+        await player.setMediaSource(sourceWithHeaders, { preferredBufferDurationForPlaying: 3 });
+      } else await player.setMediaSource(sourceWithHeaders);
     } else {
       player.url = source;
     }

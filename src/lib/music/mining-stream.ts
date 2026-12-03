@@ -17,7 +17,7 @@ export function streamGeometry(durationMs: number) {
 }
 
 export async function renderStream(input: Response, frames: number, signal: AbortSignal, append: (bytes: Buffer) => Promise<void>,
-  acquire: (processedFrames: number) => Promise<() => void>, savePcm?: (bytes: Buffer) => Promise<void>) {
+  acquire: (renderedFrames: number) => Promise<() => void>, savePcm?: (bytes: Buffer) => Promise<void>) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
   stop.throwIfAborted();
@@ -40,9 +40,11 @@ export async function renderStream(input: Response, frames: number, signal: Abor
     "-probesize", "131072", "-analyzeduration", "100000", "-i", "pipe:0", "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]);
   const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)]);
   const encoder = launch(ffmpeg, [...opts, "-f", "s24le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
-    "-map_metadata", "-1", "-compression_level", "3", "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"]);
+    "-map_metadata", "-1", "-threads", "1", "-compression_level", "8", "-max_prediction_order", "12", "-lpc_type", "cholesky", "-lpc_passes", "1",
+    "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"]);
   const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);
   let inputBytes = 0;
+  let renderedBytes = 0;
   const inputDigest = createHash("md5");
   const tasks = [decoder.closed, stage.closed, encoder.closed,
     pipeline(source, async function* (chunks) {
@@ -54,20 +56,19 @@ export async function renderStream(input: Response, frames: number, signal: Abor
       }
     }, decoder.child.stdin, { signal: stop }),
     pipeline(decoder.child.stdout, async function* (chunks) {
-      let processed = 0;
       for await (const chunk of chunks) {
         // Schedule ready input only. Network stalls cannot occupy a slot, and an
         // arriving listener competes at the next pipe block even on a long render.
-        const release = await acquire(processed / 8);
+        const release = await acquire(Math.floor(renderedBytes / 6));
         try {
           yield chunk;
-          processed += chunk.length;
         } finally { release(); }
       }
     }, stage.child.stdin, { signal: stop }),
     pipeline(stage.child.stdout, async function* (chunks) {
       for await (const chunk of chunks) {
         if (savePcm) await savePcm(chunk);
+        renderedBytes += chunk.length;
         yield chunk;
       }
     }, encoder.child.stdin, { signal: stop }),
@@ -105,7 +106,7 @@ export function waveHeader(frames: number) {
 // its already-rendered samples as PCM24 with a finite WAVE header. This decoder
 // reads the shared FLAC, so it never runs the soundstage or EQ a second time.
 export function seekableWave(frames: number, signal: AbortSignal,
-  encoded: (signal: AbortSignal) => AsyncIterable<Buffer>, seek: (sample: number) => void) {
+  encoded: (signal: AbortSignal) => AsyncIterable<Buffer>) {
   const header = waveHeader(frames);
   let samples: AsyncIterator<Buffer> | undefined;
   let pending: Buffer = Buffer.alloc(0);
@@ -131,7 +132,6 @@ export function seekableWave(frames: number, signal: AbortSignal,
       if (position < 44) return { bytesRead: header.copy(buffer, offset, position, Math.min(44, position + length)) };
       if (!samples) {
         const sample = Math.floor((position - 44) / 6);
-        seek(sample);
         samples = decode(sample);
         const first = await samples.next();
         if (!first.done) pending = first.value.subarray((position - 44) % 6);

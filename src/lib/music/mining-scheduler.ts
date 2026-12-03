@@ -1,6 +1,23 @@
 // Limit CPU work, not the number of listeners who may receive their first block.
 // The decoder and all filters live across quanta. Backpressure stops upstream reads.
 type Waiter = { lead: () => number; start: () => void };
+
+// A native decoder requests contiguous byte ranges well ahead of the speaker.
+// Only a jump beyond previously supplied PCM advances our playback estimate.
+export class MiningPlaybackDemand {
+  startedAt = 0;
+  waveEnd = 0;
+
+  openRange(position: number, now: number) {
+    if (position > this.waveEnd + 288000) this.startedAt = now - (position - 44) / 288;
+  }
+}
+
+export function renderPriority(frames: number, cursorSeconds: number) {
+  if (frames < 48000) return -Infinity;
+  // Over 25 seconds ahead, jobs share spare capacity in arrival order.
+  return Math.max(-2, Math.min(25, frames / 48000 - cursorSeconds));
+}
 export class MiningScheduler {
   private running = 0;
   private pending = new Set<Waiter>();

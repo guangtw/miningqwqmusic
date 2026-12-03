@@ -631,13 +631,13 @@ async function resolveAndPlay(
       // AVPlayer needs a finite byte length even for sequential playback on a cold render.
       const coldNative = harmonyMedia() && 'growing' in src && src.growing;
       const indexed = (pendingLoad.position > 0 || coldNative) && sessionFlac.test(src.url);
+      const bufferDeadline = performance.now() + 7000;
       await waitForMedia(audio, indexed ? seekableUrl(src) : src.url, signal);
       if (!signal.aborted && pendingLoad && needsIndexedMedia(audio, pendingLoad.position / 1000)) {
         await waitForMedia(audio, seekableUrl(src), signal);
       }
-      if (client === 'windows' && !signal.aborted && pendingLoad && intendedPlaying &&
-          'growing' in src && src.growing && sessionFlac.test(src.url) && audio.src.endsWith('.flac')) {
-        await bufferWindowsMining(audio, pendingLoad.position / 1000, signal);
+      if (client === 'windows' && pendingLoad?.position === 0 && intendedPlaying && sessionFlac.test(src.url)) {
+        await bufferWindowsMining(audio, signal, bufferDeadline);
       }
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
@@ -1118,17 +1118,17 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, me
 }
 
 // A progressive FLAC can emit canplay with a fraction of a second of audio in WebView2.
-function bufferWindowsMining(el: HTMLAudioElement, position: number, signal: AbortSignal) {
+function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline: number) {
   const enough = () => {
     const ranges = el.buffered;
-    if (!ranges || !intendedPlaying || !pendingLoad || pendingLoad.position / 1000 !== position) return true;
-    const end = Math.min(Number.isFinite(el.duration) ? el.duration : Infinity, position + 4);
+    if (!ranges || !intendedPlaying || pendingLoad?.position !== 0) return true;
+    const end = Math.min(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity, 8);
     for (let i = 0; i < ranges.length; i++) {
-      if (ranges.start(i) <= position + 0.05 && ranges.end(i) >= end - 0.05) return true;
+      if (ranges.start(i) <= 0.05 && ranges.end(i) >= end - 0.05) return true;
     }
     return false;
   };
-  if (signal.aborted || enough()) return;
+  if (signal.aborted || performance.now() >= deadline || enough()) return;
   return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
@@ -1140,7 +1140,7 @@ function bufferWindowsMining(el: HTMLAudioElement, position: number, signal: Abo
     const cancel = () => finish();
     const progress = () => { if (enough()) finish(); };
     const fail = () => finish(new Error('这台设备暂时无法播放本曲的 Mining 音频。'));
-    const timer = setTimeout(finish, 4000);
+    const timer = setTimeout(finish, Math.max(0, deadline - performance.now()));
     el.addEventListener('progress', progress);
     el.addEventListener('error', fail);
     signal.addEventListener('abort', cancel, { once: true });

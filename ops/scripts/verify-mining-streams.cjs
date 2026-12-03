@@ -40,25 +40,28 @@ async function listen({ id, cookie }, start) {
   if (!media.ok || media.headers.get('content-type') !== 'audio/flac') throw Error('Missing FLAC response');
   const codec = existsSync('/usr/local/libexec/mining-cloud/ffmpeg') ? '/usr/local/libexec/mining-cloud/ffmpeg' : 'ffmpeg';
   const decoder = spawn(codec, ['-v', 'error', '-threads', '1', '-probesize', '32768', '-analyzeduration', '0',
-    '-f', 'flac', '-i', 'pipe:0', '-t', '5', '-f', 's24le', '-ar', '48000', '-ac', '2', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    '-f', 'flac', '-i', 'pipe:0', '-t', '30', '-f', 's24le', '-ar', '48000', '-ac', '2', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const finished = new Promise((resolve, reject) => { decoder.on('error', reject); decoder.on('close', c => c === 0 ? resolve() : reject(Error('Decoder failed'))); });
   const feeding = pipeline(Readable.fromWeb(media.body), decoder.stdin).catch(() => {});
   const cancel = () => decoder.kill();
   limit.addEventListener('abort', cancel, { once: true });
   let audibleMs = null, bytes = 0;
-  const blocks = [];
+  const probeAt = 3 * 288000;
+  const probe = Buffer.alloc(9600);
   try {
     for await (const pcm of decoder.stdout) {
+      const from = Math.max(bytes, probeAt);
+      const to = Math.min(bytes + pcm.length, probeAt + probe.length);
+      if (to > from) pcm.copy(probe, from - probeAt, from - bytes, to - bytes);
       bytes += pcm.length;
-      blocks.push(pcm);
       for (let i = 0; audibleMs === null && i + 2 < pcm.length; i += 3) {
         if (Math.abs(pcm.readIntLE(i, 3)) >= 2048) audibleMs = Math.round(performance.now() - start);
       }
     }
     await finished;
   } finally { stop.abort(); decoder.kill(); await feeding; limit.removeEventListener('abort', cancel); }
-  if (audibleMs === null || bytes !== 5 * 48000 * 6) throw Error('Missing audible five seconds for ' + id);
-  return { id, readyMs, audibleMs, decodedSeconds: bytes / 288000, probe: Buffer.concat(blocks).subarray(3 * 288000, 3 * 288000 + 9600), url, cookie };
+  if (audibleMs === null || bytes !== 30 * 288000) throw Error('Missing thirty decoded seconds for ' + id);
+  return { id, readyMs, audibleMs, decoded30Ms: Math.round(performance.now() - start), decodedSeconds: bytes / 288000, probe, url, cookie };
 }
 
 (async () => {
@@ -69,8 +72,8 @@ async function listen({ id, cookie }, start) {
     const results = await Promise.allSettled(group.map(user => listen(user, start)));
     for (const result of results) {
       if (result.status === 'fulfilled') {
-        const { id, readyMs, audibleMs, decodedSeconds } = result.value;
-        console.log('MINING_FIRST_AUDIO', JSON.stringify({ id, readyMs, audibleMs, decodedSeconds }));
+        const { id, readyMs, audibleMs, decoded30Ms, decodedSeconds } = result.value;
+        console.log('MINING_FIRST_AUDIO', JSON.stringify({ id, readyMs, audibleMs, decoded30Ms, decodedSeconds }));
       }
     }
     for (const result of results) if (result.status === 'rejected') throw result.reason;

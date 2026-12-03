@@ -12,7 +12,7 @@ import { miningSessionCookie, miningSessionOwner, recentSessionSource } from "./
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
 import { renderStream, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
-import { MiningScheduler } from "./mining-scheduler";
+import { MiningPlaybackDemand, MiningScheduler, renderPriority } from "./mining-scheduler";
 
 const MAX_BYTES = 1200 * 1024 ** 2;
 const MAX_AGE = 20 * 60_000;
@@ -70,7 +70,7 @@ async function session(request: Request) {
   return { owner: miningSessionOwner(cookie), version: grant.version as number, until };
 }
 
-type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode;
+type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode; demand: MiningPlaybackDemand;
   cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; nativeWave: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 class Job {
   readonly controller = new AbortController();
@@ -87,7 +87,6 @@ class Job {
   firstRead = 0;
   // A native player can close its Range request and play the buffered data for minutes.
   bufferedUntil = 0;
-  playClock = 0;
   waveReaders = 0;
   audioStart = Infinity;
   done = false;
@@ -178,9 +177,15 @@ async function render(job: Job, url: string, maxBytes: number, nativeWave: boole
       if (prefix.length > 256 * 1024) throw unavailable();
     }
     job.events.emit("progress");
-  }, async processed => {
-    const lead = () => processed < 48000 ? -Infinity :
-      Math.max(-2, processed / 48000 - (job.playClock ? (Date.now() - job.playClock) / 1000 : 0));
+  }, async rendered => {
+    const lead = () => {
+      let cursor = 0;
+      const now = Date.now();
+      for (const listener of job.tickets) {
+        if (!listener.retired && listener.demand.startedAt) cursor = Math.max(cursor, (now - listener.demand.startedAt) / 1000);
+      }
+      return renderPriority(rendered, cursor);
+    };
     return pool.scheduler.acquire(lead, signal);
   }, job.waveFile ? async bytes => {
     if (job.waveWritten + bytes.length > waveSize) throw unavailable();
@@ -247,7 +252,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     for (const previous of owned) retire(previous);
     if (pool.tickets.size >= 32) throw unavailable();
     const current: Ticket = { ...grant, id, mode, player, nativeWave: request.headers.get("x-mining-transport") === "wave", until: Math.min(grant.until, Date.now() + MAX_AGE),
-      key: randomBytes(32).toString("hex"), waiters: 0, controller: new AbortController(),
+      key: randomBytes(32).toString("hex"), waiters: 0, controller: new AbortController(), demand: new MiningPlaybackDemand(),
       prepared: Promise.resolve().then(() => resolveRecording(current)) };
     pool.tickets.set(current.key, current);
     ticket = current;
@@ -287,7 +292,6 @@ export async function openSessionMining(request: Request, id: string, key: strin
   job.readers++;
   job.lastUsed = Date.now();
   job.firstRead ||= job.lastUsed;
-  job.playClock ||= job.firstRead;
   async function readFlac(buffer: Buffer, offset: number, length: number, position: number, active = signal) {
     active.throwIfAborted();
     while (!job.done && job.written <= position) await once(job.events, "progress", { signal: active });
@@ -305,13 +309,10 @@ export async function openSessionMining(request: Request, id: string, key: strin
       at += bytesRead;
     }
   }
-  const pcm = wave && !job.waveFile ? seekableWave(job.frames, signal, encoded, sample => {
-    job.playClock = Math.min(job.playClock, Date.now() - sample / 48);
-  }) : undefined;
+  const pcm = wave && !job.waveFile ? seekableWave(job.frames, signal, encoded) : undefined;
   const spool = wave ? job.waveFile : undefined;
   async function readWave(buffer: Buffer, offset: number, length: number, position: number) {
     signal.throwIfAborted();
-    job.playClock = Math.min(job.playClock, Date.now() - Math.max(0, position - 44) / 288);
     while (!job.done && job.waveWritten <= position) await once(job.events, "progress", { signal });
     job.lastUsed = Date.now();
     return spool!.read(buffer, offset, Math.min(length, Math.max(0, job.waveWritten - position)), position);
@@ -327,8 +328,15 @@ export async function openSessionMining(request: Request, id: string, key: strin
     deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
     file: {
       async read(buffer: Buffer, offset: number, length: number, position: number) {
+        if (!deliveredEnd) {
+          ticket.demand.startedAt ||= Date.now();
+          if (wave && length > 1024) ticket.demand.openRange(position, Date.now());
+        }
         const result = await mediaFile.read(buffer, offset, length, position);
-        if (result.bytesRead) deliveredEnd = Math.max(deliveredEnd, position + result.bytesRead);
+        if (result.bytesRead) {
+          deliveredEnd = Math.max(deliveredEnd, position + result.bytesRead);
+          if (wave) ticket.demand.waveEnd = Math.max(ticket.demand.waveEnd, deliveredEnd);
+        }
         return result;
       }
     },

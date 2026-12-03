@@ -8,7 +8,7 @@ const { transformSync } = require('esbuild');
 
 const hints = { INTERRUPT_HINT_PAUSE: 1, INTERRUPT_HINT_RESUME: 2, INTERRUPT_HINT_STOP: 3 };
 
-async function fixture() {
+async function fixture(sourceUrl = 'https://fixture.invalid/music.wav', sdkApiVersion = 20) {
   const clock = { now: () => now };
   let now = 10000;
   const updates = [];
@@ -20,9 +20,10 @@ async function fixture() {
     async release() {}
   });
   const deps = {
+    '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion } },
     './PlaybackLog': { PlaybackLog: { event: name => trace.push(name), progress() {} } },
     '@kit.ArkWeb': { webview: { PlaybackStatus: { PLAYING: 1, PAUSED: 0 } } },
-    '@kit.MediaKit': { media: { createAVPlayer: async () => av } },
+    '@kit.MediaKit': { media: { createAVPlayer: async () => av, createMediaSourceWithUrl: (url, headers) => ({ url, headers }) } },
     '@kit.AudioKit': { audio: { InterruptHint: hints } }, '@kit.CoreFileKit': {}
   };
   const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/NativeAudio.ets'), 'utf8');
@@ -30,7 +31,8 @@ async function fixture() {
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, ctx);
   const handler = new Proxy({}, { get: () => () => {} });
   deps['@kit.ArkWeb'].webview.NetworkState = { LOADING: 1 };
-  const bridge = new ctx.module.exports.NativeAudio(handler, 'https://fixture.invalid/music.wav', false,
+  av.setMediaSource = async (src, strategy) => { av.url = src.url; av.strategy = strategy; };
+  const bridge = new ctx.module.exports.NativeAudio(handler, sourceUrl, false,
     (...args) => updates.push(args), () => {});
   await new Promise(setImmediate);
   bridge.play();
@@ -72,6 +74,13 @@ test('a playing decoder refreshes the background session from its native clock w
   assert.equal(updates.length, count);
 });
 
+test('requests a native startup buffer for cloud media on supported systems', async () => {
+  const url = 'https://fixture.invalid/mining/session-example.wav';
+  assert.equal((await fixture(url, 18)).av.strategy.preferredBufferDurationForPlaying, 3);
+  assert.equal((await fixture(url, 17)).av.strategy, undefined);
+  assert.equal((await fixture()).av.strategy, undefined);
+});
+
 test('background diagnostics preserve recent events across a process restart and bound clock samples', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/PlaybackLog.ets'), 'utf8');
   const js = transformSync(source, { loader: 'ts', format: 'cjs' }).code;
@@ -99,4 +108,28 @@ test('background diagnostics preserve recent events across a process restart and
   assert.ok(report.includes('buffer-start at=40000ms'));
   assert.equal(report.match(/decoder-progress/g).length, 2);
   assert.equal(report.split('\n').length, 121);
+});
+
+test('records OS task removal and suspension reasons on supported systems and removes its listeners', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+  const js = transformSync(source, { loader: 'ts', format: 'cjs' }).code;
+  for (const sdkApiVersion of [12, 15, 20]) {
+    const bus = new EventEmitter(), log = [];
+    const deps = {
+      '@kit.AbilityKit': { UIAbility: class {} }, '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion } },
+      '@kit.BackgroundTasksKit': { backgroundTaskManager: bus },
+      '../player/PlaybackLog': { PlaybackLog: { event: event => log.push(event) } },
+      '../player/SystemSession': { SystemSession: { releaseAbility() {} } }
+    };
+    const ctx = { module: { exports: {} }, require: name => deps[name] };
+    vm.runInNewContext(js, ctx);
+    const ability = new ctx.module.exports.default();
+    ability.onCreate();
+    bus.emit('continuousTaskCancel', { reason: 2 });
+    bus.emit('continuousTaskSuspend', { suspendState: true, suspendReason: 5 });
+    assert.equal(log.includes('os-task-cancel reason=2'), sdkApiVersion >= 15);
+    assert.equal(log.includes('os-task-suspend state=true reason=5'), sdkApiVersion >= 20);
+    ability.onDestroy();
+    assert.equal(bus.eventNames().length, 0);
+  }
 });

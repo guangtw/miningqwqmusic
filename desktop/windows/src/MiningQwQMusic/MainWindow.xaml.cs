@@ -357,6 +357,7 @@ public sealed partial class MainWindow : Window
                     case "status": updater.Report(); break;
                     case "cancel": updater.Cancel(); break;
                     case "download": _ = updater.DownloadAsync(version, lifetime.Token); break;
+                    case "upgrade": _ = UpgradeClientAsync(version); break;
                     case "install": _ = InstallClientUpdateAsync(version); break;
                 }
                 return;
@@ -514,10 +515,26 @@ public sealed partial class MainWindow : Window
         if (AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
         Activate();
     }
+    private bool upgradeRequested;
+    private async Task UpgradeClientAsync(string version)
+    {
+        if (upgradeRequested || Core == null) return;
+        upgradeRequested = true;
+        try
+        {
+            if (await Core.ExecuteScriptAsync("navigator.userActivation.isActive") != "true") return;
+            if (await updater.DownloadAsync(version, lifetime.Token) &&
+                await updater.InstallAsync(version, () => Task.FromResult(true), lifetime.Token) && !closed)
+                ExitApplication();
+        }
+        catch (Exception ex) { Diagnostics.Log("更新并重启", ex); }
+        finally { upgradeRequested = false; }
+    }
+
     private async Task InstallClientUpdateAsync(string version)
     {
         var started = await updater.InstallAsync(version, async () => await ShowDialogAsync(new ContentDialog {
-            Title = $"安装 Windows 客户端 v{version}？", Content = "将关闭唱片行并打开安装向导。安装结束后可重新打开唱片行。",
+            Title = $"安装 Windows 客户端 v{version}？", Content = "将关闭唱片行。安装完成后会自动重新打开。",
             PrimaryButtonText = "退出并安装", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
         }) == ContentDialogResult.Primary, lifetime.Token);
         if (started && !closed) ExitApplication();

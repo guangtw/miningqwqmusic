@@ -18,6 +18,7 @@ byte[] bytes = new byte[320000];
 Random.Shared.NextBytes(bytes);
 var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 var payload = bytes;
+bool interruptDownload = false, resumed = false;
 var serving = Task.Run(async () => {
     while (server.IsListening) {
         var request = await server.GetContextAsync();
@@ -27,6 +28,14 @@ var serving = Task.Run(async () => {
             url => payload,
             _ => throw new InvalidOperationException("Unexpected path")
         };
+        if (request.Request.Url!.AbsolutePath == url && interruptDownload) {
+            if (request.Request.Headers["Range"] == "bytes=8192-") {
+                request.Response.StatusCode = 206;
+                request.Response.Headers["Content-Range"] = $"bytes 8192-{bytes.Length - 1}/{bytes.Length}";
+                body = bytes[8192..];
+                resumed = true;
+            } else body = bytes[..8192];
+        }
         try {
             request.Response.ContentLength64 = body.Length;
             await request.Response.OutputStream.WriteAsync(body);
@@ -53,8 +62,9 @@ try {
     await updater.DownloadAsync(version, default);
     if (phases.Last() != "error" || File.Exists(file) || File.Exists(file + ".part")) throw new Exception("Invalid hash accepted");
     payload = bytes;
+    interruptDownload = true;
     await updater.DownloadAsync(version, default);
-    if (phases.Last() != "ready" || !phases.Contains("verifying") || !File.ReadAllBytes(file).SequenceEqual(bytes))
+    if (!resumed || phases.Last() != "ready" || !phases.Contains("verifying") || !File.ReadAllBytes(file).SequenceEqual(bytes))
         throw new Exception("Retry did not produce verified installer");
     if (await updater.InstallAsync(version, () => Task.FromResult(false), default) || phases.Last() != "ready")
         throw new Exception("Cancelled install lost verified package");

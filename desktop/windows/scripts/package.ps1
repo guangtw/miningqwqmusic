@@ -75,6 +75,21 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
             $installedHash = (Get-FileHash -LiteralPath (Join-Path $installDirectory $file)).Hash
             if ($installedHash -ne (Get-FileHash -LiteralPath (Join-Path $published $file)).Hash) { throw "Installed file mismatch: $file" }
         }
+        # Exercise the same installation flags used by ClientUpdater, including automatic relaunch.
+        $update = Start-Process -FilePath $installer -ArgumentList '/SILENT','/SP-','/NORESTART','/MININGUPDATE=1','/LOG' -PassThru -Wait:$false
+        if (!$update.WaitForExit(120000) -or $update.ExitCode -ne 0) { throw 'Managed update did not finish.' }
+        $appPath = Join-Path $installDirectory 'MiningQwQMusic.exe'
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            $restarted = Get-Process MiningQwQMusic -ErrorAction SilentlyContinue | Where-Object Path -eq $appPath | Select-Object -First 1
+            if (!$restarted) { Start-Sleep -Milliseconds 250 }
+        } until ($restarted -or (Get-Date) -gt $deadline)
+        if (!$restarted -or $restarted.MainModule.FileVersionInfo.ProductVersion.Split('+')[0] -ne $Version) {
+            throw 'Managed update did not relaunch the expected version in the original install directory.'
+        }
+        Stop-Process -Id $restarted.Id -Force
+        $restarted.WaitForExit()
+        Write-Host "PASS_WINDOWS_RELAUNCH: managed install relaunched version $Version from its original directory."
     }
     finally {
         $uninstall = Start-Process -FilePath (Join-Path $installDirectory 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait

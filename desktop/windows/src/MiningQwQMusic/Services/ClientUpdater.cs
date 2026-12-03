@@ -31,15 +31,15 @@ internal sealed class ClientUpdater(Action<string, string, int> notify)
     public void Cancel() { cancelledByUser = true; transfer?.Cancel(); }
     private string Filename => $"MiningQwQMusic-Windows-{version}-x64-Setup.exe";
 
-    public async Task DownloadAsync(string expected, CancellationToken lifetime)
+    public async Task<bool> DownloadAsync(string expected, CancellationToken lifetime)
     {
         if (transfer != null || phase == "installing" || !Regex.IsMatch(expected, @"^\d{1,6}\.\d{1,6}\.\d{1,6}\z") ||
-            !Version.TryParse(expected, out var target) || target <= Installed) return;
+            !Version.TryParse(expected, out var target) || target <= Installed) return false;
         version = expected;
         verifiedHash = null;
         cancelledByUser = false;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-        cancel.CancelAfter(TimeSpan.FromMinutes(10));
+        cancel.CancelAfter(TimeSpan.FromHours(2));
         transfer = cancel;
         var token = cancel.Token;
         string? partial = null;
@@ -62,30 +62,14 @@ internal sealed class ClientUpdater(Action<string, string, int> notify)
             if (!File.Exists(output) || new FileInfo(output).Length != size || !await MatchesAsync(output, hash, token))
             {
                 partial = output + ".part";
-                using var response = await Http.GetAsync(new Uri(NavigationPolicy.Home, url), HttpCompletionOption.ResponseHeadersRead, token);
-                if (response.StatusCode != HttpStatusCode.OK) throw new HttpRequestException();
-                using var input = await response.Content.ReadAsStreamAsync(token);
-                using (var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-                {
-                    var buffer = new byte[81920];
-                    long total = 0;
-                    int count;
-                    while ((count = await input.ReadAsync(buffer, token)) > 0)
-                    {
-                        total += count;
-                        if (total > size) throw new InvalidDataException();
-                        await file.WriteAsync(buffer.AsMemory(0, count), token);
-                        var value = (int)(100 * total / size);
-                        if (value != percent) Set("downloading", value);
-                    }
-                    if (total != size) throw new InvalidDataException();
-                }
+                await DownloadFileAsync(new Uri(NavigationPolicy.Home, url), partial, size, token);
                 Set("verifying", 100);
                 if (!await MatchesAsync(partial, hash, token)) throw new InvalidDataException();
                 File.Move(partial, output, true);
             }
             verifiedHash = hash;
             Set("ready", 100);
+            return true;
         }
         catch (OperationCanceledException) { Set(cancelledByUser || lifetime.IsCancellationRequested ? "idle" : "error"); }
         catch (Exception ex) { Diagnostics.Log("下载客户端更新", ex); Set("error"); }
@@ -94,6 +78,47 @@ internal sealed class ClientUpdater(Action<string, string, int> notify)
             transfer = null;
             if (partial != null) try { File.Delete(partial); } catch (IOException) {} catch (UnauthorizedAccessException) {}
         }
+        return false;
+    }
+
+    private async Task DownloadFileAsync(Uri url, string partial, long size, CancellationToken token)
+    {
+        await using var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+        var buffer = new byte[81920];
+        for (int stalled = 0, attempts = 0; stalled < 3 && attempts < 128; attempts++)
+        {
+            long offset = file.Position;
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (offset > 0) request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(offset, null);
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+            try
+            {
+                idle.CancelAfter(TimeSpan.FromSeconds(45));
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token);
+                var range = response.Content.Headers.ContentRange;
+                if (offset == 0 ? response.StatusCode != HttpStatusCode.OK :
+                    response.StatusCode != HttpStatusCode.PartialContent || range?.From != offset ||
+                    range.To != size - 1 || range.Length != size || range.Unit != "bytes")
+                    throw new HttpRequestException("Unexpected installer response");
+                using var input = await response.Content.ReadAsStreamAsync(idle.Token);
+                int count;
+                while ((count = await input.ReadAsync(buffer, idle.Token)) > 0)
+                {
+                    if (file.Position + count > size) throw new InvalidDataException("Oversized installer");
+                    await file.WriteAsync(buffer.AsMemory(0, count), token);
+                    var value = (int)(100 * file.Position / size);
+                    if (value != percent) Set("downloading", value);
+                    idle.CancelAfter(TimeSpan.FromSeconds(45));
+                }
+                if (file.Position == size) return;
+            }
+            catch (HttpRequestException) { token.ThrowIfCancellationRequested(); }
+            catch (HttpIOException) { token.ThrowIfCancellationRequested(); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            token.ThrowIfCancellationRequested();
+            stalled = file.Position - offset >= 65536 ? 0 : stalled + 1;
+        }
+        throw new IOException("Incomplete installer download");
     }
 
     private static async Task<bool> MatchesAsync(string path, string hash, CancellationToken token)
@@ -113,7 +138,7 @@ internal sealed class ClientUpdater(Action<string, string, int> notify)
             using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (!Convert.ToHexString(await SHA256.HashDataAsync(locked, token)).Equals(verifiedHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
-            using var installer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, Arguments = "/NORESTART" });
+            using var installer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, Arguments = "/SILENT /SP- /NORESTART /MININGUPDATE=1 /LOG" });
             if (installer == null) throw new IOException();
             return true;
         }

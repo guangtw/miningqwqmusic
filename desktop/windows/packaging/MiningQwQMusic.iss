@@ -27,6 +27,7 @@ UninstallDisplayIcon={app}\Assets\AppIcon-v{#AppVersion}.ico
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=no
 DisableProgramGroupPage=yes
 CloseApplications=yes
 RestartApplications=no
@@ -43,4 +44,20 @@ Source: "languages\LICENSE"; DestDir: "{app}\notices"; DestName: "InstallerTrans
 Name: "{autoprograms}\Mining唱片行"; Filename: "{app}\MiningQwQMusic.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Assets\AppIcon-v{#AppVersion}.ico"
 Name: "{autodesktop}\Mining唱片行"; Filename: "{app}\MiningQwQMusic.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Assets\AppIcon-v{#AppVersion}.ico"; Tasks: desktopicon
 [Run]
-Filename: "{app}\MiningQwQMusic.exe"; Description: "打开 Mining唱片行"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiningQwQMusic.exe"; Description: "打开 Mining唱片行"; Flags: nowait postinstall skipifsilent; Check: not ManagedUpdate
+Filename: "{app}\MiningQwQMusic.exe"; WorkingDir: "{app}"; Flags: nowait; Check: ManagedUpdate
+
+[Code]
+function ManagedUpdate: Boolean;
+begin
+  { Version 1.0.5 launches its verified cache with /NORESTART only. }
+  Result := (ExpandConstant('{param:MININGUPDATE|0}') = '1') or
+    (CompareText(ExpandConstant('{srcexe}'), ExpandConstant('{localappdata}\MiningQwQMusic\Updates\Setup.exe')) = 0);
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := ManagedUpdate and ((PageID = wpWelcome) or (PageID = wpSelectDir) or
+    (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks) or
+    (PageID = wpReady) or (PageID = wpFinished));
+end;

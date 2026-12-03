@@ -41,7 +41,7 @@
   };
   const scheduleCaption = () => { if (!captionScheduled) { captionScheduled = true; requestAnimationFrame(updateCaption); } };
   const send = (type, payload = {}) => window.chrome.webview.postMessage({ type, ...payload });
-  window.MiningClientUpdater = { command: (action, version) => send('client-update', { action, version }) };
+  window.MiningClientUpdater = { automaticRestart: true, command: (action, version) => send('client-update', { action, version }) };
   const commands = {
     play: () => document.querySelector('.player .play-btn')?.click(),
     previous: () => document.querySelector('.player [aria-label="上一首"]')?.click(),

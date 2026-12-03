@@ -316,7 +316,7 @@ function FallbackLyrics({ lines, open }: { lines: DisplayLine[]; open: boolean }
     const timeMs = pausedAt ?? audioTime();
     const next = activeLineIndex(lines, timeMs);
     if (next !== index) setIndex(next);
-    else paintLyricProgress(row.current, lines[index], lines[index + 1]?.timeMs, timeMs);
+    else paintLyricProgress(row.current, lines, index, timeMs);
   }, [open, pausedAt, lines, index]);
   useFrame(sync, open && pausedAt === null);
   useLayoutEffect(sync, [sync]);
@@ -324,8 +324,8 @@ function FallbackLyrics({ lines, open }: { lines: DisplayLine[]; open: boolean }
   return lines.slice(first, first + 2).map((line, offset) => {
     const current = first + offset === index;
     return (
-      <p key={first + offset} ref={current ? row : undefined} aria-current={current || undefined} className={line.words?.length ? 'timed' : undefined}>
-        <LyricText line={line} nextMs={lines[first + offset + 1]?.timeMs} />
+      <p key={first + offset} ref={current ? row : undefined} aria-current={current || undefined}>
+        <LyricText line={line} />
       </p>
     );
   });

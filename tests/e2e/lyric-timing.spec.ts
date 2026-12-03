@@ -120,7 +120,65 @@ test('classic lyrics hold through rests and follow both seeks on unequal repeate
   await expect(active).toHaveText('逐行开始');
   await expect(classic.getByText('First verse')).toHaveCount(0);
   await expect(active.locator(':scope > span')).toHaveCount(1);
-  await expect(active.locator(':scope > span')).toHaveCSS('--p', '100%');
+  await transport.getByRole('button', { name: '暂停' }).click();
+  await expect.poll(() => page.evaluate(() => window.lyricMedia?.paused)).toBe(true);
+  const at = await scrub(slider, 850);
+  await expect.poll(async () => (await percentages(active))[0]).toBeCloseTo(at / 1660 * 100, 0);
+});
+
+test('opening mid-song and seeking across verses place the current line on the first frame', async ({ page, isMobile }) => {
+  await setup(page);
+  const lines = Array.from({ length: 60 }, (_, i) => ({ timeMs: i * 500, text: `测试歌词 ${i}` }));
+  await page.route('**/api/music/track/*/lyric', route => route.fulfill({ json: {
+    code: 0, data: { trackId: '101', lines },
+  } }));
+  const transport = await openClassic(page);
+  const panel = page.getByRole('region', { name: '正在播放' });
+  const slider = transport.getByRole('slider', { name: '播放进度' });
+  await panel.getByRole('button', { name: '收起' }).click();
+  await expect(panel).toBeHidden();
+  const at = 17250;
+  await page.evaluate(async ms => {
+    const media = window.lyricMedia!;
+    const sought = new Promise<void>(resolve => media.addEventListener('seeked', () => resolve(), { once: true }));
+    media.currentTime = ms / 1000;
+    await sought;
+  }, at);
+
+  // Sample the first visible frame after a panel opens, focus changes, or a new line becomes active.
+  const watchPlacement = async (index: number, fullScreen = false) => {
+    await page.evaluate(({ index, peek, fullScreen }) => {
+      const section = document.querySelector<HTMLElement>('.nowplaying')!;
+      delete section.dataset.placementError;
+      const observer = new MutationObserver(() => {
+        if (!section.classList.contains('open') || (fullScreen && !section.classList.contains('np-focus'))) return;
+        const box = section.querySelector<HTMLElement>('.lyrics');
+        const row = box?.children[index] as HTMLElement | undefined;
+        if (!box || !row?.classList.contains('active')) return;
+        observer.disconnect();
+        requestAnimationFrame(() => {
+          const target = peek ? row.offsetTop : row.offsetTop - box.clientHeight * 0.42 + row.offsetHeight / 2;
+          section.dataset.placementError = String(Math.abs(box.scrollTop - target));
+        });
+      });
+      observer.observe(section, { attributes: true, childList: true, subtree: true });
+    }, { index, peek: isMobile && !fullScreen, fullScreen });
+  };
+  const checkPlacement = () => expect.poll(async () =>
+    Number(await panel.getAttribute('data-placement-error') ?? Infinity)).toBeLessThan(2);
+
+  const current = Math.floor(at / 500);
+  await watchPlacement(current);
+  await page.getByRole('button', { name: '打开正在播放' }).first().click();
+  await checkPlacement();
+  if (isMobile) {
+    await watchPlacement(current, true);
+    await panel.locator('.lyric-line.active').click();
+    await checkPlacement();
+  }
+  await watchPlacement(14, isMobile);
+  await scrub(slider, 7250);
+  await checkPlacement();
 });
 
 // Read the composited glyph pixels. A moving CSS variable alone cannot prove the highlight is visible.
@@ -177,15 +235,14 @@ test('a replacement audio source keeps lyrics at line level', async ({ page }) =
   const active = page.locator('.lyric-line.active');
   await expect(active).toContainText('快慢停');
   await expect(active.locator(':scope > span')).toHaveCount(1);
-  await expect(active.locator(':scope > span')).toHaveCSS('--p', '100%');
+  await expect.poll(() => percentages(active)).toEqual([100]);
+  const at = await scrub(transport.getByRole('slider', { name: '播放进度' }), 1700);
+  await expect.poll(async () => (await percentages(active))[0]).toBeCloseTo((at - 1000) / 1370 * 100, 0);
   await expect(active.locator('small')).toHaveText('First verse');
-  const indicator = active.locator('.lyric-time');
-  await expect(indicator).toBeVisible();
-  const at = await scrub(transport.getByRole('slider', { name: '播放进度' }), 4000);
-  await expect.poll(() => indicator.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue('--p'))))
-    .toBeCloseTo((at - 1000) / 100, 0);
+  await expect(active.locator('.lyric-time')).toHaveCount(0);
   await scrub(transport.getByRole('slider', { name: '播放进度' }), 13000);
-  await expect(active.locator('.lyric-time')).toHaveCount(0); // The final line has no known closing timestamp.
+  await expect(active.locator('small')).toHaveText('Reprise');
+  await expect.poll(() => percentages(active)).toEqual([100]);
 });
 
 test('immersive text stays readable and seeks to the correct refrain without WebGL', async ({ page }) => {

@@ -319,11 +319,11 @@ export class LyricLine3D {
     this.mesh.renderOrder = 10;
   }
 
-  setLyricTime(timeMs: number, active: boolean) {
+  setLyricTime(timeMs: number, active: boolean, sweep = 1) {
     const u = this.uniforms;
     u.uTranslationProgress.value = 0;
-    u.uProgress.value = active ? this.count : 0;
-    u.uSinging.value = 0;
+    u.uProgress.value = active ? this.count * sweep : 0;
+    u.uSinging.value = active && sweep > 0 && sweep < 1 ? 1 : 0;
     if (!active) return;
     // 已结束的词段保留亮色；空隙停在下一段首字，零时长标点到点即亮。
     for (const { word, firstGlyph, glyphCount } of this.cues) {

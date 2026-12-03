@@ -297,12 +297,7 @@ html[data-immersive] .dock {
   color: #fff6ec;
   text-shadow: 0 0 28px hsl(var(--accent-h) var(--accent-s) 60% / 0.55);
 }
-.immersive.gl-off .im-lyrics .lyric-time {
-  inset-inline-start: 50%;
-  bottom: -4px;
-  transform: translateX(-50%);
-}
-.immersive.gl-off .im-lyrics .timed[aria-current] span {
+.immersive.gl-off .im-lyrics [aria-current] span {
   background: linear-gradient(90deg, #fff6ec var(--p, 0%), var(--ink-3) var(--p, 0%));
   -webkit-background-clip: text;
   background-clip: text;

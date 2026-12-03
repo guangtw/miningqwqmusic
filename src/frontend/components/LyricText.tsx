@@ -1,12 +1,11 @@
 import type { ReactNode } from 'react';
-import { wordProgress, type DisplayLine } from '../lib/lrc';
+import { lineProgress, wordProgress, type DisplayLine } from '../lib/lrc';
 
-export function LyricText({ line, nextMs, children }: { line: DisplayLine; nextMs?: number; children?: ReactNode }) {
+export function LyricText({ line, children }: { line: DisplayLine; children?: ReactNode }) {
   const words = line.words;
   return (
     <>
       {words?.length ? words.map((word, i) => <span key={i}>{word.text}</span>) : <span key="line">{line.text}</span>}
-      {!words?.length && nextMs !== undefined && nextMs > line.timeMs && <i className="lyric-time" aria-hidden="true" />}
       {children}
       {line.translation && <small>{words?.length ? <span>{line.translation}</span> : line.translation}</small>}
     </>
@@ -21,16 +20,15 @@ function setFill(element: HTMLElement, fraction: number) {
 }
 
 /** 原文按词时间点亮，译文按原文已唱过的字数等比点亮。只改当前行的文字。 */
-export function paintLyricProgress(row: Element | null | undefined, line: DisplayLine | undefined, nextMs: number | undefined, timeMs: number) {
+export function paintLyricProgress(row: Element | null | undefined, lines: DisplayLine[], index: number, timeMs: number) {
+  const line = lines[index];
   if (!row || !line) return;
-  if (!line.words?.length) {
-    const marker = row.querySelector<HTMLElement>('.lyric-time');
-    if (marker && nextMs !== undefined && nextMs > line.timeMs) {
-      setFill(marker, Math.min(1, Math.max(0, (timeMs - line.timeMs) / (nextMs - line.timeMs))));
-    }
+  const words = line.words;
+  if (!words?.length) {
+    const text = row.firstElementChild as HTMLElement | null;
+    if (text) setFill(text, lineProgress(lines, index, timeMs));
     return;
   }
-  const words = line.words;
   let counts = glyphCounts.get(words);
   if (!counts) {
     counts = words.map(word => [...word.text].length);

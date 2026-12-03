@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { coverOf, hasId } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { closeTopSoft, dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
@@ -175,38 +175,46 @@ export function NowPlaying() {
     [],
   );
 
-  // CSS 的点亮边界落在每个词自己的字形宽度内，换行和字体宽窄都不需要估算。
+  const placedLine = useRef<number | null>(null);
+  const onManualScroll = () => {
+    userScrolledAt.current = Date.now();
+    placedLine.current = null;
+    cancelTween.current();
+  };
+  useLayoutEffect(() => {
+    placedLine.current = null;
+    userScrolledAt.current = 0;
+    return () => cancelTween.current();
+  }, [open, immersive, view, lines, peek]);
+
+  // 首帧就按播放时钟定位。只有连续播放到下一句才平滑滚动。
   const syncLyric = () => {
-    if (!open || immersive || view !== 'lyrics') return;
+    const box = listRef.current;
+    if (!open || immersive || view !== 'lyrics' || !box) return;
     const t = playing ? audioTime() : position;
     const i = unsynced ? -1 : activeLineIndex(lines, t);
     setActive(i);
-    paintLyricProgress(listRef.current?.children[i], lines[i], lines[i + 1]?.timeMs, t);
+    if (unsynced) return;
+    const el = box.children[i] as HTMLElement | undefined;
+    paintLyricProgress(el, lines, i, t);
+    if (placedLine.current === i || Date.now() - userScrolledAt.current < 2500) return;
+
+    cancelTween.current();
+    const previous = placedLine.current;
+    placedLine.current = i;
+    if (!el) {
+      box.scrollTop = 0;
+      return;
+    }
+    const to = peek ? el.offsetTop : el.offsetTop - box.clientHeight * 0.42 + el.offsetHeight / 2;
+    if (playing && previous !== null && previous >= 0 && i === previous + 1) {
+      cancelTween.current = tweenScroll(box, to, peek ? 520 : 700);
+    } else {
+      box.scrollTop = to;
+    }
   };
   useFrame(syncLyric, open && playing && !immersive && view === 'lyrics');
-  useEffect(syncLyric, [open, immersive, view, playing, position, lines, unsynced]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // 当前行滚到歌词框 42% 处（遮罩渐隐区之下、视觉中心略偏上）；手机上只露两行时顶在第一行。
-  // 用户刚手动滚过的话先不抢。刚打开面板、刚换歌、刚切换全屏时直接定位，不从顶部滚下来
-  const placedFor = useRef<string | null>(null);
-  useEffect(() => {
-    placedFor.current = null;
-  }, [peek]);
-  useEffect(() => {
-    const box = listRef.current;
-    // 面板收起或切到唱片内页后，再回到歌词时直接定位到当前行
-    if (!open || view !== 'lyrics') placedFor.current = null;
-    if (!open || !box || active < 0 || Date.now() - userScrolledAt.current < 2500) return;
-    const el = box.children[active] as HTMLElement | undefined;
-    if (!el) return;
-    const to = peek ? el.offsetTop : el.offsetTop - box.clientHeight * 0.42 + el.offsetHeight / 2;
-    cancelTween.current();
-    const key = `${lyric?.trackId}:${peek}`;
-    if (placedFor.current !== key) {
-      placedFor.current = key;
-      box.scrollTop = to;
-    } else cancelTween.current = tweenScroll(box, to, peek ? 520 : 700);
-  }, [active, open, lyric, view, peek]);
+  useLayoutEffect(syncLyric, [open, immersive, view, playing, position, lines, unsynced, peek]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -426,14 +434,8 @@ export function NowPlaying() {
               <div
                 ref={listRef}
                 className={`lyrics ${unsynced ? 'unsynced' : ''}`}
-                onWheel={() => {
-                  userScrolledAt.current = Date.now();
-                  cancelTween.current();
-                }}
-                onTouchMove={() => {
-                  userScrolledAt.current = Date.now();
-                  cancelTween.current();
-                }}
+                onWheel={onManualScroll}
+                onTouchMove={onManualScroll}
               >
                 <LyricLines lines={lines} active={active} armed={armed} unsynced={unsynced} on={lineHandlers} />
               </div>
@@ -476,7 +478,7 @@ const LyricLines = memo(function LyricLines({
           role="button"
           tabIndex={0}
           className={`lyric-line ${i === active ? 'active' : ''} ${i < active ? 'past' : ''} ${i === armed ? 'armed' : ''}`}
-          style={{ '--d': active < 0 ? 3 : Math.min(5, Math.abs(i - active)), '--p': l.words?.length ? '0%' : '100%' } as React.CSSProperties}
+          style={{ '--d': active < 0 ? 3 : Math.min(5, Math.abs(i - active)) } as React.CSSProperties}
           onClick={() => on.tap(i)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -484,7 +486,7 @@ const LyricLines = memo(function LyricLines({
             if (!unsynced) on.seekTo(l.timeMs, false);
           }}
         >
-          <LyricText line={l} nextMs={lines[i + 1]?.timeMs}>
+          <LyricText line={l}>
             {i === armed && (
               <button
                 className="lyric-go"

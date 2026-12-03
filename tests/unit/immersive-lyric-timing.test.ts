@@ -37,13 +37,13 @@ describe('3D lyric material', () => {
     line.dispose();
   });
 
-  it('lights an active LRC line as a whole and keeps the upcoming line dim', () => {
+  it('sweeps the active LRC line and keeps the upcoming line dim', () => {
     const line = new LyricLine3D([run, { ...run, text: '译文' }], 2);
     const uniforms = line.mesh.material.uniforms;
-    line.setLyricTime(1200, true);
-    expect(uniforms.uProgress.value).toBe(5);
-    expect(uniforms.uTranslationProgress.value).toBe(2);
-    expect(uniforms.uSinging.value).toBe(0);
+    line.setLyricTime(1200, true, 0.5);
+    expect(uniforms.uProgress.value).toBe(2.5);
+    expect(uniforms.uTranslationProgress.value).toBe(1);
+    expect(uniforms.uSinging.value).toBe(1);
     line.setLyricTime(1100, false);
     expect(uniforms.uProgress.value).toBe(0);
     expect(uniforms.uTranslationProgress.value).toBe(0);

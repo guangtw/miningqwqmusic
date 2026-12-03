@@ -1,5 +1,6 @@
 # 项目与生产发布
 
+- 所有前端修改都必须沿用 Claude 留下的前端设计语言和源码。改动前先找到对应组件、样式和交互动效，优先复用已有实现；新增界面也沿用同类界面的视觉和交互。
 - 前端视觉由用户提供；保留现有组件样式、布局、字体和动效。最新前端更新以本仓库 `origin/main` 为准，不能用早期 chang-pian-hang 快照覆盖它。
 - 部署前先读 `docs/release-workflow.md`。提交确定的源码后，使用 `npm run deploy:echo -- --push` 完成测试、传包、候选验证、正式发布、GitHub 推送和完整前后端 Release 包上传；不要临时发明浏览器分块传包流程。
 - 账户服务源码位于相邻 `C:\MiningQwQLogin`（可用 `ECHO_LOGIN_REPO` 指定），仓库为 `guangtw/miningqwqlogin`。保留该目录里用户未提交的数据库、环境文件及其他修改；仅提交本任务拥有的文件。

@@ -538,7 +538,7 @@ html[data-device='iphone'] .np-art {
 }
 
 /* 歌词：不再整屏粗体、当前句换颜色。没唱到的句子退到背景里，
-   有逐词时间的原文由 NowPlaying 写入词内 --p，只有行时间的原文整行点亮 */
+   有逐词时间的原文由 NowPlaying 写入词内 --p，只有行时间时沿用整句从左往右的扫色 */
 .lyric-line {
   position: relative;
   padding: 10px 0;
@@ -568,20 +568,6 @@ html[data-device='iphone'] .np-art {
   background: linear-gradient(90deg, var(--ink) var(--p, 0%), color-mix(in srgb, var(--ink) 34%, transparent) calc(var(--p, 0%) + min(7%, var(--p, 0%))));
   -webkit-background-clip: text;
   background-clip: text;
-}
-.lyric-time {
-  display: none;
-}
-.lyric-line.active > .lyric-time,
-.im-lyrics [aria-current] > .lyric-time {
-  display: block;
-  position: absolute;
-  inset-inline-start: 0;
-  bottom: 1px;
-  width: 2.5em;
-  height: 2px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, currentColor var(--p, 0%), var(--ink-3) var(--p, 0%));
 }
 .lyric-line small {
   margin-top: 6px;

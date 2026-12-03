@@ -4,7 +4,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import type { DisplayLine } from '../lib/lrc';
+import { lineProgress, type DisplayLine } from '../lib/lrc';
 import { Backdrop } from './backdrop';
 import { UpNextCards, type UpNext } from './cards';
 import { loadCoverArt, type CoverPalette } from './cover';
@@ -567,7 +567,9 @@ export class ImmersiveStage {
       u.uBlur.value = p.blur;
       if (it.exitAt < 0) {
         const active = it.title || it.slot === 0;
-        it.line.setLyricTime(input.timeMs, active);
+        const sweep = active && !it.title && !lines[it.index]?.words?.length
+          ? lineProgress(lines, it.index, input.timeMs) : 1;
+        it.line.setLyricTime(input.timeMs, active, sweep);
         u.uBeat.value = it.title ? kick * 0.6 : active ? kick : 0;
       }
     }

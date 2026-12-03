@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import catalog from '@/src/lib/client-downloads/catalog.json';
 import { GET as list } from '@/app/api/downloads/route';
+import { GET as latest } from '@/app/api/downloads/[platform]/latest/route';
 import { GET as download, HEAD } from '@/app/api/downloads/[platform]/route';
 
 const require = createRequire(import.meta.url);
@@ -12,6 +13,16 @@ const call = (platform: string, query = '') => download(new Request(`https://ech
 });
 
 describe('public client downloads', () => {
+  it('returns fresh metadata for only the requested client', async () => {
+    for (const platform of ['windows', 'android', 'harmony']) {
+      const response = await latest(new Request('https://example.test/'), { params: Promise.resolve({ platform }) });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      if (platform === 'harmony') expect(response.status).toBe(404);
+      else expect((await response.json()).data).toMatchObject({
+        platform, version: catalog.platforms.find(item => item.platform === platform)!.version,
+      });
+    }
+  });
   it('publishes both platforms, exact release hashes/sizes and only same-origin links', async () => {
     const response = list();
     expect(response.headers.get('cache-control')).toBe('no-store');

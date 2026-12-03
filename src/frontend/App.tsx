@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { RecordStoreShell } from './RecordStoreShell';
 import { DmNotice } from './components/DmNotice';
+import { ClientUpdateNotice } from './components/ClientUpdateNotice';
 import { ShareDialog } from './components/ShareDialog';
 import { ListenDrawer, ListenInviteCard } from './components/ListenDrawer';
 import { LoginDialog } from './components/LoginDialog';
@@ -108,6 +109,7 @@ export function App() {
         <ListenDrawer />
         <ListenInviteCard />
         <DmNotice />
+        <ClientUpdateNotice />
         <LoginDialog />
         <PlaylistDialog />
         <ImportDialog />

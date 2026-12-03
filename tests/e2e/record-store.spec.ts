@@ -100,6 +100,8 @@ async function backend(page: Page, options: { disabled?: boolean; failedHome?: b
     }
     if (p.endsWith('/search-assist')) return ok(assist);
     if (p === '/api/downloads') return ok(clientDownloads);
+    const update = clientDownloads.platforms.find(release => p === release.downloadUrl + '/latest');
+    if (update) return ok(update);
     if (p.endsWith('/search/artists')) return ok({ items: [{ id: 'a1', name: '测试艺人', coverUrl: cover }], page: 1, pageSize: 30, total: 1 });
     if (p.endsWith('/search/playlists')) return ok({ items: [playlist], page: 1, pageSize: 30, total: 1 });
     if (p.endsWith('/search')) return ok({ items: url.searchParams.get('page') === '2' ? [tracks[1]] : tracks, page: Number(url.searchParams.get('page')), pageSize: 30, total: 31 });
@@ -718,14 +720,25 @@ test('client downloads: browser versions come from the API and the link download
 
 });
 
-test('native Windows and Android clients hide installer entries and cannot open the download view', async ({ browser }) => {
+test('native Windows and Android clients hide installer entries and get only their own update', async ({ browser }) => {
   for (const platform of ['windows', 'android']) {
     const shell = await browser.newContext(platform === 'android'
       ? { ...devices['Pixel 7'], userAgent: `${devices['Pixel 7'].userAgent} MiningQwQMusicAndroid/1.0.3` }
       : { ...devices['Desktop Chrome'] });
     try {
       if (platform === 'windows') await shell.addInitScript(() => {
-        Object.defineProperty(window, 'chrome', { configurable: true, value: { webview: {} } });
+        const events = new EventTarget();
+        const webview = Object.assign(events, {
+          postMessage(message: { type: string }) {
+            if (message.type === 'desktop-ready') events.dispatchEvent(new MessageEvent('message', {
+              data: { type: 'desktop-settings', protocol: 1, closeToTray: true, fullScreen: false },
+            }));
+          },
+        });
+        Object.defineProperty(window, 'chrome', { configurable: true, value: { webview } });
+      });
+      if (platform === 'android') await shell.addInitScript(() => {
+        Object.assign(window, { MiningAndroid: { postMessage: (data: string) => sessionStorage.setItem('test-download', data) } });
       });
       const page = await shell.newPage();
       const state = await backend(page);
@@ -733,9 +746,35 @@ test('native Windows and Android clients hide installer entries and cannot open 
       await expect(page.getByRole('heading', { name: '唱机调校', exact: true })).toBeVisible();
       await expect(page.locator('a[href^="#/download"]')).toHaveCount(0);
       await expect(page.getByRole('link', { name: /下载客户端/ })).toHaveCount(0);
+      const notice = page.locator('.client-update');
+      const release = clientDownloads.platforms.find(item => item.platform === platform)!;
+      const asset = release.artifacts[0];
+      await expect(notice).toContainText(release.name + ' 客户端有更新');
+      await expect(notice).toContainText(platform === 'windows' ? '新版 v1.2.0' : 'v1.0.3 → v1.0.9');
+      const action = notice.getByRole('link', { name: '下载更新' });
+      await expect(action).toHaveAttribute('href', asset.url);
+      if (platform === 'android') {
+        await action.click();
+        const message = await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-download')!));
+        expect(message).toMatchObject({ type: 'download', name: asset.fileName, mime: 'application/vnd.android.package-archive' });
+        expect(new URL(message.url).pathname).toBe(asset.url);
+      } else {
+        await page.route('**' + asset.url, route => route.fulfill({ body: 'MZ', contentType: 'application/octet-stream' }));
+        const download = page.waitForEvent('download');
+        await action.click();
+        expect((await download).suggestedFilename()).toBe(asset.fileName);
+      }
+      await notice.getByRole('button', { name: '稍后' }).click();
+      await expect(notice).toHaveCount(0);
       await page.goto('/#/download');
       await expect(page).toHaveURL(/#\/settings$/);
       await expect(page.locator('.dl-card')).toHaveCount(0);
+      await page.reload();
+      await expect(page.getByRole('heading', { name: '唱机调校', exact: true })).toBeVisible();
+      await expect(notice).toHaveCount(0);
+      expect(state.calls.filter(call => call.path.endsWith('/latest')).map(call => call.path))
+        .toEqual(expect.arrayContaining([release.downloadUrl + '/latest']));
+      expect(state.calls.some(call => call.path.endsWith('/latest') && call.path !== release.downloadUrl + '/latest')).toBe(false);
       expect(state.calls.some(call => call.path === '/api/downloads')).toBe(false);
       expect(state.errors).toEqual([]);
     } finally { await shell.close(); }

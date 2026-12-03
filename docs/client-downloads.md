@@ -6,6 +6,10 @@
 
 ## 前端接入
 
+Android 和 Windows 客户端启动时只查询本端的 `GET /api/downloads/{platform}/latest`。接口返回同一发布清单中的单个平台对象。Android 从 APK 的专属 UA 读取版本；Windows 通过 `desktop-ready` 握手读取 `desktop-settings.clientVersion`。正式 Windows 1.0.0 至 1.0.3 的应答没有版本字段，仅当发布版本高于 1.0.3 时提示这批旧壳更新。普通浏览器、未应答的 WebView2 和鸿蒙均跳过。回到前台时距上次成功检查满一小时会再查，断网失败后恢复联网可重试。
+
+提醒复用「一起听」邀请卡。点击下载只获取卡片上对应版本的本站安装包，Android 将 APK 交给系统下载，Windows 由原生保存对话框接管。点「稍后」会在本次窗口会话中收起该版本，同一窗口刷新后仍有效。
+
 `GET /api/downloads` 返回本站通用信封：
 
 ```json

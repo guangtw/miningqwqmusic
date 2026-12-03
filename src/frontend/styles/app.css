@@ -5032,6 +5032,10 @@ mark.hl {
 .invite-card[data-state='closing'] {
   animation: drawer-out 0.26s var(--ease-soft) both;
 }
+.invite-card ~ .client-update,
+.dm-notice ~ .client-update {
+  display: none;
+}
 .invite-text {
   flex: 1;
   min-width: 0;

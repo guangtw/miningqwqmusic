@@ -5032,6 +5032,36 @@ mark.hl {
 .invite-card[data-state='closing'] {
   animation: drawer-out 0.26s var(--ease-soft) both;
 }
+.client-update {
+  display: grid;
+  gap: 10px;
+  width: min(320px, calc(100% - var(--deck-gap) * 2));
+  padding: 16px;
+}
+.update-heading { display: flex; align-items: center; gap: 10px; }
+.update-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.update-status { font-size: 13px; line-height: 1.55; color: var(--ink-2); }
+.client-update .invite-actions { justify-content: flex-end; }
+.client-update .update-mirror { margin-right: auto; }
+.client-update progress {
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.client-update progress::-webkit-progress-bar { background: var(--line); }
+.client-update progress::-webkit-progress-value { background: var(--accent); }
 .invite-card ~ .client-update,
 .dm-notice ~ .client-update {
   display: none;

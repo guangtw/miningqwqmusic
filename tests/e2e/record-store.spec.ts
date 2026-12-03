@@ -752,6 +752,36 @@ test('the updater handles cancel, retry, verification and installation inside th
   await expect(notice).toContainText('请在系统设置中允许安装');
 });
 
+test('Windows starts the chosen update and restart action once on both updater generations', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows NT 10.0' });
+    const events = new EventTarget();
+    Object.defineProperty(window, 'chrome', { configurable: true, value: { webview: Object.assign(events, {
+      postMessage: () => events.dispatchEvent(new MessageEvent('message', { data: {
+        type: 'desktop-settings', protocol: 1, closeToTray: true, fullScreen: false, clientVersion: '1.0.5',
+      } })),
+    }) } });
+    window.MiningClientUpdater = {
+      automaticRestart: sessionStorage.getItem('automatic') === 'true',
+      command(action) {
+        if (action === 'status') return;
+        sessionStorage.setItem('commands', (sessionStorage.getItem('commands') ?? '') + action + ' ');
+        if (action === 'download') window.dispatchEvent(new CustomEvent('mining-client-update', {
+          detail: { version: '1.2.0', phase: 'ready', percent: 100 },
+        }));
+      },
+    };
+  });
+  await backend(page);
+  await page.goto('/#/settings');
+  await page.getByRole('button', { name: '更新并重启' }).click();
+  expect(await page.evaluate(() => sessionStorage.getItem('commands'))).toBe('download install ');
+  await page.evaluate(() => { sessionStorage.setItem('automatic', 'true'); sessionStorage.removeItem('commands'); });
+  await page.reload();
+  await page.getByRole('button', { name: '更新并重启' }).click();
+  expect(await page.evaluate(() => sessionStorage.getItem('commands'))).toBe('upgrade ');
+});
+
 test('native Windows and Android clients hide installer entries and get only their own update', async ({ browser }) => {
   for (const platform of ['windows', 'android']) {
     const shell = await browser.newContext(platform === 'android'
@@ -785,17 +815,40 @@ test('native Windows and Android clients hide installer entries and get only the
       await expect(notice.locator('svg')).toHaveCSS('width', '22px');
       await expect(notice.locator('svg')).toHaveCSS('height', '22px');
       await expect(notice).toContainText(platform === 'windows' ? '新版 v1.2.0' : 'v1.0.3 → v1.0.9');
-      const action = notice.getByRole('link', { name: '下载更新' });
-      await expect(action).toHaveAttribute('href', asset.url);
       if (platform === 'android') {
+        const action = notice.getByRole('link', { name: '下载更新' });
+        await expect(action).toHaveAttribute('href', asset.url);
         await action.click();
+        await expect(notice).toContainText('在系统下载通知中查看进度');
         const message = await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-download')!));
         expect(message).toMatchObject({ type: 'download', name: asset.fileName, mime: 'application/vnd.android.package-archive' });
         expect(new URL(message.url).pathname).toBe(asset.url);
       } else {
-        await page.route('**' + asset.url, route => route.fulfill({ body: 'MZ', contentType: 'application/octet-stream' }));
+        const { createHash } = await import('node:crypto');
+        const body = Buffer.from('MZ installer fixture');
+        const metadata = { ...release, artifacts: [{ ...asset, size: body.length, sha256: createHash('sha256').update(body).digest('hex') }] };
+        await page.route('**' + release.downloadUrl + '/latest', route => route.fulfill({ json: { code: 0, data: metadata } }));
+        await page.getByRole('button', { name: '检查更新' }).click();
+        let damaged = true;
+        let resumed = false;
+        await page.route('**' + asset.url, route => {
+          if (damaged) return route.fulfill({ body: Buffer.alloc(body.length) });
+          if (route.request().headers().range === 'bytes=5-') {
+            resumed = true;
+            return route.fulfill({ status: 206, headers: { 'Content-Range': `bytes 5-${body.length - 1}/${body.length}` }, body: body.subarray(5) });
+          }
+          return route.fulfill({ body: body.subarray(0, 5) });
+        });
+        await notice.getByRole('button', { name: '下载更新' }).click();
+        await expect(notice).toContainText('校验失败');
+        await expect(notice.getByRole('link', { name: '保存安装包' })).toHaveCount(0);
+        damaged = false;
+        await notice.getByRole('button', { name: '重试' }).click();
+        await expect(notice).toContainText('安装包已校验');
+        expect(resumed).toBe(true);
         const download = page.waitForEvent('download');
-        await action.click();
+        await notice.getByRole('link', { name: '保存安装包' }).click();
+        await expect(notice).toContainText('双击所选位置的安装包');
         expect((await download).suggestedFilename()).toBe(asset.fileName);
       }
       await notice.getByRole('button', { name: '稍后' }).click();

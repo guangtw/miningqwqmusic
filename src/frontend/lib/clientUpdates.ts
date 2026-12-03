@@ -35,21 +35,33 @@ function identifyClient(ready: (client: Client) => void, signal: AbortSignal) {
   bridge.postMessage({ type: 'desktop-ready' });
 }
 
-export type ClientUpdate = { platform: Client['platform']; installed?: string; latest: string; fileName: string; url: string };
+export type ClientUpdate = { platform: Client['platform']; installed?: string; latest: string; fileName: string; url: string; size: number; sha256: string };
 export const updateCheck = createStore<{ client?: Client; checking: boolean; manual?: () => void }>({ checking: false });
 
 type Phase = 'idle' | 'downloading' | 'verifying' | 'ready' | 'permission' | 'installing' | 'error';
 export type UpdateState = { phase: Phase; version: string; percent: number };
 declare global {
   interface Window {
-    MiningClientUpdater?: { command(action: 'status' | 'download' | 'install' | 'cancel', version?: string): void };
+    MiningClientUpdater?: { automaticRestart?: boolean; command(action: 'status' | 'download' | 'install' | 'cancel' | 'upgrade', version?: string): void };
   }
+}
+
+export function rememberUpgrade(update: ClientUpdate) {
+  try { localStorage.setItem('cph.update.pending.' + update.platform, update.latest); } catch {}
 }
 
 export function watchClientUpdates(show: (update: ClientUpdate | null, manual?: boolean) => void) {
   const controller = new AbortController();
   const { signal } = controller;
   identifyClient(client => {
+    try {
+      const key = 'cph.update.pending.' + client.platform;
+      const pendingVersion = localStorage.getItem(key);
+      if (client.version && validVersion(pendingVersion) && compareVersions(client.version, pendingVersion) >= 0) {
+        localStorage.removeItem(key);
+        toast(`已更新至 v${client.version}`);
+      }
+    } catch {}
     let lastCheck = 0;
     let pending = false;
     const check = async (manual = false) => {
@@ -65,7 +77,7 @@ export function watchClientUpdates(show: (update: ClientUpdate | null, manual?: 
         const artifact = release.artifacts.find(a => a.variant === (client.platform === 'android' ? 'apk' : 'installer'));
         if (!artifact || !/^[\w.-]+$/.test(artifact.fileName) || artifact.url !== '/downloads/clients/' + artifact.fileName) throw Error('Invalid artifact');
         lastCheck = Date.now();
-        const update = newer ? { platform: client.platform, installed: client.version, latest: release.version, fileName: artifact.fileName, url: artifact.url } : null;
+        const update = newer ? { platform: client.platform, installed: client.version, latest: release.version, fileName: artifact.fileName, url: artifact.url, size: artifact.size, sha256: artifact.sha256 } : null;
         if (manual) {
           show(update, true);
           if (!newer) toast(client.version ? '当前已是最新版。' : '暂时没有可确认的新版本。');

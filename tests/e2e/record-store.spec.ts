@@ -750,6 +750,8 @@ test('native Windows and Android clients hide installer entries and get only the
       const release = clientDownloads.platforms.find(item => item.platform === platform)!;
       const asset = release.artifacts[0];
       await expect(notice).toContainText(release.name + ' 客户端有更新');
+      await expect(notice.locator('svg')).toHaveCSS('width', '22px');
+      await expect(notice.locator('svg')).toHaveCSS('height', '22px');
       await expect(notice).toContainText(platform === 'windows' ? '新版 v1.2.0' : 'v1.0.3 → v1.0.9');
       const action = notice.getByRole('link', { name: '下载更新' });
       await expect(action).toHaveAttribute('href', asset.url);

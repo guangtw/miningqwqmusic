@@ -17,7 +17,7 @@ export function ClientUpdateNotice() {
   const android = update.platform === 'android';
   return (
     <div className="invite-card client-update" data-state={state} role="status">
-      <Icon name="download" />
+      <Icon name="download" size={22} />
       <div className="invite-text">
         <b>{android ? 'Android' : 'Windows'} 客户端有更新</b>
         <small className="mono">{update.installed ? `v${update.installed} → v${update.latest}` : `新版 v${update.latest}`}</small>

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import retention from './release-retention.cjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -153,7 +154,7 @@ function prepareRelease(musicCommit, loginCommit, base) {
   const manifest = newManifest(musicCommit, loginCommit);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-publish-'));
   console.log('Release:', manifest.id, '\nExact source:', musicCommit, loginCommit, '\nWork directory:', stage);
-  const helpers = ['deploy-echo.cjs', 'release-mail-check.cjs', 'account-migrations.cjs', 'music-source-config.cjs', 'music-egress.cjs', 'recording-match.cjs', 'verify-music-egress.cjs', 'verify-login-protection.cjs', 'verify-account-session.cjs', 'verify-mining-streams.cjs', 'verify-listen-session.cjs', 'verify-membership-session.cjs', 'verify-social-playlist-session.cjs', 'install-client-downloads.cjs', 'sync-client-downloads.mjs', 'verify-client-downloads.cjs', 'run-echo-release.sh'];
+  const helpers = ['deploy-echo.cjs', 'release-retention.cjs', 'release-mail-check.cjs', 'account-migrations.cjs', 'music-source-config.cjs', 'music-egress.cjs', 'recording-match.cjs', 'verify-music-egress.cjs', 'verify-login-protection.cjs', 'verify-account-session.cjs', 'verify-mining-streams.cjs', 'verify-listen-session.cjs', 'verify-membership-session.cjs', 'verify-social-playlist-session.cjs', 'install-client-downloads.cjs', 'sync-client-downloads.mjs', 'verify-client-downloads.cjs', 'run-echo-release.sh'];
   exportCommit(root, 'music', [...musicRuntime, ...checkFiles, ...musicTestFixtures, ...helpers.map(name => 'ops/scripts/' + name)], stage);
   const plan = testPlan(musicCommit, loginCommit, base);
   exportCommit(loginRoot, 'login', [...loginRuntime, ...(plan.account ? checkFiles : [])], stage);
@@ -368,7 +369,13 @@ try {
     if (flags.has('--push')) {
       phase = 'github';
       publishGitHub(receipt);
+      receipt.githubVerified = true;
+      fs.writeFileSync(temporary, JSON.stringify(receipt, null, 2));
+      fs.renameSync(temporary, file);
     }
+    try {
+      console.log('LOCAL_RELEASE_CLEANUP', JSON.stringify(retention.cleanupLocal(os.tmpdir(), receipt.id)));
+    } catch (error) { console.warn('LOCAL_CLEANUP_REQUIRES_ATTENTION', error.message); }
   }
 } catch (error) {
   console.error('RELEASE_FAILED [' + phase + ']:', error.message);

@@ -322,6 +322,22 @@ let failed = false;
       console.log('CANDIDATE_STOPPED', candidate.port);
     } catch (e) { console.error('Candidate cleanup:', e.message); }
   }
+  if (!failed) {
+    try {
+      const active = JSON.parse(execFileSync(pm2, ['jlist'], { encoding: 'utf8' }));
+      const inUse = [previousMusic, originalLogin.pm_cwd, originalWorker?.pm_cwd, musicBase + '/current'];
+      for (const p of active) inUse.push(p.pm2_env.pm_cwd, p.pm2_env.pm_exec_path);
+      for (const pid of fs.readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+        try { inUse.push(fs.readlinkSync('/proc/' + pid + '/cwd')); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      const removed = require('./release-retention.cjs').cleanupServer({
+        music: path.dirname(musicRelease), login: path.dirname(loginRelease), jobs: path.dirname(packageDir),
+        backups: path.dirname(work), current: manifest.id, inUse
+      });
+      console.log('SERVER_RELEASE_CLEANUP', JSON.stringify(removed));
+    } catch (error) { console.warn('SERVER_CLEANUP_REQUIRES_ATTENTION', error.message); }
+  }
   const result = packageDir + '/result.json';
   fs.writeFileSync(result + '.tmp', JSON.stringify({ id: manifest.id, status: failed ? 'failed' : 'success', mailStatus, finishedAt: new Date().toISOString() }), { mode: 0o644 });
   fs.renameSync(result + '.tmp', result);

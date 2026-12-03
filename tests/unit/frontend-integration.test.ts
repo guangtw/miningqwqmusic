@@ -146,6 +146,7 @@ it('clearing a queue invalidates an in-flight play URL response', async () => {
     pause() { this.paused = true; this.dispatchEvent(new Event('pause')); }
     play() { this.paused = false; this.dispatchEvent(new Event('play')); return Promise.resolve(); }
     load() {}
+    getAttribute(name: string) { return name === 'src' ? this.src : null; }
     removeAttribute() { this.src = ''; }
   }
   vi.stubGlobal('Audio', FakeAudio);

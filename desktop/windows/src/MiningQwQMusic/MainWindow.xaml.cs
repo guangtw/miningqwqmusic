@@ -17,6 +17,7 @@ namespace MiningQwQMusic;
 
 public sealed partial class MainWindow : Window
 {
+    private static readonly string? ClientVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
     private readonly AppPreferences preferences = AppPreferences.Load();
     private readonly SemaphoreSlim dialogQueue = new(1, 1);
     private readonly List<CoreWebView2DownloadOperation> downloads = [];
@@ -464,7 +465,7 @@ public sealed partial class MainWindow : Window
         CaptionInputShield.Height = bounds.Height / scale;
         if (Core is not { } core || !NavigationPolicy.IsTrusted(core.Source)) return;
         core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "window", fullScreen, captionInsetPx = bounds.Width, captionHeightPx = bounds.Height }));
-        core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "desktop-settings", protocol = 1, closeToTray = preferences.CloseToTray, fullScreen }));
+        core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "desktop-settings", protocol = 1, clientVersion = ClientVersion, closeToTray = preferences.CloseToTray, fullScreen }));
     }
     private void SetDragRegions(JsonElement? regions = null)
     {

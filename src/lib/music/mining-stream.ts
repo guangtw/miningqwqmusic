@@ -39,7 +39,10 @@ export async function renderStream(input: Response, frames: number, signal: Abor
   const decoder = launch(ffmpeg, [...opts, "-protocol_whitelist", "pipe", "-format_whitelist", "mp3,flac,wav,mov,aac,ogg",
     "-probesize", "131072", "-analyzeduration", "100000", "-i", "pipe:0", "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]);
   const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)]);
-  const encoder = launch(ffmpeg, [...opts, "-f", "s24le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
+  // The stage always emits stereo PCM24 at 48 kHz. Limit input probing so the
+  // first FLAC frame can leave while subsequent PCM is still being rendered.
+  const encoder = launch(ffmpeg, [...opts, "-f", "s24le", "-ar", "48000", "-ac", "2",
+    "-probesize", "32", "-analyzeduration", "1", "-i", "pipe:0",
     "-map_metadata", "-1", "-threads", "1", "-compression_level", "8", "-max_prediction_order", "12", "-lpc_type", "cholesky", "-lpc_passes", "1",
     "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"]);
   const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);

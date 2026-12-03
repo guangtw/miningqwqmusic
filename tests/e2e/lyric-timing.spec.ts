@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openImmersive, stubPlayback } from './playback-fixture';
+import { openImmersive, stubPlayback, wav } from './playback-fixture';
 
 declare global {
   interface Window { lyricShaderSamples: { original: number[]; translation: number[] }; lyricMedia?: HTMLMediaElement }
@@ -25,7 +25,7 @@ const translatedLines = [{ timeMs: 1000, text: 'First verse' }, { timeMs: 11000,
 
 test.use({ serviceWorkers: 'block' });
 
-async function setup(page: Page, source: 'primary' | 'replacement' | 'catalog-match' = 'primary') {
+async function setup(page: Page, source: 'primary' | 'replacement' | 'catalog-match' | 'mining-match' = 'primary') {
   await page.addInitScript(() => {
     // The player fades out before the native pause. Observe the WAV element through its real play method.
     const play = HTMLMediaElement.prototype.play;
@@ -43,6 +43,26 @@ async function setup(page: Page, source: 'primary' | 'replacement' | 'catalog-ma
       ...(source === 'catalog-match' ? { catalogFileMatch: true } : {}),
     } } });
   });
+  if (source === 'mining-match') {
+    await page.addInitScript(() => {
+      localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: 'mining' }));
+    });
+    await page.route('**/api/music/track/*/mining?*', (route) => {
+      const endpoint = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: { code: 0, data: {
+        trackId: endpoint.split('/')[4], url: endpoint + '/session-' + 'a'.repeat(64) + '.flac',
+        eq: true, audience: 'playback-authorized', preview: false,
+        frames: 1440000, sampleRate: 48000, durationMs: 30000, renderVersion: 'mining-session-flac-v1',
+        resolvedVia: 'unblock', catalogFileMatch: true,
+      } } });
+    });
+    const body = wav();
+    await page.route('**/api/music/track/*/mining/session-*.flac*', route => {
+      const start = Number(/^bytes=(\d+)-/.exec(route.request().headers().range ?? '')?.[1] ?? 0);
+      return route.fulfill({ status: 206, body: body.subarray(start), contentType: 'audio/wav',
+        headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${body.length - 1}/${body.length}` } });
+    });
+  }
   await page.route('**/api/music/track/*/lyric', (route) => {
     const trackId = new URL(route.request().url()).pathname.split('/')[4];
     const data = trackId === '101'
@@ -226,6 +246,18 @@ test('the ordinary player visibly paints the current word on a catalog-matched f
     return count;
   };
   expect(changedPixels(before, after)).toBeGreaterThan(8 + changedPixels(control, unchanged));
+});
+
+test('Mining plays the catalog word timeline on its rendered audio clock', async ({ page }) => {
+  await setup(page, 'mining-match');
+  const transport = await openClassic(page);
+  await expect.poll(() => page.evaluate(() => window.lyricMedia?.currentSrc)).toContain('/mining/session-');
+  const slider = transport.getByRole('slider', { name: '播放进度' });
+  const row = page.locator('.lyric-line.active');
+  await scrub(slider, 3200);
+  await expect.poll(() => percentages(row)).toEqual([100, 0, 0]);
+  const at = await scrub(slider, 6200);
+  await expect.poll(async () => (await percentages(row))[1]).toBeCloseTo((at - 4200) / 40, 1);
 });
 
 test('a replacement audio source keeps lyrics at line level', async ({ page }) => {

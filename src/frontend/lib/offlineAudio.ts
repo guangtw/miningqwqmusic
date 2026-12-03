@@ -231,7 +231,9 @@ export async function findRenderedCopy(track: string, mode: PlayUnblockMode, sig
   if (local?.rendition !== 'mining') return;
   const source = await music.playUrl(track, 'hires', authStore.get().token, signal, mode, 'v1');
   signal.throwIfAborted();
-  if (source.trackId === track && source.preview === false && source.access === 'free' && source.offline?.md5 === copy.input) return local;
+  if (source.trackId === track && source.preview === false && source.access === 'free' && source.offline?.md5 === copy.input) {
+    return { local, resolvedVia: source.resolvedVia, catalogFileMatch: source.catalogFileMatch };
+  }
 }
 
 export async function recordAudibleCache(track: Track, local?: OfflinePlayback,

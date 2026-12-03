@@ -473,6 +473,76 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["https://music.internal.test/lyric/new?id=44"]);
   });
 
+  it("keeps real word timing when the lyric formats differ in spacing, punctuation and line start", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:02.00]等 你！\n[00:06.80](I’ll wait.)\n[00:09.00]新的一句" },
+      yrc: { lyric: "[2230,2200](2230,120,0)等(2800,1630,0)你\n[6120,1200](6120,200,0)I'll (6580,740,0)wait\n[9000,300](9000,300,0)另一句" },
+      tlyric: { lyric: "[00:06.80]我会等" }
+    }));
+
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toEqual([
+      { timeMs: 2230, text: "等你", words: [
+        { startMs: 2230, endMs: 2350, text: "等" }, { startMs: 2800, endMs: 4430, text: "你" }
+      ] },
+      { timeMs: 6120, text: "I'll wait", words: [
+        { startMs: 6120, endMs: 6320, text: "I'll " }, { startMs: 6580, endMs: 7320, text: "wait" }
+      ] },
+      { timeMs: 9000, text: "新的一句" }
+    ]);
+    expect(lyric.translatedLines).toEqual([{ timeMs: 6120, text: "我会等" }]);
+  });
+
+  it("preserves nearby exact repeats and rejects wider matches with multiple possible occurrences", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:01.00]一二\n[00:01.80]一二\n[00:05.00]三四\n[00:06.30]三四" },
+      yrc: { lyric: "[1030,130](1030,50,0)一(1080,80,0)二\n[1830,210](1830,160,0)一(1990,50,0)二\n[5650,200](5650,60,0)三(5710,140,0)四" }
+    }));
+
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines.map(line => [line.timeMs, line.words?.[0].endMs])).toEqual([
+      [1030, 1080], [1830, 1990], [5000, undefined], [6300, undefined]
+    ]);
+  });
+
+  it("maps one YRC line onto several LRC fragments at the original word boundaries", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:02.25]等你，\n[00:03.35]回来\n[00:05.00]下一段" },
+      yrc: { lyric: "[2000,2100](2000,200,0)等(2200,400,0)你(2600,0,0)，(3150,160,0)回(3310,790,0)来" },
+      tlyric: { lyric: "[00:02.25]I wait for you\n[00:03.35]to return" }
+    }));
+
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toEqual([
+      { timeMs: 2000, text: "等你，", words: [
+        { startMs: 2000, endMs: 2200, text: "等" }, { startMs: 2200, endMs: 2600, text: "你" },
+        { startMs: 2600, endMs: 2600, text: "，" }
+      ] },
+      { timeMs: 3150, text: "回来", words: [
+        { startMs: 3150, endMs: 3310, text: "回" }, { startMs: 3310, endMs: 4100, text: "来" }
+      ] },
+      { timeMs: 5000, text: "下一段" }
+    ]);
+    expect(lyric.translatedLines).toEqual([
+      { timeMs: 2000, text: "I wait for you" }, { timeMs: 3150, text: "to return" }
+    ]);
+  });
+
+  it("does not invent a new word boundary or accept an incomplete split lyric", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:01.00]一\n[00:01.30]二\n[00:03.00]三\n[00:03.80]其他" },
+      yrc: { lyric: "[1000,800](1000,800,0)一二\n[3000,900](3000,200,0)三(3750,100,0)四" }
+    }));
+    expect((await adapter.getTrackLyric("44")).lines).toEqual([
+      { timeMs: 1000, text: "一" }, { timeMs: 1300, text: "二" },
+      { timeMs: 3000, text: "三" }, { timeMs: 3800, text: "其他" }
+    ]);
+  });
+
   it("reads YRC-only lyrics and their companions while preserving spaces inside words", async () => {
     const adapter = createAdapter();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({

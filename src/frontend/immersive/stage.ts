@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { lineProgress, type DisplayLine } from '../lib/lrc';
 import { Backdrop } from './backdrop';
@@ -194,8 +195,8 @@ export class ImmersiveStage {
   private readonly tintTarget = {
     deep: new THREE.Color(0.03, 0.024, 0.024),
     accent: new THREE.Color(0.85, 0.5, 0.32),
-    horizon: new THREE.Color(0.22, 0.13, 0.1),
     pool: new THREE.Color(0.32, 0.2, 0.14),
+    quads: [0, 1, 2, 3].map(() => new THREE.Color(0.03, 0.025, 0.025)),
   };
   private readonly glow = new THREE.Color(1, 0.62, 0.42);
   private readonly dim = new THREE.Color(0.8, 0.72, 0.66);
@@ -224,8 +225,9 @@ export class ImmersiveStage {
     this.dpr = this.budgetDpr();
     this.renderer.setPixelRatio(this.dpr);
 
-    // 高分屏的像素已经够细，不再叠多重采样；只有 1 倍屏开 2 倍多重采样压住砖缝的锯齿
-    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: !software && this.dpr <= 1.25 ? 2 : 0 });
+    // 抗锯齿两道：几何边（卡片、字片的边）交给多重采样，1.5 倍以下的屏 4 倍、更细的屏 2 倍；
+    // 沙粒边缘、字图、光晕这类多重采样管不到的，最后再过一道 SMAA
+    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: software ? 0 : this.dpr < 1.5 ? 4 : 2 });
     this.composer = new EffectComposer(this.renderer, target);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.26, 0.4, 0.96);
@@ -233,6 +235,7 @@ export class ImmersiveStage {
     this.composer.addPass(new OutputPass());
     this.final = new ShaderPass(finalShader);
     this.composer.addPass(this.final);
+    if (!software) this.composer.addPass(new SMAAPass());
 
     // 画布上没有 CSS 的逐字回退链那么聪明：在 system-ui 之前补上常见的思源/Noto 名字，免得落到楷体
     const cjkSans = `'Noto Sans CJK SC', 'Source Han Sans SC'`;
@@ -244,13 +247,13 @@ export class ImmersiveStage {
     };
 
     const mobile = Math.min(window.innerWidth, window.innerHeight) < 600;
-    // 马赛克的颗粒：大到一眼能看出是一块块砖，又小到远看还是那张封面
-    this.field = new CoverField(mobile ? 44 : 60);
-    this.backdrop = new Backdrop(mobile ? 120 : 170, mobile ? 70 : 96);
+    // 细沙的密度：远看是那张封面，近看是一粒粒沙
+    this.field = new CoverField(mobile ? 124 : 168);
+    this.backdrop = new Backdrop();
     this.cards = new UpNextCards({ display: this.fonts.display, mono: this.fonts.mono });
     this.pulse = new PulseDriver(opts.tap);
 
-    this.scene.add(this.backdrop.sky, this.backdrop.ground, this.field.mesh, this.lyricRoot, this.cards.group);
+    this.scene.add(this.backdrop.sky, this.field.reflection, this.field.mesh, this.lyricRoot, this.cards.group);
 
     this.bindPointer();
     this.resize();
@@ -306,7 +309,8 @@ export class ImmersiveStage {
     const device = window.devicePixelRatio || 1;
     const css = Math.max(1, (this.host.clientWidth || window.innerWidth) * (this.host.clientHeight || window.innerHeight));
     const budget = Math.sqrt(2_600_000 / css);
-    return Math.max(Math.min(0.5, this.dprCap), Math.min(device, this.dprCap, budget));
+    // 不低于 1 倍：低于设备原生像素，沙粒和字边就要起锯齿了
+    return Math.max(Math.min(1, this.dprCap), Math.min(device, this.dprCap, budget));
   }
 
   resize() {
@@ -327,7 +331,7 @@ export class ImmersiveStage {
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(this.dpr);
     this.composer.setSize(w, h);
-    this.backdrop.groundUniforms.uPx.value = h * this.dpr;
+    this.field.setViewport(h * this.dpr, FOV);
   }
 
   private computeLayout(w: number, h: number): Layout {
@@ -376,7 +380,10 @@ export class ImmersiveStage {
     this.field.mesh.position.copy(L.field);
     this.field.mesh.rotation.set(L.wide ? -0.04 : -0.1, L.fieldYaw, 0);
     this.lyricRoot.position.copy(L.lyric);
-    this.backdrop.groundUniforms.uPool.value.set(L.field.x, L.field.y - 1.6, L.field.z - 0.6);
+    // 地台在沙雕底边下面一点；倒影在宽屏上明显一些，竖屏下面是歌词，倒影收淡
+    const floorY = L.field.y - 1.12;
+    this.backdrop.setFloor(L.field.x, floorY, L.field.z);
+    this.field.syncReflection(floorY, L.wide ? 0.34 : 0.16);
     this.cards.group.visible = !!L.cards;
     if (L.cards) this.cards.group.position.copy(L.cards);
     // 已有的歌词按新宽度重排
@@ -392,7 +399,7 @@ export class ImmersiveStage {
     if (same) return;
     const serial = ++this.trackSerial;
     this.pulse.reset();
-    void loadCoverArt(track.cover, track.tint, this.field.grid).then((art) => {
+    void loadCoverArt(track.cover, track.tint, this.field.reliefRes).then((art) => {
       if (this.disposed || serial !== this.trackSerial) {
         art.color.dispose();
         art.relief.dispose();
@@ -419,10 +426,11 @@ export class ImmersiveStage {
       const L = 0.2126 * out.r + 0.7152 * out.g + 0.0722 * out.b;
       return L > 1e-4 ? out.multiplyScalar(lum / L) : out.setScalar(lum);
     };
-    this.tintTarget.deep.copy(atLum(p.deep, 0.0045, 0.6));
+    this.tintTarget.deep.copy(atLum(p.deep, 0.008, 0.6));
     this.tintTarget.accent.copy(atLum(p.accent, 0.18, 0.7));
-    this.tintTarget.horizon.copy(atLum(p.avg.clone().lerp(p.accent, 0.5), 0.012, 0.45));
-    this.tintTarget.pool.copy(atLum(p.avg.clone().lerp(p.accent, 0.5), 0.09, 0.8));
+    this.tintTarget.pool.copy(atLum(p.avg.clone().lerp(p.accent, 0.5), 0.05, 0.8));
+    // 四团色雾：亮度压在中低段，保住色相和饱和度；白字放在上面永远读得清
+    p.quads.forEach((q, i) => this.tintTarget.quads[i].copy(atLum(q, 0.07, 0.8)));
     this.glow.setHSL(hsl.h, Math.min(0.75, hsl.s), 0.6);
     this.glow.copy(atLum(this.glow, 0.32));
     this.dim.setRGB(0.86, 0.8, 0.72).lerp(new THREE.Color().setHSL(hsl.h, 0.35, 0.72), 0.28);
@@ -747,7 +755,6 @@ export class ImmersiveStage {
     this.camera.lookAt(L.target);
     this.camera.updateMatrixWorld();
     this.backdrop.syncCamera(this.camera);
-    this.field.sync(this.intro);
 
     // 封面点阵
     const fu = this.field.uniforms;
@@ -768,12 +775,7 @@ export class ImmersiveStage {
     const su = this.backdrop.skyUniforms;
     su.uLevel.value = p.level;
     su.uFade.value = this.easeIntro();
-    const gu = this.backdrop.groundUniforms;
-    gu.uTime.value = this.time;
-    gu.uBass.value = p.bass * sway;
-    gu.uKick.value = p.kick * sway;
-    gu.uLevel.value = p.level;
-    gu.uIntro.value = this.easeIntro();
+    su.uTime.value = this.real;
 
     // 歌词：整组略微转向镜头，转视角时能看到它的立体感又不至于读不了
     const toCam = Math.atan2(this.camera.position.x - L.lyric.x, this.camera.position.z - L.lyric.z);
@@ -800,7 +802,8 @@ export class ImmersiveStage {
   private adapt(dt: number) {
     if (this.software) return;
     this.frameMs += (dt * 1000 - this.frameMs) * 0.08;
-    const floor = 0.75;
+    // 下限 1：再低沙粒和字边就糊成锯齿了
+    const floor = Math.min(1, this.dprCap);
     if (this.frameMs > 21 && this.dpr > floor) {
       this.slowFor += dt;
       if (this.slowFor > 1.2) {

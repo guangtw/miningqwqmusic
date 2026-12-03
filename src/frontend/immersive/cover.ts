@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
 /**
- * 封面 → 粒子场的素材：
- * - color：N×N 马赛克色，每块砖取格内的平均色；
- * - relief：N×N 浮雕高度，按画面明暗起伏；
+ * 封面 → 细沙浮雕的素材：
+ * - color：256² 封面本身，线性采样；
+ * - relief：N×N 浮雕高度，按画面明暗起伏，柔化过；
  * - palette：给天空、地平线、歌词光晕用的几种颜色。
  * 图床不给跨域读像素时，用封面主色合成一张渐变，场景照常成形。
  */
@@ -15,12 +15,14 @@ export interface CoverPalette {
   accent: THREE.Color;
   /** 压得很暗、带封面色相的颜色：天顶 */
   deep: THREE.Color;
+  /** 封面左上、右上、左下、右下四块的平均色：背景的四团色雾 */
+  quads: THREE.Color[];
 }
 
 export interface CoverArt {
-  /** N×N，每格一块马赛克的平均色 */
+  /** 256² 封面色 */
   color: THREE.DataTexture;
-  /** N×N，每格的浮雕高度 */
+  /** N×N 浮雕高度 */
   relief: THREE.DataTexture;
   palette: CoverPalette;
   /** true：真的读到了封面像素 */
@@ -69,7 +71,22 @@ function blur(src: Float32Array, n: number, sigma: number) {
   return out;
 }
 
-function paletteFrom(data: Uint8ClampedArray): CoverPalette {
+function quadsFrom(data: Uint8ClampedArray): THREE.Color[] {
+  const sum = [0, 1, 2, 3].map(() => [0, 0, 0, 0]);
+  for (let y = 0; y < COLOR; y += 2) {
+    for (let x = 0; x < COLOR; x += 2) {
+      const q = (y < COLOR / 2 ? 0 : 2) + (x < COLOR / 2 ? 0 : 1);
+      const i = (y * COLOR + x) * 4;
+      sum[q][0] += data[i];
+      sum[q][1] += data[i + 1];
+      sum[q][2] += data[i + 2];
+      sum[q][3]++;
+    }
+  }
+  return sum.map(([r, g, b, n]) => new THREE.Color().setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace));
+}
+
+function paletteFrom(data: Uint8ClampedArray): Omit<CoverPalette, 'quads'> {
   let r = 0;
   let g = 0;
   let b = 0;
@@ -138,62 +155,52 @@ export async function loadCoverArt(url: string | undefined, tint: { h: number; s
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const data = ctx.getImageData(0, 0, COLOR, COLOR).data;
 
-  // 马赛克：每一格取格内像素的平均色（不是取中心点，免得一格被一根细线染了色）
+  // 颜色：整张 256² 封面，线性采样，每粒沙取它所在那一点的颜色
+  const rgba = new Uint8Array(COLOR * COLOR * 4);
+  rgba.set(data);
+  // 浮雕：先缩到 n×n 取每格平均亮度，再柔化一下，让起伏顺着画面的形体走，而不是跟着噪点乱跳；再拉开对比
   const n = grid;
-  const tileRgb = new Float32Array(n * n * 3);
-  const tileLum = new Float32Array(n * n);
+  const lum = new Float32Array(n * n);
   const cnt = new Float32Array(n * n);
   for (let y = 0; y < COLOR; y++) {
     const ty = Math.min(n - 1, Math.floor((y / COLOR) * n));
     for (let x = 0; x < COLOR; x++) {
       const tx = Math.min(n - 1, Math.floor((x / COLOR) * n));
       const i = (y * COLOR + x) * 4;
-      const t = ty * n + tx;
-      tileRgb[t * 3] += data[i];
-      tileRgb[t * 3 + 1] += data[i + 1];
-      tileRgb[t * 3 + 2] += data[i + 2];
-      cnt[t]++;
+      lum[ty * n + tx] += (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+      cnt[ty * n + tx]++;
     }
   }
-  const rgba = new Uint8Array(n * n * 4);
-  for (let t = 0; t < n * n; t++) {
-    const r = tileRgb[t * 3] / cnt[t];
-    const g = tileRgb[t * 3 + 1] / cnt[t];
-    const b = tileRgb[t * 3 + 2] / cnt[t];
-    rgba[t * 4] = r;
-    rgba[t * 4 + 1] = g;
-    rgba[t * 4 + 2] = b;
-    rgba[t * 4 + 3] = 255;
-    tileLum[t] = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  }
-  // 浮雕：格子亮度轻微模糊一下，让起伏顺着画面的形体走，而不是逐格乱跳；再拉开对比
-  const soft = blur(tileLum, n, Math.max(0.6, n / 80));
+  for (let i = 0; i < lum.length; i++) lum[i] /= cnt[i];
+  const broad = blur(lum, n, n / 28);
+  const fine = blur(lum, n, 0.8);
+  const soft = new Float32Array(n * n);
   let lo = Infinity;
   let hi = -Infinity;
   for (let i = 0; i < soft.length; i++) {
-    soft[i] = soft[i] * 0.75 + tileLum[i] * 0.25;
+    soft[i] = broad[i] * 0.6 + fine[i] * 0.4;
     lo = Math.min(lo, soft[i]);
     hi = Math.max(hi, soft[i]);
   }
   const span = Math.max(0.08, hi - lo);
   const hdata = new Uint8Array(n * n * 4);
   for (let i = 0; i < soft.length; i++) {
-    const v = Math.round(Math.pow((soft[i] - lo) / span, 0.9) * 255);
+    const v = Math.round(Math.pow((soft[i] - lo) / span, 0.85) * 255);
     hdata[i * 4] = hdata[i * 4 + 1] = hdata[i * 4 + 2] = v;
     hdata[i * 4 + 3] = 255;
   }
-  const tex = (buf: Uint8Array) => {
-    const t = new THREE.DataTexture(buf, n, n, THREE.RGBAFormat);
+  const tex = (buf: Uint8Array, size: number) => {
+    const t = new THREE.DataTexture(buf, size, size, THREE.RGBAFormat);
     t.flipY = true;
-    t.magFilter = THREE.NearestFilter;
-    t.minFilter = THREE.NearestFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearFilter;
     t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
     t.needsUpdate = true;
     return t;
   };
-  const relief = tex(hdata);
-  const color = tex(rgba);
+  const relief = tex(hdata, n);
+  const color = tex(rgba, COLOR);
   color.colorSpace = THREE.SRGBColorSpace;
 
-  return { color, relief, palette: paletteFrom(data), real };
+  return { color, relief, palette: { ...paletteFrom(data), quads: quadsFrom(data) }, real };
 }

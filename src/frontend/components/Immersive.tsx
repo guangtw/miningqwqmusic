@@ -7,7 +7,7 @@ import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { activeLineIndex, isUnsynced, type DisplayLine } from '../lib/lrc';
 import { useFrame } from '../lib/motion';
 import { DEFAULT_TINT, peekTint, tintOf } from '../lib/palette';
-import { motionEnabled, updateSettings } from '../lib/settings';
+import { motionEnabled } from '../lib/settings';
 import { useStore } from '../lib/store';
 import { audioTime, currentTrack, jumpTo, next, playerStore, prev, toggle } from '../player/player';
 import { uiStore } from '../player/ui';
@@ -16,6 +16,7 @@ import { HeartNote } from './HeartNote';
 import { Icon } from './Icon';
 import { LyricText, paintLyricProgress } from './LyricText';
 import { toggleNowPlaying } from './PlayerBar';
+import { ModeSwitch } from './ModeSwitch';
 import { QualityMenu } from './QualityMenu';
 import { SeekBar } from './SeekBar';
 
@@ -266,13 +267,14 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
             </button>
           ) : (
             <>
-              <button className="im-btn" onClick={() => toggleNowPlaying(false)}>收起 <Icon name="down" /></button>
+              {/* 和普通唱机页同一个结构：右边是「普通 / 沉浸」和「收起」，两种样子换来换去，手的位置不变 */}
               <div className="im-tools">
                 <QualityMenu />
                 <button className="im-btn icon" onClick={enterFullscreen} aria-label="全屏" title="全屏（F，或双击场景）"><Icon name="expand" /></button>
-                <button className="im-btn" onClick={() => updateSettings({ npMode: 'classic' })} title="切换到普通唱机页">
-                  <Icon name="disc" /> 普通
-                </button>
+              </div>
+              <div className="im-tools">
+                <ModeSwitch className="dark" cover={track ? sized(coverOf(track), 96) : undefined} />
+                <button className="im-btn" onClick={() => toggleNowPlaying(false)}>收起 <Icon name="down" /></button>
               </div>
             </>
           )}

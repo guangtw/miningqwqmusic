@@ -30,6 +30,7 @@ varying float vSung;
 varying float vAlpha;
 varying float vBlur;
 varying float vCrest;
+varying vec2 vQuad;
 
 float outCubic(float t) { return 1.0 - pow(1.0 - t, 3.0); }
 float inCubic(float t) { return t * t * t; }
@@ -69,6 +70,7 @@ void main() {
   vec3 pos = vec3(px, cy, pz) + tangent * corner.x + vec3(0.0, corner.y, 0.0) + normal * (lift + cz);
 
   vUV = mix(aUV.xy, aUV.zw, position.xy + 0.5);
+  vQuad = position.xy + 0.5;
   vSung = sung;
   vCrest = crest;
   vAlpha = smoothstep(0.0, 0.55, tE) * (1.0 - smoothstep(0.0, 0.42, tX));
@@ -90,16 +92,20 @@ varying float vSung;
 varying float vAlpha;
 varying float vBlur;
 varying float vCrest;
+varying vec2 vQuad;
 void main() {
   float a = texture2D(uMap, vUV, vBlur).a;
-  float halo = texture2D(uMap, vUV, 4.2 + vBlur * 0.5).a;
+  // 光晕取高层 mip；每个字只画在自己的字片里，所以要在字片边上渐隐，否则会露出方框
+  vec2 qe = min(vQuad, 1.0 - vQuad);
+  float fence = smoothstep(0.0, 0.15, qe.x) * smoothstep(0.0, 0.15, qe.y);
+  float halo = texture2D(uMap, vUV, 3.6 + vBlur * 0.5).a * fence;
   float s = vSung;
   vec3 col = mix(uDim, uLit, s) * (1.0 + vCrest * 0.12);
-  float A = a * mix(uDimAlpha, 1.0, s) * vAlpha * uOpacity;
+  float A = a * mix(uDimAlpha, 1.0, s) * vAlpha * uOpacity * mix(1.0, fence, smoothstep(1.0, 3.0, vBlur));
   float G = halo * (0.18 + 0.82 * s) * uGlowAmt * vAlpha * uOpacity;
   // 光晕一半是淡淡的封面色，一半是压暗背后的阴影：字浮在亮砖上也读得清，又不像霓虹灯
   vec3 rgb = col * A + uGlow * G * (0.45 + vCrest * 0.35);
-  gl_FragColor = vec4(rgb, A + G * 0.75);
+  gl_FragColor = vec4(rgb, A + G * 0.45);
 }
 `;
 
@@ -252,7 +258,7 @@ export class LyricLine3D {
     }
 
     this.texture = new THREE.CanvasTexture(canvas);
-    this.texture.anisotropy = 4;
+    this.texture.anisotropy = 8;
     this.texture.minFilter = THREE.LinearMipmapLinearFilter;
 
     const n = glyphs.length;

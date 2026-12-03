@@ -94,6 +94,28 @@ test('Back closes what is on top first: queue, fullscreen, now playing, then the
   await expect.poll(() => hash(page)).toMatch(/^#\/?$/);
 });
 
+test('immersive and classic are peers: switching never adds a Back step, and the choice is remembered', async ({ page }) => {
+  await home(page, '#/playlist/p1');
+  const panel = await openImmersive(page);
+  // 沉浸页里进出一次全屏，再切到普通：切换本身不占返回记录
+  await panel.getByRole('button', { name: '全屏', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '退出全屏' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: '普通', exact: true }).click();
+  const classic = page.getByRole('region', { name: '正在播放' });
+  await expect(classic.getByRole('button', { name: '沉浸', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(classic.getByRole('button', { name: '普通', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  // 返回一次就收起正在播放页，不会退回沉浸
+  expect(await back(page)).toBe('handled');
+  await expect(classic).toBeHidden();
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => hash(page)).toBe('#/playlist/p1');
+  // 偏好记住了：重新打开还是普通
+  await page.getByRole('button', { name: '打开正在播放' }).click();
+  await expect(classic.getByRole('button', { name: '普通', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel).toHaveCount(0);
+});
+
 test('plain browser Back leaves fullscreen before closing now playing', async ({ page }) => {
   await page.addInitScript(() => {
     // WebView 拒绝原生全屏时，页内全屏也要有自己的返回记录。

@@ -8773,3 +8773,92 @@ html {
     width: 100%;
   }
 }
+
+/* ============ 正在播放页：普通 ⇄ 沉浸 ============
+   平级的一对开关，两种样子里放在同一个位置；滑块停在当前那一边。 */
+.mode-switch {
+  --ms-pad: 3px;
+  --ms-thumb: var(--surface);
+  --ms-thumb-edge: var(--line);
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  height: 36px;
+  padding: var(--ms-pad);
+  box-sizing: border-box;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  flex-shrink: 0;
+}
+.mode-switch.dark {
+  --ms-thumb: rgba(255, 240, 224, 0.13);
+  --ms-thumb-edge: rgba(255, 232, 208, 0.22);
+  border-color: var(--im-edge, var(--line));
+  background: var(--im-glass, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+.ms-thumb {
+  position: absolute;
+  top: var(--ms-pad);
+  bottom: var(--ms-pad);
+  left: var(--ms-pad);
+  width: calc(50% - var(--ms-pad));
+  border-radius: 999px;
+  background: var(--ms-thumb);
+  box-shadow: 0 0 0 1px var(--ms-thumb-edge), 0 4px 14px -6px rgba(0, 0, 0, 0.35);
+  transition: transform 0.45s var(--ease-out);
+}
+.mode-switch[data-mode='immersive'] .ms-thumb {
+  transform: translateX(100%);
+}
+.mode-switch button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 13px 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--ink-3);
+  font: 500 13px/1 var(--display);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.3s;
+}
+.mode-switch button:hover,
+.mode-switch button[aria-pressed='true'] {
+  color: var(--ink);
+}
+.mode-switch button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mode-switch button[aria-pressed='true'] {
+  cursor: default;
+}
+/* 「沉浸」的小圆：这首歌的封面，用细点阵画出来 */
+.ms-sand {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, hsl(var(--accent-h, 24) 70% 70%), hsl(var(--accent-h, 24) 50% 28%)) center / cover;
+  -webkit-mask: radial-gradient(circle, #000 0.75px, transparent 1.15px) 0 0 / 2.6px 2.6px;
+  mask: radial-gradient(circle, #000 0.75px, transparent 1.15px) 0 0 / 2.6px 2.6px;
+  transition: transform 0.4s var(--ease-out);
+}
+.mode-switch button:hover .ms-sand,
+.mode-switch button[aria-pressed='true'] .ms-sand {
+  transform: scale(1.12);
+}
+@media (max-width: 520px) {
+  .mode-switch button {
+    gap: 5px;
+    padding: 0 9px 0 8px;
+  }
+}

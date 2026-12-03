@@ -7,7 +7,7 @@ import { createStore } from './store';
 
 // ================= 视图过渡 =================
 
-type TransitionKind = 'page' | 'np-open' | 'np-close' | 'theme';
+type TransitionKind = 'page' | 'np-open' | 'np-close' | 'np-mode' | 'theme';
 
 type ViewTransitionDoc = Document & {
   startViewTransition?: (cb: () => void) => { finished: Promise<void>; ready: Promise<void> };

@@ -1,9 +1,10 @@
 import { coverOf } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { artistNames } from '../lib/format';
-import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
+import { dropLayer, hasLayer, popAbove, popLayer, pushLayer } from '../lib/backstack';
+import { isIPhone } from '../lib/device';
 import { snap, transition } from '../lib/motion';
-import { motionEnabled } from '../lib/settings';
+import { getSettings, motionEnabled, updateSettings, type Settings } from '../lib/settings';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
 import { currentTrack, cycleMode, MODE_LABEL, next, playerStore, prev, setVolume, swapDirection, toggle, toggleMute } from '../player/player';
@@ -34,6 +35,23 @@ export function toggleNowPlaying(open = !uiStore.get().nowPlaying, then?: () => 
     closeNowPlaying(false);
     then?.();
   }
+}
+
+/**
+ * 沉浸 / 普通是正在播放页的两种样子，平级：切换只换样子、记住偏好，不占历史记录。
+ * 各自压过的浮层（舞台全屏、手机上的全屏歌词）先按返回栈退掉再换，
+ * 这样换完以后系统返回只剩「收起正在播放页」这一步，不会退回到另一种样子或一层看不见的浮层上。
+ */
+export function setNowPlayingMode(mode: Settings['npMode']) {
+  if (getSettings().npMode === mode) return;
+  const apply = () => {
+    const update = () => updateSettings({ npMode: mode });
+    // iPhone 上 WebKit 给整块面板拍快照要卡两百多毫秒：直接换（两边各自有入场）
+    if (isIPhone() || !uiStore.get().nowPlaying) update();
+    else transition(update, 'np-mode');
+  };
+  if (uiStore.get().nowPlaying && hasLayer(npLayer)) popAbove(npLayer, apply);
+  else apply();
 }
 
 function closeNowPlaying(instant: boolean) {

@@ -374,7 +374,12 @@ try {
       fs.renameSync(temporary, file);
     }
     try {
-      console.log('LOCAL_RELEASE_CLEANUP', JSON.stringify(retention.cleanupLocal(os.tmpdir(), receipt.id)));
+      const verifyHistoricalArchive = flags.has('--push') ? old => {
+        const release = releaseOnGitHub(old.id);
+        return release && !release.draft && release.assets.some(asset =>
+          asset.name === path.basename(old.archive) && asset.state === 'uploaded' && asset.digest === 'sha256:' + old.sha256);
+      } : undefined;
+      console.log('LOCAL_RELEASE_CLEANUP', JSON.stringify(retention.cleanupLocal(os.tmpdir(), receipt.id, verifyHistoricalArchive)));
     } catch (error) { console.warn('LOCAL_CLEANUP_REQUIRES_ATTENTION', error.message); }
   }
 } catch (error) {

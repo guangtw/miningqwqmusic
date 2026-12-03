@@ -61,4 +61,6 @@ it("cleans only verified local stages and protects junction targets and unarchiv
   }
   expect(fs.readFileSync(marker, "utf8")).toBe("in use");
   expect(cleanupLocal(root, id(5))).toEqual([]);
+  const historical = path.join(root, "echo-publish-000001", id(1) + ".tar.gz");
+  expect(cleanupLocal(root, id(5), (r: { id: string }) => r.id === id(1))).toEqual([historical]);
 });

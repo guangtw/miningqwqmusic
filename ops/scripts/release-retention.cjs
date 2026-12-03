@@ -71,7 +71,7 @@ function cleanupServer({ music, login, jobs, backups, current, inUse }) {
   return removed;
 }
 
-function cleanupLocal(temp, current) {
+function cleanupLocal(temp, current, verifyHistoricalArchive = () => false) {
   const root = fs.realpathSync(temp);
   const stages = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -95,7 +95,7 @@ function cleanupLocal(temp, current) {
       if (source && exists(path.join(source, 'node_modules'))?.isSymbolicLink()) removeChild(source, 'node_modules', removed);
     }
     for (const name of ['music', 'login', 'release', 'music.tar', 'login.tar']) removeChild(dir, name, removed);
-    if (!keep.has(receipt.id) && receipt.githubVerified === true) {
+    if (!keep.has(receipt.id) && (receipt.githubVerified === true || verifyHistoricalArchive(receipt))) {
       removeChild(dir, path.basename(archive), removed);
     }
   }

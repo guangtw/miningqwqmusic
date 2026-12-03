@@ -12,6 +12,7 @@ import { EqSwitch, SoundStatus } from '../components/SoundControls';
 import { playerStore } from '../player/player';
 import { authStore } from '../lib/account';
 import { isNativeClient } from '../lib/clientDownloads';
+import { ClientUpdateSetting } from '../components/ClientUpdateNotice';
 import { transition } from '../lib/motion';
 import { getSettings, subscribeSettings, updateSettings, type Settings, type Theme } from '../lib/settings';
 import { href } from '../lib/router';
@@ -93,6 +94,7 @@ export function SettingsPanel() {
           </div>
         </div>
 
+        {!localOnly && <ClientUpdateSetting />}
         {!localOnly && !isNativeClient() && <div className="field reveal" style={{ '--i': 4 } as React.CSSProperties}>
           <span className="label">客户端</span>
           <a className="dl-entry" href={href.download()}>

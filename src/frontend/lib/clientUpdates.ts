@@ -1,6 +1,8 @@
 import { request } from '../api/http';
 import { api } from '../config/site';
 import { compareVersions, type ClientPlatform } from './clientDownloads';
+import { createStore } from './store';
+import { toast } from './toast';
 
 type Client = { platform: 'android' | 'windows'; version?: string };
 type MessageListener = (event: MessageEvent) => void;
@@ -34,31 +36,48 @@ function identifyClient(ready: (client: Client) => void, signal: AbortSignal) {
 }
 
 export type ClientUpdate = { platform: Client['platform']; installed?: string; latest: string; fileName: string; url: string };
+export const updateCheck = createStore<{ client?: Client; checking: boolean; manual?: () => void }>({ checking: false });
 
-export function watchClientUpdates(show: (update: ClientUpdate | null) => void) {
+type Phase = 'idle' | 'downloading' | 'verifying' | 'ready' | 'permission' | 'installing' | 'error';
+export type UpdateState = { phase: Phase; version: string; percent: number };
+declare global {
+  interface Window {
+    MiningClientUpdater?: { command(action: 'status' | 'download' | 'install' | 'cancel', version?: string): void };
+  }
+}
+
+export function watchClientUpdates(show: (update: ClientUpdate | null, manual?: boolean) => void) {
   const controller = new AbortController();
   const { signal } = controller;
   identifyClient(client => {
     let lastCheck = 0;
     let pending = false;
-    const check = async () => {
-      if (document.hidden || pending || Date.now() - lastCheck < 60 * 60_000) return;
+    const check = async (manual = false) => {
+      if (document.hidden || pending || (!manual && Date.now() - lastCheck < 60 * 60_000)) return;
       pending = true;
+      updateCheck.set({ checking: true });
       try {
         const release = await request<ClientPlatform>(`${api.paths.clientDownloads}/${client.platform}/latest`, { signal, sameOrigin: true });
-        if (signal.aborted || release.platform !== client.platform || !validVersion(release.version)) return;
+        if (signal.aborted) return;
+        if (release.platform !== client.platform || !validVersion(release.version)) throw Error('Invalid release');
         // Windows 1.0.0 through 1.0.3 all answered the handshake without a version.
         const newer = compareVersions(release.version, client.version ?? '1.0.3') > 0;
         const artifact = release.artifacts.find(a => a.variant === (client.platform === 'android' ? 'apk' : 'installer'));
-        if (!artifact || !/^[\w.-]+$/.test(artifact.fileName) || artifact.url !== '/downloads/clients/' + artifact.fileName) return;
+        if (!artifact || !/^[\w.-]+$/.test(artifact.fileName) || artifact.url !== '/downloads/clients/' + artifact.fileName) throw Error('Invalid artifact');
         lastCheck = Date.now();
-        show(newer ? { platform: client.platform, installed: client.version, latest: release.version, fileName: artifact.fileName, url: artifact.url } : null);
-      } catch { /* 离线时保留播放器，回到前台或恢复网络时再查。 */ }
-      finally { pending = false; }
+        const update = newer ? { platform: client.platform, installed: client.version, latest: release.version, fileName: artifact.fileName, url: artifact.url } : null;
+        if (manual) {
+          show(update, true);
+          if (!newer) toast(client.version ? '当前已是最新版。' : '暂时没有可确认的新版本。');
+        } else show(update);
+      } catch { if (manual && !signal.aborted) toast('暂时查不到新版本，请稍后重试。'); }
+      finally { pending = false; if (!signal.aborted) updateCheck.set({ checking: false }); }
     };
-    document.addEventListener('visibilitychange', check, { signal });
-    window.addEventListener('online', check, { signal });
+    updateCheck.set({ client, manual: () => void check(true) });
+    const refresh = () => void check();
+    document.addEventListener('visibilitychange', refresh, { signal });
+    window.addEventListener('online', refresh, { signal });
     void check();
   }, signal);
-  return () => controller.abort();
+  return () => { controller.abort(); updateCheck.set({ client: undefined, manual: undefined, checking: false }); };
 }

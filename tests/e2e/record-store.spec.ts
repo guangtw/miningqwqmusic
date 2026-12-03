@@ -720,6 +720,38 @@ test('client downloads: browser versions come from the API and the link download
 
 });
 
+test('the updater handles cancel, retry, verification and installation inside the existing notice', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Android MiningQwQMusicAndroid/1.0.8' });
+    const report = (phase: string, percent: number) => window.dispatchEvent(new CustomEvent('mining-client-update', {
+      detail: { version: '1.0.9', phase, percent },
+    }));
+    let attempts = 0;
+    window.MiningClientUpdater = { command(action) {
+      if (action === 'download') {
+        attempts++;
+        report(attempts === 1 ? 'downloading' : attempts === 2 ? 'error' : 'ready', attempts === 1 ? 42 : 100);
+      } else if (action === 'cancel') report('idle', 0);
+      else if (action === 'install') report('permission', 100);
+    } };
+  });
+  await backend(page);
+  await page.goto('/#/settings');
+  const notice = page.locator('.client-update');
+  await notice.getByRole('button', { name: '稍后' }).click();
+  await expect(notice).toHaveCount(0);
+  await page.getByRole('button', { name: '检查更新' }).click();
+  await notice.getByRole('button', { name: '下载更新' }).click();
+  await expect(notice).toContainText('42%');
+  await notice.getByRole('button', { name: '取消下载' }).click();
+  await notice.getByRole('button', { name: '下载更新' }).click();
+  await expect(notice).toContainText('更新失败');
+  await notice.getByRole('button', { name: '重试' }).click();
+  await expect(notice).toContainText('已校验');
+  await notice.getByRole('button', { name: '安装更新' }).click();
+  await expect(notice).toContainText('请在系统设置中允许安装');
+});
+
 test('native Windows and Android clients hide installer entries and get only their own update', async ({ browser }) => {
   for (const platform of ['windows', 'android']) {
     const shell = await browser.newContext(platform === 'android'

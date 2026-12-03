@@ -271,7 +271,9 @@ function mediaCursor() {
   const sampled = audio.currentTime * 1000;
   const previous = loaded?.cursor ?? 0;
   // A decoder can clear its timeline before dispatching error or loadedmetadata.
-  return Number.isFinite(sampled) && sampled + 750 >= previous ? sampled : previous;
+  if (!Number.isFinite(sampled) || audio.seeking) return previous;
+  const cold = loaded?.cloudSource?.renderVersion === 'mining-session-flac-v1';
+  return (cold || sampled < 350) && sampled + 1500 < previous ? previous : sampled;
 }
 export const audioTime = () => pendingLoad?.position ?? (loaded ? mediaCursor() : get().position);
 export const audioDuration = () => loaded?.cloudSource?.durationMs ?? (loaded && Number.isFinite(audio.duration) ? audio.duration * 1000 : get().duration);
@@ -365,7 +367,7 @@ function activate(el: HTMLAudioElement) {
 const outgoing = () => !loaded || loaded.id !== currentTrack()?.id;
 function syncPosition() {
   if (outgoing() || !loaded) return;
-  if (loaded.cloudSource && !audio.paused && !audio.seeking && audio.readyState >= 2 &&
+  if (loaded.cloudSource?.renderVersion === 'mining-session-flac-v1' && !audio.paused && !audio.seeking && audio.readyState >= 2 &&
       audio.currentTime * 1000 + 1500 < (loaded.cursor ?? 0) && !repairedClock) {
     repairedClock = true;
     void resolveAndPlay(get().index, { resumeAt: loaded.cursor, autoplay: intendedPlaying,
@@ -703,7 +705,7 @@ async function resolveAndPlay(
     await silenced;
     if (token !== loadToken || !pendingLoad) return;
     if (!mining && pendingLoad.position > 0 && audio.readyState !== undefined) {
-      await waitForMedia(audio, src.url, signal);
+      await waitForMedia(audio, src.url, signal, true);
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
     if (mining) {
@@ -1172,11 +1174,12 @@ function cancelPreparation() {
 }
 
 // A ready resolver response verifies the file. canplay verifies this device can decode its bytes.
-function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal) {
+function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, metadataOnly = false) {
+  const event = metadataOnly ? 'loadedmetadata' : 'canplay';
   return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
-      el.removeEventListener('canplay', ready);
+      el.removeEventListener(event, ready);
       el.removeEventListener('error', failed);
       signal.removeEventListener('abort', aborted);
       if (error) reject(error); else resolve();
@@ -1185,13 +1188,13 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal) {
     const failed = () => finish(new Error('这台设备暂时无法播放本曲的 Mining 音频。'));
     const aborted = () => finish(new DOMException('Aborted', 'AbortError'));
     const timer = setTimeout(failed, url.endsWith('?indexed=1') ? 45_000 : 20_000);
-    el.addEventListener('canplay', ready);
+    el.addEventListener(event, ready);
     el.addEventListener('error', failed);
     signal.addEventListener('abort', aborted, { once: true });
     const replacing = !!el.currentSrc;
     el.src = url;
     if (replacing) el.load();
-    if (el.readyState >= 3 && (!replacing || el.currentSrc === el.src)) ready();
+    if (el.readyState >= (metadataOnly ? 1 : 3) && (!replacing || el.currentSrc === el.src)) ready();
   });
 }
 

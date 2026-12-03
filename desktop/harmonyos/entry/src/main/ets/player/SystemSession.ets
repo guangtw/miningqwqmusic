@@ -1,3 +1,4 @@
+import { PlaybackLog } from './PlaybackLog';
 import { MemberQueue, QueueTrack } from './MemberQueue';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import type { NativeAudio } from './NativeAudio';
@@ -98,6 +99,7 @@ export class SystemSession {
 
   private command(action: string, time: number = 0): void {
     // System play, pause and seek must reach the output even while ArkWeb sleeps.
+    PlaybackLog.event('system-' + action, this.position);
     if (this.member.active()) { this.member.command(action, time); return; }
     const player = this.activePlayer;
     if (player && this.nativePlayback) {
@@ -157,7 +159,7 @@ export class SystemSession {
   private async stopBackground(): Promise<void> {
     if (!this.background) return;
     try { await backgroundTaskManager.stopBackgroundRunning(this.context); }
-    finally { this.background = false; }
+    finally { this.background = false; PlaybackLog.event('task-stop', this.position); }
   }
 
   private currentLyric(lrc: string): string {
@@ -318,12 +320,13 @@ export class SystemSession {
           (buffering ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING : avSession.PlaybackState.PLAYBACK_STATE_PLAY),
         speed: 1, position: { elapsedTime: Math.max(0, Math.round(position)), updateTime: measuredAt }
       }).catch((err: BusinessError) => console.warn('更新媒体播放状态失败', err.code));
-      if (playing && !buffering && this.background && this.member.active() && backgroundTaskManager.getAllContinuousTasks) {
+      if (playing && !buffering && this.background && (this.nativePlayback || this.member.active()) && backgroundTaskManager.getAllContinuousTasks) {
         // The OS can remove the old decoder's task during a silent seek.
         try {
           const tasks = await backgroundTaskManager.getAllContinuousTasks(this.context);
           this.background = tasks.some(task => !task.isFromWebView && task.abilityName === this.context.abilityInfo.name &&
             task.backgroundModes.includes('audioPlayback'));
+          if (!this.background) PlaybackLog.event('task-missing', this.position);
         } catch { /* Older releases can still use the tracked task. */ }
       }
       if (revision !== this.playbackRevision || this.closed) return;
@@ -332,7 +335,9 @@ export class SystemSession {
           await backgroundTaskManager.startBackgroundRunning(this.context,
             backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, this.launch);
           this.background = true;
+          PlaybackLog.event('task-start', this.position);
         } catch (err) {
+          PlaybackLog.event('task-error code=' + (err as BusinessError).code, this.position);
           console.warn('系统未授予本次后台播放任务', (err as BusinessError).code);
         }
       }

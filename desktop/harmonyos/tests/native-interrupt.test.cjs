@@ -1,0 +1,102 @@
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const test = require('node:test');
+const { transformSync } = require('esbuild');
+
+const hints = { INTERRUPT_HINT_PAUSE: 1, INTERRUPT_HINT_RESUME: 2, INTERRUPT_HINT_STOP: 3 };
+
+async function fixture() {
+  const clock = { now: () => now };
+  let now = 10000;
+  const updates = [];
+  const trace = [];
+  const av = Object.assign(new EventEmitter(), {
+    state: 'prepared', currentTime: 25000, duration: 180000, starts: 0,
+    async play() { this.starts++; this.state = 'playing'; this.emit('stateChange', this.state); },
+    async pause() { this.state = 'paused'; this.emit('stateChange', this.state); },
+    async release() {}
+  });
+  const deps = {
+    './PlaybackLog': { PlaybackLog: { event: name => trace.push(name), progress() {} } },
+    '@kit.ArkWeb': { webview: { PlaybackStatus: { PLAYING: 1, PAUSED: 0 } } },
+    '@kit.MediaKit': { media: { createAVPlayer: async () => av } },
+    '@kit.AudioKit': { audio: { InterruptHint: hints } }, '@kit.CoreFileKit': {}
+  };
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/NativeAudio.ets'), 'utf8');
+  const ctx = { module: { exports: {} }, require: k => deps[k], Date: clock };
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, ctx);
+  const handler = new Proxy({}, { get: () => () => {} });
+  deps['@kit.ArkWeb'].webview.NetworkState = { LOADING: 1 };
+  const bridge = new ctx.module.exports.NativeAudio(handler, 'https://fixture.invalid/music.wav', false,
+    (...args) => updates.push(args), () => {});
+  await new Promise(setImmediate);
+  bridge.play();
+  return { bridge, av, updates, trace, tick: ms => { now += ms; av.currentTime += ms; av.emit('timeUpdate', av.currentTime); },
+    interrupt: hintType => av.emit('audioInterrupt', { hintType, forceType: 0, eventType: 1 }) };
+}
+
+test('resumes the same decoder after temporary focus loss and honors a manual pause or permanent stop', async () => {
+  const { av, bridge, interrupt, trace } = await fixture();
+  interrupt(hints.INTERRUPT_HINT_PAUSE);
+  assert.equal(av.state, 'paused');
+  interrupt(hints.INTERRUPT_HINT_RESUME);
+  assert.equal(av.state, 'playing');
+  assert.equal(av.currentTime, 25000);
+  assert.ok(trace.includes('focus hint=1 force=0 type=1'));
+  assert.ok(trace.includes('focus hint=2 force=0 type=1'));
+  interrupt(hints.INTERRUPT_HINT_RESUME);
+  assert.equal(av.starts, 2);
+  interrupt(hints.INTERRUPT_HINT_PAUSE);
+  bridge.pause();
+  interrupt(hints.INTERRUPT_HINT_RESUME);
+  assert.equal(av.state, 'paused');
+  bridge.play();
+  interrupt(hints.INTERRUPT_HINT_STOP);
+  interrupt(hints.INTERRUPT_HINT_RESUME);
+  assert.equal(av.state, 'paused');
+});
+
+test('a playing decoder refreshes the background session from its native clock while the web page sleeps', async () => {
+  const { bridge, tick, updates } = await fixture();
+  updates.length = 0;
+  tick(200);
+  tick(200);
+  tick(5000);
+  assert.deepEqual(updates.map(row => row.slice(0, 2)), [[true, 25200], [true, 30400]]);
+  bridge.pause();
+  const count = updates.length;
+  tick(6000);
+  assert.equal(updates.length, count);
+});
+
+test('background diagnostics preserve recent events across a process restart and bound clock samples', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/player/PlaybackLog.ets'), 'utf8');
+  const js = transformSync(source, { loader: 'ts', format: 'cjs' }).code;
+  let now = 100000;
+  class Time extends Date { static now() { return now; } }
+  const open = () => {
+    const ctx = { module: { exports: {} }, Date: Time };
+    vm.runInNewContext(js, ctx);
+    return ctx.module.exports.PlaybackLog;
+  };
+  let saved = '';
+  const store = { getSync: () => saved, async put(_key, value) { saved = value; }, async flush() {} };
+  const log = open();
+  log.attach(store);
+  for (let i = 0; i < 150; i++) log.event('state-playing', i);
+  log.visibility(true);
+  log.progress(5000);
+  now += 5000; log.progress(10000);
+  now += 30000; log.progress(40000);
+  log.event('buffer-start', 40000);
+  await new Promise(setImmediate);
+  const restored = open();
+  restored.attach(store);
+  const report = restored.report();
+  assert.ok(report.includes('buffer-start at=40000ms'));
+  assert.equal(report.match(/decoder-progress/g).length, 2);
+  assert.equal(report.split('\n').length, 121);
+});

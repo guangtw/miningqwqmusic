@@ -1,3 +1,5 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import { PlaybackLog } from '../player/PlaybackLog';
 import { MemberRender } from '../player/MemberRender';
 import { common } from '@kit.AbilityKit';
 import { url } from '@kit.ArkTS';
@@ -159,6 +161,12 @@ struct Index {
           if (this.message) { Text(this.message).fontColor('#9A4029') }
           Button('保存').enabled(!this.saving).onClick(() => { this.save(this.draft); })
           if (this.site) { Button('清除地址并使用本地曲库').enabled(!this.saving).onClick(() => { this.save(''); }) }
+          Button('复制播放诊断').onClick(() => {
+            const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, PlaybackLog.report());
+            pasteboard.getSystemPasteboard().setData(data)
+              .then(() => { this.message = '播放诊断已复制'; })
+              .catch(() => { this.message = '复制失败，请重试'; });
+          })
           Button('取消').enabled(!this.saving).onClick(() => { this.editing = false; })
         }.width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center).backgroundColor($r('app.color.settings_background'))
       }

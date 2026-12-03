@@ -84,7 +84,8 @@ audio.preload = 'auto';
 audio.volume = 0.5;
 // The APK can be backgrounded between play() and its promise settling. Start its
 // decoder at the user's volume, without waiting for a WebView timer to unmute it.
-const androidClient = detectVisitor().inClient === 'android';
+const client = detectVisitor().inClient;
+const androidClient = client === 'android';
 const canFade = !androidClient && audio.volume === 0.5;
 
 // ---- 淡入淡出 ----
@@ -634,6 +635,10 @@ async function resolveAndPlay(
       if (!signal.aborted && pendingLoad && needsIndexedMedia(audio, pendingLoad.position / 1000)) {
         await waitForMedia(audio, seekableUrl(src), signal);
       }
+      if (client === 'windows' && !signal.aborted && pendingLoad && intendedPlaying &&
+          'growing' in src && src.growing && sessionFlac.test(src.url) && audio.src.endsWith('.flac')) {
+        await bufferWindowsMining(audio, pendingLoad.position / 1000, signal);
+      }
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
     const needsResume = pendingLoad.position > 0;
@@ -1109,6 +1114,36 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, me
     el.src = url;
     if (replacing) el.load();
     if (el.readyState >= (metadataOnly ? 1 : 3) && (!replacing || el.currentSrc === el.src)) ready();
+  });
+}
+
+// A progressive FLAC can emit canplay with a fraction of a second of audio in WebView2.
+function bufferWindowsMining(el: HTMLAudioElement, position: number, signal: AbortSignal) {
+  const enough = () => {
+    const ranges = el.buffered;
+    if (!ranges || !intendedPlaying || !pendingLoad || pendingLoad.position / 1000 !== position) return true;
+    const end = Math.min(Number.isFinite(el.duration) ? el.duration : Infinity, position + 4);
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= position + 0.05 && ranges.end(i) >= end - 0.05) return true;
+    }
+    return false;
+  };
+  if (signal.aborted || enough()) return;
+  return new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      el.removeEventListener('progress', progress);
+      el.removeEventListener('error', fail);
+      signal.removeEventListener('abort', cancel);
+      if (error) reject(error); else resolve();
+    };
+    const cancel = () => finish();
+    const progress = () => { if (enough()) finish(); };
+    const fail = () => finish(new Error('这台设备暂时无法播放本曲的 Mining 音频。'));
+    const timer = setTimeout(finish, 4000);
+    el.addEventListener('progress', progress);
+    el.addEventListener('error', fail);
+    signal.addEventListener('abort', cancel, { once: true });
   });
 }
 

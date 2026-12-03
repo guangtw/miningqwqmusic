@@ -85,6 +85,8 @@ class Job {
   readers = 0;
   lastUsed = Date.now();
   firstRead = 0;
+  // A native player can close its Range request and play the buffered data for minutes.
+  bufferedUntil = 0;
   playClock = 0;
   waveReaders = 0;
   audioStart = Infinity;
@@ -223,7 +225,7 @@ async function resolveRecording(ticket: Ticket) {
       const now = Date.now();
       for (const t of worker.tickets) if (t.until <= now) drop(t);
       if (now - worker.created > MAX_AGE || (!worker.done && now - worker.created > worker.frames / 48 + 120_000) ||
-          (worker.cacheUntil <= now && !worker.readers && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 60_000)) dispose(worker);
+          (worker.cacheUntil <= now && worker.bufferedUntil <= now && !worker.readers && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 60_000)) dispose(worker);
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
@@ -315,15 +317,29 @@ export async function openSessionMining(request: Request, id: string, key: strin
     return spool!.read(buffer, offset, Math.min(length, Math.max(0, job.waveWritten - position)), position);
   }
   if (wave) job.waveReaders++;
+  const mediaFile = spool ? { read: readWave } : pcm?.file ?? { read: readFlac };
+  let deliveredEnd = 0;
   return { size: spool ? 44 + job.frames * 6 : pcm?.size ?? (job.done ? job.written : undefined),
     async complete() {
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;
     },
     deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
-    file: spool ? { read: readWave } : pcm?.file ?? { read: readFlac },
+    file: {
+      async read(buffer: Buffer, offset: number, length: number, position: number) {
+        const result = await mediaFile.read(buffer, offset, length, position);
+        if (result.bytesRead) deliveredEnd = Math.max(deliveredEnd, position + result.bytesRead);
+        return result;
+      }
+    },
     async release() {
       job.readers--; job.lastUsed = Date.now(); reader.abort();
+      if (deliveredEnd > 1024) {
+        // FLAC has variable-sized frames. Its duration bounds the buffered audio;
+        // PCM has exactly 288 bytes per millisecond. HEAD and header probes stay idle.
+        const ms = wave ? Math.max(0, deliveredEnd - 44) / 288 : job.frames / 48;
+        job.bufferedUntil = Math.max(job.bufferedUntil, Math.min(ticket.until, job.lastUsed + ms + 15000));
+      }
       if (wave) job.waveReaders--;
       if (pcm) await pcm.close();
     } };

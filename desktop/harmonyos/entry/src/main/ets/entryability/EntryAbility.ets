@@ -1,3 +1,5 @@
+import { PlaybackLog } from '../player/PlaybackLog';
+import { preferences } from '@kit.ArkData';
 import { SystemSession } from '../player/SystemSession';
 import { UIAbility } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
@@ -19,11 +21,12 @@ export default class EntryAbility extends UIAbility {
     } catch { console.warn('无法更新窗口安全区'); }
   };
 
-  onDestroy(): void { SystemSession.releaseAbility(this.context); }
+  onDestroy(): void { PlaybackLog.event('ability-destroy'); SystemSession.releaseAbility(this.context); }
 
-  onForeground(): void { this.updateInsets(); }
+  onForeground(): void { PlaybackLog.visibility(false); this.updateInsets(); }
 
   onBackground(): void {
+    PlaybackLog.visibility(true);
     webview.WebCookieManager.saveCookieAsync().catch(() => console.warn('后台保存网页会话失败'));
   }
 
@@ -33,6 +36,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
+    try { PlaybackLog.attach(preferences.getPreferencesSync(this.context, { name: 'playback-diagnostics' })); }
+    catch { /* Keep the in-memory report if local preferences are unavailable. */ }
     try {
       const main = stage.getMainWindowSync();
       this.main = main;

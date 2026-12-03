@@ -1,3 +1,5 @@
+import { PlaybackLog } from './PlaybackLog';
+import type { BusinessError } from '@kit.BasicServicesKit';
 import type { QueueAudio } from './LiveMemberAudio';
 import { webview } from '@kit.ArkWeb';
 import { audio } from '@kit.AudioKit';
@@ -11,6 +13,8 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
   private localFile?: fs.File;
   private released: boolean = false;
   private wantsPlay: boolean = false;
+  private focusPaused: boolean = false;
+  private nextSessionUpdate: number = 0;
   private lastPosition: number = 0;
   private pendingSeek: number = -1;
   private seekingMs: number = -1;
@@ -54,12 +58,17 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
       return;
     }
     this.player = player;
-    player.on('error', () => this.fail());
+    PlaybackLog.event(source.includes('/mining/') ? 'decoder-mining' : 'decoder-ordinary');
+    player.on('error', (err: BusinessError) => {
+      if (!this.released) PlaybackLog.event('decoder-error code=' + err.code, this.lastPosition);
+      this.fail();
+    });
     player.on('bufferingUpdate', (kind: media.BufferingInfoType) => {
       if (this.released) return;
       if (kind === media.BufferingInfoType.BUFFERING_START) this.buffering = true;
       else if (kind === media.BufferingInfoType.BUFFERING_END) this.buffering = false;
       else return;
+      PlaybackLog.event(this.buffering ? 'buffer-start' : 'buffer-end', this.lastPosition);
       if (this.wantsPlay && player.state === 'playing')
         this.update(true, player.currentTime, player.duration, this.buffering);
     });
@@ -67,6 +76,11 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
       if (!this.released && this.seekingMs < 0 && this.pendingSeek < 0 && Number.isFinite(ms) && ms >= 0) {
         this.lastPosition = ms;
         this.handler.handleTimeUpdate(ms / 1000);
+        if (this.wantsPlay && !this.focusPaused && player.state === 'playing' && Date.now() >= this.nextSessionUpdate) {
+          this.nextSessionUpdate = Date.now() + 5000;
+          PlaybackLog.progress(ms);
+          this.update(true, ms, player.duration, this.buffering);
+        }
       }
     });
     player.on('seekDone', (ms: number) => {
@@ -100,11 +114,20 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
       if (starting) this.play();
     });
     player.on('audioInterrupt', (event: audio.InterruptEvent) => {
-      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
-        event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) this.pause();
+      if (this.released) return;
+      PlaybackLog.event('focus hint=' + event.hintType + ' force=' + event.forceType + ' type=' + event.eventType, this.lastPosition);
+      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) this.pause();
+      else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE && this.wantsPlay) {
+        this.focusPaused = true;
+        if (player.state === 'playing') player.pause().catch(() => this.fail());
+      } else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME && this.focusPaused) {
+        this.focusPaused = false;
+        if (this.wantsPlay) this.play();
+      }
     });
     player.on('stateChange', async (state: media.AVPlayerState) => {
       if (this.released) return;
+      PlaybackLog.event('state-' + state, this.lastPosition);
       if (state === 'initialized') {
         player.audioRendererInfo = { usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0 };
         player.prepare().catch(() => this.fail());
@@ -123,8 +146,8 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
         const playing = state === 'playing';
         this.handler.handleStatusChanged(playing ? webview.PlaybackStatus.PLAYING : webview.PlaybackStatus.PAUSED);
         this.update(playing, player.currentTime, player.duration, this.buffering);
-        if (playing && !this.wantsPlay) this.pause();
-        if (!playing && this.wantsPlay) this.play();
+        if (playing && (!this.wantsPlay || this.focusPaused)) player.pause().catch(() => this.fail());
+        if (!playing && this.wantsPlay && !this.focusPaused) this.play();
       } else if (state === 'completed') {
         this.wantsPlay = false;
         this.update(false, player.duration, player.duration);
@@ -168,11 +191,13 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
 
   play(): void {
     this.wantsPlay = true;
-    if (this.handoffPosition || this.pendingSeek >= 0 || this.seekingMs >= 0) return;
+    if (this.released || this.focusPaused || this.handoffPosition || this.pendingSeek >= 0 || this.seekingMs >= 0) return;
     if (this.ready() && this.player?.state !== 'playing') this.player?.play().catch(() => this.fail());
   }
 
   pause(): void {
+    if (this.wantsPlay) PlaybackLog.event('pause-request', this.lastPosition);
+    this.focusPaused = false;
     this.wantsPlay = false;
     if (this.player?.state === 'playing') this.player.pause().catch(() => this.fail());
   }
@@ -230,6 +255,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
   release(): void {
     if (this.released) return;
     this.released = true;
+    PlaybackLog.event('decoder-release', this.lastPosition);
     if (this.player) {
       this.player.release().catch(() => console.warn('音频释放失败')).finally(() => this.closeFile());
     } else {

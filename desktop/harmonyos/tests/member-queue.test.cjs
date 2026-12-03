@@ -143,7 +143,7 @@ test('removing and recreating the trusted web surface retains the native session
   let stops = 0;
   const commands = [];
   class Member { active(){return true;} command(action){commands.push(action);} take(){stops++;} }
-  const ctx = {module:{exports:{}}, require:k => k === './MemberQueue' ? {MemberQueue:Member} : {}};
+  const ctx = {module:{exports:{}}, require:k => k === './MemberQueue' ? {MemberQueue:Member} : { PlaybackLog: { event() {} } }};
   vm.runInNewContext(transformSync(source, {format:'cjs', loader:'ts'}).code, ctx);
   const { SystemSession } = ctx.module.exports;
   const ability = {}, old = {}, next = {};
@@ -175,7 +175,7 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
       async stopBackgroundRunning() { stops++; },
     } },
   };
-  const ctx = { module: { exports: {} }, require: k => dependencies[k] || {},
+  const ctx = { module: { exports: {} }, require: k => dependencies[k] || { PlaybackLog: { event() {} } },
     setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); } };
   vm.runInNewContext(transformSync(source, {format: 'cjs', loader: 'ts'}).code, ctx);
   const session = new ctx.module.exports.SystemSession({}, {}, false);
@@ -200,7 +200,8 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
   await session.work;
   assert.equal(stops, 1);
   assert.deepEqual(states, ['playing', 'paused', 'buffering', 'paused']);
-  session.member.active = () => true;
+  // The cloud player owns an AVPlayer directly; there is no member queue.
+  session.nativePlayback = true;
   session.context = { abilityInfo: { name: 'EntryAbility' } };
   dependencies['@kit.BackgroundTasksKit'].backgroundTaskManager.getAllContinuousTasks = async () => [];
   session.update(true, 8100, 20000, true);
@@ -422,7 +423,7 @@ test('Harmony system lyrics follow the measured cursor, pause, backward seek and
     '@kit.BasicServicesKit': { deviceInfo },
     '@kit.AVSessionKit': { avSession: { PlaybackState: {} } },
   };
-  const ctx = { module: { exports: {} }, require: k => kits[k] || {}, setTimeout, clearTimeout };
+  const ctx = { module: { exports: {} }, require: k => kits[k] || { PlaybackLog: { event() {} } }, setTimeout, clearTimeout };
   vm.runInNewContext(transformSync(source, { format: 'cjs', loader: 'ts' }).code, ctx);
   const session = new ctx.module.exports.SystemSession({}, {});
   const card = [];

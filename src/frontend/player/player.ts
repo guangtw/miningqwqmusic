@@ -280,9 +280,23 @@ function miningSelected() {
     && settings.sound === 'mining' && settings.quality === 'hires';
 }
 
+const sessionFlac = /^\/api\/music\/track\/\d+\/mining\/session-[0-9a-f]{64}\.flac$/;
+
+// The progressive response has no final byte count. A native decoder can play
+// it immediately, but may clamp seeks to zero until it opens a finite resource.
+function needsIndexedMedia(el: HTMLAudioElement, position: number) {
+  const url = el.getAttribute('src');
+  if (!url || !sessionFlac.test(url) || position <= 0) return false;
+  const ranges = el.seekable;
+  for (let i = 0; i < ranges.length; i++) {
+    if (position >= ranges.start(i) && position <= ranges.end(i)) return false;
+  }
+  return true;
+}
+
 function releaseCloudSource() {
-  const url = audio.getAttribute('src');
-  if (url && /^\/api\/music\/track\/\d+\/mining\/session-[0-9a-f]{64}\.flac$/.test(url)) {
+  const url = audio.getAttribute('src')?.split('?')[0];
+  if (url && sessionFlac.test(url)) {
     void fetch(url, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
   }
 }
@@ -611,7 +625,11 @@ async function resolveAndPlay(
     await silenced;
     if (token !== loadToken || !pendingLoad) return;
     if (mining) {
-      await waitForMedia(audio, src.url, signal);
+      const indexed = pendingLoad.position > 0 && sessionFlac.test(src.url);
+      await waitForMedia(audio, indexed ? src.url + '?indexed=1' : src.url, signal);
+      if (!signal.aborted && pendingLoad && needsIndexedMedia(audio, pendingLoad.position / 1000)) {
+        await waitForMedia(audio, src.url + '?indexed=1', signal);
+      }
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
     const at = pendingLoad.position;
@@ -846,7 +864,11 @@ export function seek(ms: number) {
   const position = Math.max(0, ms);
   trace?.('seek-request', position);
   if (pendingLoad?.id === track.id) pendingLoad.position = position;
-  else if (loaded?.id === track.id) audio.currentTime = position / 1000;
+  else if (loaded?.id === track.id) {
+    if (loaded.mining && needsIndexedMedia(audio, position / 1000)) {
+      void resolveAndPlay(get().index, { resumeAt: position, autoplay: isPlaybackIntended() });
+    } else audio.currentTime = position / 1000;
+  }
   else return;
   if (remoteTarget) remoteTarget = null;
   set({ position });
@@ -906,6 +928,10 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
   if (s.index !== r.index) set({ index: r.index });
   if (Math.abs(audio.currentTime * 1000 - r.positionMs) > 1500) {
     trace?.('room-align', r.positionMs);
+    if (loaded.mining && needsIndexedMedia(audio, r.positionMs / 1000)) {
+      void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: r.playing, remote: true });
+      return;
+    }
     audio.currentTime = r.positionMs / 1000;
     set({ position: r.positionMs });
   }
@@ -1061,12 +1087,14 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal) {
     const ready = () => finish();
     const failed = () => finish(new Error('这台设备暂时无法播放本曲的 Mining 音频。'));
     const aborted = () => finish(new DOMException('Aborted', 'AbortError'));
-    const timer = setTimeout(failed, 20_000);
+    const timer = setTimeout(failed, url.endsWith('?indexed=1') ? 45_000 : 20_000);
     el.addEventListener('canplay', ready);
     el.addEventListener('error', failed);
     signal.addEventListener('abort', aborted, { once: true });
+    const replacing = !!el.currentSrc;
     el.src = url;
-    if (el.readyState >= 3) ready();
+    if (replacing) el.load();
+    if (el.readyState >= 3 && (!replacing || el.currentSrc === el.src)) ready();
   });
 }
 
@@ -1107,6 +1135,10 @@ async function prepareSelection(pending?: PendingMining) {
     await waitForMedia(candidate, source.url, signal);
     if (signal.aborted || previous !== loaded || previous.id !== currentTrack()?.id) return;
     const positionNow = () => Math.min(source.durationMs, audio.currentTime * 1000);
+    if (needsIndexedMedia(candidate, positionNow() / 1000)) {
+      await waitForMedia(candidate, source.url + '?indexed=1', signal);
+      if (signal.aborted || previous !== loaded) return;
+    }
     candidate.currentTime = positionNow() / 1000;
     const starting = isPlaybackIntended();
     if (starting) await confirmStart(candidate, signal);

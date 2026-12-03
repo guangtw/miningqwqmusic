@@ -635,7 +635,7 @@ for (const shell of ['Harmony', 'Android']) {
     const flac = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=550:sample_rate=48000:duration=30',
       '-ac', '2', '-c:a', 'flac', '-f', 'flac', 'pipe:1']);
     flac.writeUInt32BE(1440000, 22);
-    await page.route('**' + url, route => {
+    await page.route('**' + url + '*', route => {
       const requested = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
       const start = Number(requested?.[1] ?? 0), end = Math.min(flac.length - 1, Number(requested?.[2] || flac.length - 1));
       return route.fulfill({ status: requested ? 206 : 200, headers: {
@@ -644,6 +644,14 @@ for (const shell of ['Harmony', 'Android']) {
       }, body: flac.subarray(start, end + 1) });
     });
     await page.addInitScript(shell => {
+      // Progressive FLAC can expose an empty seekable range until the final byte count is known.
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seekable')!;
+      if (shell === 'Harmony') Object.defineProperty(HTMLMediaElement.prototype, 'seekable', {
+        ...descriptor, get(this: HTMLMediaElement) {
+          if (/session-.*\.flac$/.test(this.src)) return { length: 0 };
+          return descriptor.get!.call(this);
+        },
+      });
       Reflect.set(window, shell === 'Harmony' ? 'recordStoreMedia' : 'MiningAndroid', {});
       Reflect.set(window, 'MiningMemberQueue', { version: 1, wetCache: true, start() { throw Error('Unexpected native queue'); },
         take() { throw Error('Unexpected native takeover'); }, stop() {} });
@@ -654,7 +662,7 @@ for (const shell of ['Harmony', 'Android']) {
     await systemAction(page, 'seekto', 5);
     await visibility(page, false);
     await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(5);
-    expect((await mediaState(page))?.url).toContain(url);
+    expect((await mediaState(page))?.url).toContain(url + (shell === 'Harmony' ? '?indexed=1' : ''));
     expect((await graphEvidence(page)).contexts).toBe(0);
     expect(log.localDSP).toEqual([]);
   });

@@ -65,21 +65,28 @@ function parseStream(raw: string, format: "lrc" | "yrc"): Stream {
   return { lines: lines.sort((a, b) => a.timeMs - b.timeMs), credits: [...credits.values()] };
 }
 
-function groupByText(lines: LyricLine[]) {
+function comparableText(text: string) {
+  return text.normalize("NFKC").toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/\p{P}/gu, mark => mark === "'" || mark === "-" ? mark : " ")
+    .replace(/\s+/g, " ")
+    .replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "")
+    .trim() || text;
+}
+
+function groupByText(lines: LyricLine[], key: (text: string) => string) {
   const groups = new Map<string, LyricLine[]>();
   for (const line of lines) {
-    const group = groups.get(line.text);
+    const text = key(line.text);
+    const group = groups.get(text);
     if (group) group.push(line);
-    else groups.set(line.text, [line]);
+    else groups.set(text, [line]);
   }
   return groups;
 }
 
-// Reconcile minor LRC timestamp differences only when one occurrence is identifiable
-// in each stream. A repeated refrain can have different timings each time.
-function uniqueNear(group: LyricLine[] | undefined, timeMs: number) {
+function uniqueNear(group: LyricLine[] | undefined, timeMs: number, windowMs: number) {
   if (!group) return;
-  const windowMs = 350;
   let lo = 0;
   let hi = group.length;
   while (lo < hi) {
@@ -91,16 +98,29 @@ function uniqueNear(group: LyricLine[] | undefined, timeMs: number) {
   if (found && found.timeMs <= timeMs + windowMs && !(group[lo + 1]?.timeMs <= timeMs + windowMs)) return found;
 }
 
+function findMatchingLine(lines: LyricLine[]) {
+  const exact = groupByText(lines, text => text);
+  const comparable = groupByText(lines, comparableText);
+  return ({ text, timeMs }: LyricLine) => {
+    const close = uniqueNear(exact.get(text), timeMs, 350);
+    if (close) return close;
+    const group = comparable.get(comparableText(text));
+    // Prefer the original window so nearby repeated lines can keep their own timings.
+    return uniqueNear(group, timeMs, 350) ?? uniqueNear(group, timeMs, 1000);
+  };
+}
+
 export function neteaseLyricTimeline(base: string, yrc: string) {
   const legacy = parseStream(base, "lrc");
   const retimed = new Map<number, number>();
   if (!yrc) return { lines: [...legacy.credits, ...legacy.lines], retimed };
   const timed = parseStream(yrc, "yrc");
-  const byYrcText = groupByText(timed.lines);
-  const byLrcText = groupByText(legacy.lines);
+  const findTimed = findMatchingLine(timed.lines);
+  const findLegacy = findMatchingLine(legacy.lines);
   const proposed = legacy.lines.map((line, i, original) => {
-    const candidate = uniqueNear(byYrcText.get(line.text), line.timeMs);
-    if (!candidate || uniqueNear(byLrcText.get(line.text), candidate.timeMs) !== line) return line;
+    const candidate = findTimed(line);
+    // Match in both directions so a repeated refrain cannot reuse a different occurrence.
+    if (!candidate || findLegacy(candidate) !== line) return line;
     const prev = original[i - 1]?.timeMs ?? -1;
     const next = original[i + 1]?.timeMs ?? Infinity;
     if (line.timeMs === prev || line.timeMs === next || candidate.timeMs <= prev || candidate.timeMs >= next) return line;

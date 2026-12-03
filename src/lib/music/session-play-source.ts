@@ -4,7 +4,7 @@ import type { PlayUnblockMode } from "@/src/types/music";
 
 // Reuse the highest-quality source just resolved for this listening session.
 export function miningSessionCookie(request: Request) {
-  return request.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => /^mqm_refresh_token=[^;\\s]+$/.test(s));
+  return request.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => /^mqm_refresh_token=[^;\s]+$/.test(s));
 }
 export function miningSessionOwner(cookie: string) {
   return createHash("sha256").update(cookie).digest("hex");

@@ -99,6 +99,7 @@ function stage() {
       if (fs.existsSync(source + '/node_modules') && lockHash(source + '/package-lock.json') === lockHash(target + '/package-lock.json')) {
         execFileSync('cp', ['-a', '--reflink=auto', source + '/node_modules', target + '/node_modules'], options);
       } else execFileSync(node, [npmCli, 'ci', '--include=dev'], options);
+      if (target === musicRelease) execFileSync(node, ['ops/mining-stream/build.mjs'], options);
       if (target === loginRelease) execFileSync(node, ['node_modules/prisma/build/index.js', 'generate'], options);
       execFileSync(node, [npmCli, 'run', 'build'], options);
       console.log('LINUX_BUILD_PASSED', target);
@@ -207,6 +208,14 @@ async function liveAccountQa(origin) {
   console.log('SMTP_RELEASE_CHECK', mailStatus);
   execFileSync(node, [path.join(packageDir, 'ops/verify-login-protection.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 90000 });
   execFileSync(node, [path.join(packageDir, 'ops/verify-account-session.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 150000 });
+  const streamFiles = ['src/lib/music/session-mining.ts', 'src/lib/music/mining-stream.ts', 'src/lib/music/mining-scheduler.ts',
+    'src/lib/music/mining-assets.ts', 'ops/mining-stream/stage.cpp', 'desktop/harmonyos/entry/src/main/cpp/FrozenStage.h',
+    'desktop/harmonyos/entry/src/main/cpp/StreamEq.h'];
+  if (streamFiles.some(file => !fs.existsSync(path.join(previousMusic, file)) ||
+      digest(path.join(previousMusic, file)) !== digest(path.join(musicRelease, file)))) {
+    execFileSync(node, [path.join(packageDir, 'ops/verify-mining-streams.cjs'), origin, loginRelease],
+      { stdio: 'inherit', timeout: 65000 });
+  }
   execFileSync(node, [path.join(packageDir, 'ops/verify-listen-session.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 90000 });
   execFileSync(node, [path.join(packageDir, 'ops/verify-membership-session.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 90000 });
   execFileSync(node, [path.join(packageDir, 'ops/verify-social-playlist-session.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 120000 });

@@ -1,0 +1,85 @@
+const { createHash, randomBytes, randomInt } = require('node:crypto');
+const { readFileSync, existsSync } = require('node:fs');
+const { spawn } = require('node:child_process');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+
+const [origin, loginRoot] = process.argv.slice(2);
+if (!/^https:\/\/echo\.miningqwq\.cn$|^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
+    !loginRoot?.startsWith('/www/wwwroot/miningqwqlogin-releases/')) throw Error('Explicit QA target required');
+const database = readFileSync(loginRoot + '/.env', 'utf8').match(/^DATABASE_URL=(.*)$/m)?.[1];
+if (!database) throw Error('QA database unavailable');
+process.env.DATABASE_URL = database.trim().replace(/^['"]|['"]$/g, '');
+const { PrismaClient } = require(loginRoot + '/node_modules/@prisma/client');
+const db = new PrismaClient();
+const users = [];
+const limit = AbortSignal.timeout(50_000);
+
+async function listener(id) {
+  const token = randomBytes(48).toString('base64url');
+  const expiresAt = new Date(Date.now() + 180000);
+  const email = 'mining-stream-' + randomBytes(10).toString('hex') + '@example.test';
+  const user = await db.user.create({ data: { email, passwordHash: 'unusable-test-password',
+    sessions: { create: { refreshTokenHash: createHash('sha256').update(token).digest('hex'), expiresAt } },
+    playbackAuthorization: { create: { source: 'manual', status: 'active', membershipKind: 'timed',
+      memberNumber: 1000000000 + randomInt(100000000), expiresAt } } }, select: { id: true, email: true } });
+  users.push(user);
+  return { id, cookie: 'mqm_refresh_token=' + token };
+}
+
+async function listen({ id, cookie }, start) {
+  const headers = { cookie };
+  const descriptor = await fetch(origin + '/api/music/track/' + id + '/mining?eq=1', { headers, signal: limit });
+  const { data } = await descriptor.json();
+  if (!descriptor.ok || data?.renderVersion !== 'mining-session-flac-v1' || !data.eq || data.trackId !== id) throw Error('Cloud selection failed for ' + id + ' (' + descriptor.status + ')');
+  const readyMs = Math.round(performance.now() - start);
+  const url = origin + data.url;
+  const stop = new AbortController();
+  const signal = AbortSignal.any([limit, stop.signal]);
+  const media = await fetch(url, { headers: { ...headers, range: 'bytes=0-' }, signal });
+  if (!media.ok || media.headers.get('content-type') !== 'audio/flac') throw Error('Missing FLAC response');
+  const codec = existsSync('/usr/local/libexec/mining-cloud/ffmpeg') ? '/usr/local/libexec/mining-cloud/ffmpeg' : 'ffmpeg';
+  const decoder = spawn(codec, ['-v', 'error', '-threads', '1', '-probesize', '32768', '-analyzeduration', '0',
+    '-f', 'flac', '-i', 'pipe:0', '-t', '5', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const finished = new Promise((resolve, reject) => { decoder.on('error', reject); decoder.on('close', c => c === 0 ? resolve() : reject(Error('Decoder failed'))); });
+  const feeding = pipeline(Readable.fromWeb(media.body), decoder.stdin).catch(() => {});
+  const cancel = () => decoder.kill();
+  limit.addEventListener('abort', cancel, { once: true });
+  let audibleMs = null, bytes = 0;
+  try {
+    for await (const pcm of decoder.stdout) {
+      bytes += pcm.length;
+      for (let i = 0; audibleMs === null && i + 1 < pcm.length; i += 2) {
+        if (Math.abs(pcm.readInt16LE(i)) >= 8) audibleMs = Math.round(performance.now() - start);
+      }
+    }
+    await finished;
+  } finally { stop.abort(); decoder.kill(); await feeding; limit.removeEventListener('abort', cancel); }
+  if (audibleMs === null || bytes !== 5 * 48000 * 4) throw Error('Missing audible five seconds for ' + id);
+  return { id, readyMs, audibleMs, decodedSeconds: bytes / 192000, url, cookie };
+}
+
+(async () => {
+  try {
+    const group = [];
+    for (const id of ['1926623288', '108485', '1365221826']) group.push(await listener(id));
+    const start = performance.now();
+    const results = await Promise.allSettled(group.map(user => listen(user, start)));
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        const { id, readyMs, audibleMs, decodedSeconds } = result.value;
+        console.log('MINING_FIRST_AUDIO', JSON.stringify({ id, readyMs, audibleMs, decodedSeconds }));
+      }
+    }
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    const first = results[0].value;
+    for (const headers of [{}, { cookie: group[1].cookie }]) {
+      const denied = await fetch(first.url, { method: 'HEAD', headers, signal: limit });
+      if (denied.status !== 404) throw Error('Audio crossed session boundary');
+    }
+    if (results.some(r => r.value.audibleMs > 8000)) throw Error('Three-listener cold start exceeded eight seconds');
+  } finally {
+    for (const { id, email } of users) await db.user.deleteMany({ where: { id, email } });
+    await db.$disconnect();
+  }
+})().catch(error => { console.error(error.message); process.exitCode = 1; });

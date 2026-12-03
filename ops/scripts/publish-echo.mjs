@@ -32,7 +32,7 @@ const available = (base, names) => names.filter(name => fs.existsSync(path.join(
 const configs = ['package.json', 'package-lock.json', 'next.config.mjs', 'next-env.d.ts', 'tsconfig.json', 'postcss.config.mjs', '.eslintrc.json'];
 const runtime = ['app', 'src', 'public', ...configs];
 // Only the music server launches the renderer, on an entitled cache miss.
-const musicRuntime = [...runtime, 'instrumentation.ts', 'ops/scripts/render-mining.mjs', 'ops/scripts/register-mining-master.mjs'];
+const musicRuntime = [...runtime, 'instrumentation.ts', 'ops/mining-stream', 'desktop/harmonyos/entry/src/main/cpp/FrozenStage.h', 'desktop/harmonyos/entry/src/main/cpp/StreamEq.h', 'ops/scripts/render-mining.mjs', 'ops/scripts/register-mining-master.mjs'];
 const loginRuntime = [...runtime, 'prisma/schema.prisma', 'prisma/migrations', 'scripts'];
 const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.config.ts'];
 const musicTestFixtures = [
@@ -153,7 +153,7 @@ function prepareRelease(musicCommit, loginCommit, base) {
   const manifest = newManifest(musicCommit, loginCommit);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-publish-'));
   console.log('Release:', manifest.id, '\nExact source:', musicCommit, loginCommit, '\nWork directory:', stage);
-  const helpers = ['deploy-echo.cjs', 'release-mail-check.cjs', 'account-migrations.cjs', 'music-source-config.cjs', 'music-egress.cjs', 'recording-match.cjs', 'verify-music-egress.cjs', 'verify-login-protection.cjs', 'verify-account-session.cjs', 'verify-listen-session.cjs', 'verify-membership-session.cjs', 'verify-social-playlist-session.cjs', 'install-client-downloads.cjs', 'sync-client-downloads.mjs', 'verify-client-downloads.cjs', 'run-echo-release.sh'];
+  const helpers = ['deploy-echo.cjs', 'release-mail-check.cjs', 'account-migrations.cjs', 'music-source-config.cjs', 'music-egress.cjs', 'recording-match.cjs', 'verify-music-egress.cjs', 'verify-login-protection.cjs', 'verify-account-session.cjs', 'verify-mining-streams.cjs', 'verify-listen-session.cjs', 'verify-membership-session.cjs', 'verify-social-playlist-session.cjs', 'install-client-downloads.cjs', 'sync-client-downloads.mjs', 'verify-client-downloads.cjs', 'run-echo-release.sh'];
   exportCommit(root, 'music', [...musicRuntime, ...checkFiles, ...musicTestFixtures, ...helpers.map(name => 'ops/scripts/' + name)], stage);
   const plan = testPlan(musicCommit, loginCommit, base);
   exportCommit(loginRoot, 'login', [...loginRuntime, ...(plan.account ? checkFiles : [])], stage);

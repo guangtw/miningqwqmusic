@@ -2,8 +2,6 @@
 // 构建时可用 VITE_* 环境变量覆盖其中几项（见 .env.example）。
 import { PLAY_QUALITY_LABELS, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { DiscoverItemType, PlayQualityLevel } from '../api/types';
-import { memberBridge } from '../player/memberBridge';
-import { androidNativeCapabilities } from '../player/androidNative';
 import { isAndroid, isIOS } from '../lib/device';
 
 const env = {
@@ -290,44 +288,14 @@ export const allQualities: QualityOption[] = PLAY_QUALITY_LEVELS.map((key) => ({
 export const qualities = allQualities.filter((q) => q.tier !== 'retired');
 export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
 
-// Deliver licensed, rendered media by default. A separate build can use client-side processing.
 export const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() ||
   /OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
-export const catalogPlayback = process.env.NEXT_PUBLIC_MINING_LIVE_DSP === '0' ||
-  (process.env.NEXT_PUBLIC_MINING_LIVE_DSP !== '1' && !mobilePlayback);
-// The picker becomes available when the installed shell has a compatible native background queue.
-export let miningAvailable = process.env.NODE_ENV !== 'production' &&
-  process.env.NEXT_PUBLIC_MINING_LAB === '1';
-const miningListeners = new Set<() => void>();
-export function subscribeMiningAvailability(listener: () => void) {
-  miningListeners.add(listener);
-  return () => { miningListeners.delete(listener); };
-}
-if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && typeof window !== 'undefined') {
-  const discover = async () => {
-    if (miningAvailable || window !== window.top || window.location.origin !== 'https://echo.miningqwq.cn') return;
-    const queue = memberBridge();
-    if (!queue) return;
-    // Harmony 0.1.10 exposes its wet queue after the native port handshake, separately from Android.
-    const shell = window as Window & { miningArkPcm?: boolean; recordStoreMedia?: { ownsNativeAudio?(): boolean } };
-    const harmony = shell.miningArkPcm === true && typeof shell.recordStoreMedia?.ownsNativeAudio === 'function'
-      && queue.wetCache === true;
-    if (!harmony) {
-      const caps = await androidNativeCapabilities();
-      if (!caps.nativePlayback || !caps.mining || !caps.backgroundQueue || queue !== memberBridge()) return;
-    }
-    if (miningAvailable) return;
-    miningAvailable = true;
-    miningListeners.forEach(listener => listener());
-  };
-  window.addEventListener('mining-offline-ready', discover);
-  void discover();
-}
+export const miningAvailable = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1';
 export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',
   tier: 'local' as const,
-  spec: catalogPlayback ? '云端渲染 · 48 kHz' : '本机实时声场',
+  spec: '云端声场 + 智能均衡',
   mark: { text: 'Mining', kind: 'mining' as const },
 };
 /** 音质面板里的一个选项：一档音源，或 Mining */
@@ -336,7 +304,7 @@ export type SoundChoice = PlayQualityLevel | 'mining';
 export const qualityTiers: { key: QualityTier; label: string; note: string }[] = [
   { key: 'standard', label: '常规', note: '省流量' },
   { key: 'lossless', label: '无损', note: '原汁原味' },
-  { key: 'local', label: catalogPlayback ? '云端声场' : '本机声场', note: catalogPlayback ? '播放已渲染的音频' : '使用当前播放音源' },
+  { key: 'local', label: '云端声场', note: '48 kHz' },
 ];
 
 export const defaultQuality: PlayQualityLevel = ((env.VITE_DEFAULT_QUALITY as PlayQualityLevel) || 'exhigh');

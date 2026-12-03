@@ -1,5 +1,5 @@
 import type { PlayQualityLevel } from '../api/types';
-import { defaultQuality, miningAvailable, subscribeMiningAvailability } from '../config/site';
+import { defaultQuality, miningAvailable } from '../config/site';
 import { readJSON, writeJSON } from './storage';
 
 export type Theme = 'paper' | 'night' | 'auto';
@@ -11,7 +11,7 @@ export interface Settings {
   quality: PlayQualityLevel;
   /** 原声，或云端 Mining 声场（只在 quality = hires 时生效） */
   sound: SoundMode;
-  /** 智能均衡独立开关，普通音频使用本机均衡，Mining 使用云端版本 */
+  /** 兼容旧存储。均衡现在随 Mining 云端声场启用 */
   eq: boolean;
   /** 用户主动从完整官方极高切换到更高音质后，跨歌曲保留解灰偏好。 */
   preferUnblock: boolean;
@@ -34,30 +34,22 @@ export function migrateSettings(raw: Partial<Settings>): Settings {
   if (RETIRED_QUALITIES.includes(s.quality)) s.quality = 'hires';
   if (s.sound !== 'mining' && s.sound !== 'original') s.sound = 'original';
   if (s.sound === 'mining' && s.quality !== 'hires') s.sound = 'original';
-  s.eq = s.eq === true;
+  if (!miningAvailable) s.sound = 'original';
+  s.eq = s.sound === 'mining';
   return s;
 }
 
-let preference = migrateSettings(readJSON<Partial<Settings>>(KEY, {}));
-const effectiveSettings = (): Settings => preference.sound === 'mining' && !miningAvailable
-  ? { ...preference, sound: 'original' } : preference;
-let current = effectiveSettings();
+let current = migrateSettings(readJSON<Partial<Settings>>(KEY, {}));
 const listeners = new Set<() => void>();
-
-subscribeMiningAvailability(() => {
-  if (current === preference) return;
-  current = effectiveSettings();
-  listeners.forEach(fn => fn());
-});
 
 export function getSettings(): Settings {
   return current;
 }
 
 export function updateSettings(patch: Partial<Settings>) {
-  preference = { ...preference, ...patch };
-  current = effectiveSettings();
-  writeJSON(KEY, preference);
+  current = { ...current, ...patch };
+  current.eq = current.sound === 'mining';
+  writeJSON(KEY, current);
   listeners.forEach((fn) => fn());
 }
 

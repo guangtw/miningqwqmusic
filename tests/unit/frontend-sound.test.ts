@@ -34,12 +34,12 @@ describe('frozen Mining DSP', () => {
 describe('settings migration', () => {
   it.each(['jyeffect', 'sky', 'dolby', 'jymaster'] as const)('restores a retired %s preference as Hi-Res original sound', quality => {
     const s = migrateSettings({ quality, eq: true });
-    expect(s).toMatchObject({ quality: 'hires', sound: 'original', eq: true });
+    expect(s).toMatchObject({ quality: 'hires', sound: 'original', eq: false });
   });
 
-  it('keeps EQ independent and only lets Mining ride on Hi-Res', () => {
-    expect(migrateSettings({ quality: 'hires', sound: 'mining' })).toMatchObject({ sound: 'mining', eq: false });
-    expect(migrateSettings({ quality: 'lossless', sound: 'mining', eq: true })).toMatchObject({ quality: 'lossless', sound: 'original', eq: true });
+  it('folds EQ into the cloud Mining preference', () => {
+    expect(migrateSettings({ quality: 'hires', sound: 'mining' })).toMatchObject({ sound: 'mining', eq: true });
+    expect(migrateSettings({ quality: 'lossless', sound: 'mining', eq: true })).toMatchObject({ quality: 'lossless', sound: 'original', eq: false });
     expect(migrateSettings({ quality: 'exhigh' })).toMatchObject({ sound: 'original', eq: false });
   });
 });
@@ -56,12 +56,10 @@ describe('sound status', () => {
     expect(describeSound(true, true, 'unavailable')).toMatchObject({ tone: 'warn', retry: true });
   });
   it('reports the decoder that remains audible during an unfinished or failed selection', () => {
-    const ordinary = { loaded: true, miningEq: null, ordinaryEq: true, eqFailure: null };
-    expect(describeSound(false, true, 'idle', ordinary)).toMatchObject({ tone: 'on', retry: false });
-    expect(describeSound(true, true, 'resolving', ordinary).text).toContain('本机智能均衡');
-    expect(describeSound(true, true, 'unavailable', { ...ordinary, ordinaryEq: false }).text).toContain('普通音质');
-    expect(describeSound(true, false, 'unavailable', { ...ordinary, ordinaryEq: false, miningEq: true }).text)
-      .toContain('带智能均衡的 Mining');
+    const ordinary = { loaded: true, miningEq: null };
+    expect(describeSound(false, true, 'idle', ordinary)).toMatchObject({ tone: 'plain', retry: false });
+    expect(describeSound(true, true, 'resolving', ordinary).text).toContain('保留当前播放');
+    expect(describeSound(true, true, 'unavailable', ordinary)).toMatchObject({ retry: true });
   });
 
 });

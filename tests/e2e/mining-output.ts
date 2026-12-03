@@ -120,12 +120,12 @@ export function mediaState(page: Page) {
   });
 }
 
-export function systemAction(page: Page, action: MediaSessionAction) {
-  return page.evaluate((action) => {
+export function systemAction(page: Page, action: MediaSessionAction, seekTime?: number) {
+  return page.evaluate(({ action, seekTime }) => {
     const handler = (window as unknown as ProbeWindow).systemActions.get(action);
     if (!handler) throw new Error(`Missing Media Session action ${action}`);
-    handler({ action });
-  }, action);
+    handler({ action, seekTime });
+  }, { action, seekTime });
 }
 
 export function visibility(page: Page, hidden: boolean) {

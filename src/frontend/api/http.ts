@@ -28,6 +28,7 @@ export interface RequestInitEx {
   token?: string | null;
   signal?: AbortSignal;
   sameOrigin?: boolean;
+  miningPlayer?: string;
 }
 
 const hasCjk = (s: string) => /[一-鿿]/.test(s);
@@ -72,6 +73,7 @@ export async function requestResponse<T>(urlPath: string, init: RequestInitEx = 
   const url = `${base}${urlPath}${qs.size ? `?${qs}` : ''}`;
 
   const headers = new Headers();
+  if (init.miningPlayer) headers.set("x-mining-player", init.miningPlayer);
   if (init.token) headers.set('authorization', `Bearer ${init.token}`);
   // FormData（上传头像）让浏览器自己带 multipart 边界
   const form = init.body instanceof FormData;

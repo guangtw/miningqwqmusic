@@ -1,0 +1,261 @@
+import { createHash, randomBytes } from "node:crypto";
+import { open, unlink, statfs, type FileHandle } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { once, EventEmitter } from "node:events";
+import { accountServiceUrl } from "@/src/lib/account-service";
+import type { PlayUnblockMode } from "@/src/types/music";
+import { officialAudioHttpsUrl } from "./offline-audio";
+import { runMusicRequest } from "./request-context";
+import { getPlaySource } from "./service";
+import { renderStream, streamGeometry } from "./mining-stream";
+import { MiningScheduler } from "./mining-scheduler";
+
+const MAX_BYTES = 1200 * 1024 ** 2;
+const MAX_AGE = 20 * 60_000;
+const unavailable = () => Error("Mining stream unavailable");
+
+// Additional providers used by the ordinary resolver. Never accept a media URL from the listener.
+function mediaAddress(value: string) {
+  const official = officialAudioHttpsUrl(value);
+  if (official) return official;
+  let url: URL;
+  try { url = new URL(value); } catch { return; }
+  const providers = [".kuwo.cn", ".kugou.com", ".kgimg.com", ".music.tc.qq.com", ".qqmusic.qq.com"];
+  if (!["http:", "https:"].includes(url.protocol) || url.port || url.hash || url.username || url.password ||
+      !providers.some(domain => url.hostname.endsWith(domain))) return;
+  url.protocol = "https:";
+  return url.href;
+}
+
+async function fetchRecording(initial: string, signal: AbortSignal) {
+  let address = initial;
+  for (let hop = 0; hop < 4; hop++) {
+    const response = await fetch(address, { redirect: "manual", cache: "no-store", signal });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    await response.body?.cancel();
+    const location = response.headers.get("location");
+    const next = location && mediaAddress(new URL(location, address).href);
+    if (!next) throw unavailable();
+    address = next;
+  }
+  throw unavailable();
+}
+
+async function session(request: Request) {
+  const cookie = request.headers.get("cookie")?.split(";").map(s => s.trim())
+    .find(s => /^mqm_refresh_token=[^;\s]+$/.test(s));
+  if (!cookie) throw unavailable();
+  const response = await fetch(accountServiceUrl(["auth", "session"]), {
+    headers: { cookie }, redirect: "error", cache: "no-store",
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)])
+  });
+  if (!response.ok) { await response.body?.cancel(); throw unavailable(); }
+  const body = await response.json();
+  const grant = body?.data?.playbackAuthorization;
+  const until = grant?.expiresAt == null ? Infinity : Date.parse(grant.expiresAt);
+  if (body?.code !== 0 || grant?.enabled !== true || grant.status !== "active" || !(until > Date.now())) throw unavailable();
+  return { owner: createHash("sha256").update(cookie).digest("hex"), version: grant.version as number, until };
+}
+
+type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode;
+  controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
+class Job {
+  readonly controller = new AbortController();
+  readonly events = new EventEmitter().setMaxListeners(64);
+  readonly created = Date.now();
+  readonly tickets = new Set<Ticket>();
+  file?: FileHandle;
+  written = 0;
+  reserved = 0;
+  readers = 0;
+  lastUsed = Date.now();
+  firstRead = 0;
+  lengthRequested = false;
+  audioStart = Infinity;
+  done = false;
+  constructor(readonly identity: string, readonly frames: number) {}
+}
+type Pool = { jobs: Map<string, Job>; tickets: Map<string, Ticket>; scheduler: MiningScheduler };
+const shared = globalThis as typeof globalThis & { __miningStreams?: Pool };
+const pool: Pool = shared.__miningStreams ??= { jobs: new Map(), tickets: new Map(), scheduler: new MiningScheduler(3) };
+
+function drop(ticket: Ticket) {
+  pool.tickets.delete(ticket.key);
+  ticket.controller.abort();
+  const job = ticket.job;
+  if (!job) return;
+  job.tickets.delete(ticket);
+  if (!job.tickets.size) dispose(job);
+}
+function dispose(job: Job) {
+  if (job.controller.signal.aborted) return;
+  job.controller.abort();
+  pool.jobs.delete(job.identity);
+  for (const ticket of job.tickets) { pool.tickets.delete(ticket.key); ticket.controller.abort(); }
+  job.tickets.clear();
+  job.events.emit("progress");
+  void job.file?.close().catch(() => {});
+}
+async function reserve(job: Job, bytes: number) {
+  const disk = await statfs(tmpdir());
+  job.controller.signal.throwIfAborted();
+  const used = [...pool.jobs.values()].reduce((sum, item) => sum + item.reserved, 0);
+  if (used + bytes > MAX_BYTES || disk.bavail * disk.bsize < MAX_BYTES + 512 * 1024 ** 2) throw unavailable();
+  job.reserved = bytes;
+  const name = path.join(tmpdir(), "mining-stream-" + randomBytes(24).toString("hex"));
+  const file = await open(name, "wx+", 0o600);
+  try {
+    // An anonymous Linux inode is reclaimed even if the worker exits abnormally.
+    await unlink(name);
+    job.controller.signal.throwIfAborted();
+    job.file = file;
+  } catch (error) { await file.close(); throw error; }
+}
+async function render(job: Job, url: string, maxBytes: number) {
+  const { signal } = job.controller;
+  await reserve(job, maxBytes);
+  const response = await fetchRecording(url, signal);
+  let prefix: Buffer = Buffer.alloc(0);
+  await renderStream(response, job.frames, signal, async bytes => {
+    signal.throwIfAborted();
+    if (job.written + bytes.length > maxBytes) throw unavailable();
+    await job.file!.writeFile(bytes);
+    job.written += bytes.length;
+    if (!Number.isFinite(job.audioStart)) {
+      prefix = Buffer.concat([prefix, bytes]);
+      let pos = 4;
+      while (pos + 4 <= prefix.length) {
+        const last = !!(prefix[pos] & 128);
+        pos += 4 + prefix.readUIntBE(pos + 1, 3);
+        if (last) { job.audioStart = pos; prefix = Buffer.alloc(0); break; }
+      }
+      if (prefix.length > 256 * 1024) throw unavailable();
+    }
+    job.events.emit("progress");
+  }, async processed => {
+    const lead = () => processed / 48000 - (job.firstRead ? (Date.now() - job.firstRead) / 1000 : 0);
+    // Leave CPU for a new listener once concurrent streams have enough audio in reserve.
+    // Length-dependent seeks can finish at spare capacity without deferring a cold start.
+    while (!job.lengthRequested && lead() > 25 && [...pool.jobs.values()].filter(j => !j.done).length >= 3) {
+      await delay(250, undefined, { signal });
+    }
+    return pool.scheduler.acquire(lead, signal);
+  });
+  if (job.written <= job.audioStart) throw unavailable();
+  job.done = true;
+  job.reserved = job.written;
+  job.events.emit("progress");
+}
+async function resolveRecording(ticket: Ticket) {
+  const signal = ticket.controller.signal;
+  const request = new Request("https://mining.invalid/play-url", { signal });
+  const source = await runMusicRequest(request, async () => {
+    const selected = await getPlaySource(ticket.id, { level: "hires", unblockMode: ticket.mode });
+    if (mediaAddress(selected.url) || ticket.mode === "force_off") return selected;
+    return getPlaySource(ticket.id, { level: "hires", unblockMode: "force_off" });
+  });
+  signal.throwIfAborted();
+  const url = mediaAddress(source.url);
+  if (!url || source.trackId !== ticket.id || source.preview !== false || source.restrictionReason ||
+      !["primary", "unblock"].includes(source.resolvedVia ?? "") || !["free", "vip"].includes(source.access ?? "") ||
+      !source.durationMs) throw unavailable();
+  const { frames, maxBytes } = streamGeometry(source.durationMs);
+  ticket.until = Math.min(ticket.until, source.expiresAt ? Date.parse(source.expiresAt) : Infinity,
+    Date.now() + (source.ttlSeconds ?? MAX_AGE / 1000) * 1000);
+  if (!(ticket.until > Date.now())) throw unavailable();
+  // Each listener resolved this exact HTTPS rendition independently under their own grant.
+  const identity = createHash("sha256").update(JSON.stringify([ticket.id, url, frames])).digest("hex");
+  let job = pool.jobs.get(identity);
+  if (!job) {
+    if (pool.jobs.size >= 15) throw unavailable();
+    job = new Job(identity, frames);
+    pool.jobs.set(identity, job);
+    const worker = job;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      for (const t of worker.tickets) if (t.until <= now) drop(t);
+      if (now - worker.created > MAX_AGE || (!worker.done && now - worker.created > worker.frames / 48 + 120_000) ||
+          (!worker.firstRead && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 30_000)) dispose(worker);
+    }, 1000);
+    timer.unref();
+    worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    void render(job, url, maxBytes).catch(() => dispose(worker));
+  }
+  ticket.job = job;
+  job.tickets.add(ticket);
+  return job;
+}
+
+export async function prepareSessionMining(request: Request, id: string, mode: PlayUnblockMode) {
+  if (!/^[1-9]\d{0,19}$/.test(id)) throw unavailable();
+  const grant = await session(request);
+  const player = request.headers.get("x-mining-player") ?? "default";
+  if (!/^(default|[a-f0-9-]{36})$/.test(player)) throw unavailable();
+  const owned = [...pool.tickets.values()].filter(t => t.owner === grant.owner && t.player === player);
+  let ticket = owned.find(t => t.id === id && t.mode === mode && t.version === grant.version && t.until > Date.now());
+  if (!ticket) {
+    for (const previous of owned) drop(previous);
+    if (pool.tickets.size >= 32) throw unavailable();
+    const current: Ticket = { ...grant, id, mode, player, until: Math.min(grant.until, Date.now() + MAX_AGE),
+      key: randomBytes(32).toString("hex"), waiters: 0, controller: new AbortController(),
+      prepared: Promise.resolve().then(() => resolveRecording(current)) };
+    pool.tickets.set(current.key, current);
+    ticket = current;
+  }
+  const current = ticket;
+  current.waiters++;
+  const signal = AbortSignal.any([request.signal, current.controller.signal, AbortSignal.timeout(40_000)]);
+  const stop = () => { if (current.waiters === 1 && !current.job?.firstRead) drop(current); };
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const job = await current.prepared;
+    signal.throwIfAborted();
+    while (job.written <= job.audioStart) await once(job.events, "progress", { signal });
+    job.lastUsed = Date.now();
+    return { trackId: id, eq: true, audience: "playback-authorized", preview: false, frames: job.frames,
+      sampleRate: 48000, durationMs: job.frames / 48, renderVersion: "mining-session-flac-v1",
+      expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
+  } catch (error) {
+    if (!current.job || current.waiters === 1 && !current.job.firstRead) drop(current);
+    throw error;
+  } finally {
+    current.waiters--;
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+export async function openSessionMining(request: Request, id: string, key: string) {
+  const ticket = pool.tickets.get(key);
+  if (!ticket?.job || ticket.id !== id) throw unavailable();
+  const grant = await session(request);
+  const job = ticket.job;
+  if (ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.until <= Date.now() ||
+      ticket.controller.signal.aborted || job.readers >= 32) throw unavailable();
+  const reader = new AbortController();
+  const signal = AbortSignal.any([request.signal, reader.signal, ticket.controller.signal]);
+  job.readers++;
+  job.lastUsed = Date.now();
+  job.firstRead ||= job.lastUsed;
+  return { size: job.done ? job.written : undefined,
+    async complete() {
+      job.lengthRequested = true;
+      while (!job.done) await once(job.events, "progress", { signal });
+      return job.written;
+    },
+    deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
+    file: { async read(buffer: Buffer, offset: number, length: number, position: number) {
+      signal.throwIfAborted();
+      while (!job.done && job.written <= position) await once(job.events, "progress", { signal });
+      job.lastUsed = Date.now();
+      if (position >= job.written) return { bytesRead: 0 };
+      return job.file!.read(buffer, offset, Math.min(job.written - position, length), position);
+    } },
+    async release() { job.readers--; job.lastUsed = Date.now(); reader.abort(); } };
+}
+
+export async function releaseSessionMining(request: Request, id: string, key: string) {
+  const ticket = pool.tickets.get(key);
+  if (ticket?.id === id && (await session(request)).owner === ticket.owner) drop(ticket);
+}

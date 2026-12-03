@@ -1,4 +1,3 @@
-import { catalogPlayback } from '../config/site';
 import { useBackClose } from '../lib/backstack';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -11,8 +10,7 @@ import { useStore } from '../lib/store';
 import { audioSource, currentTrack, playerStore, setQuality, setSound } from '../player/player';
 import { QualityMark } from './QualityMark';
 import { QualityPicker } from './QualityPicker';
-import { EqSwitch, SoundStatus } from './SoundControls';
-import { soundStore } from '../player/sound/engine';
+import { SoundStatus } from './SoundControls';
 import { SourceRecovery } from './SourceRecovery';
 
 const optionOf = qualityOf;
@@ -38,7 +36,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   const { mounted, state } = usePresence(open, 200);
   const chosen = useSyncExternalStore(subscribeSettings, () => getSettings().quality, () => getSettings().quality);
   const choice = useSyncExternalStore(subscribeSettings, () => choiceOf(getSettings()), () => choiceOf(getSettings()));
-  const level = useStore(playerStore, (s) => s.nativeEq === null ? s.level : s.nativeLevel);
+  const level = useStore(playerStore, (s) => s.level);
   const loading = useStore(playerStore, (s) => s.loading);
   const mining = useStore(playerStore, (s) => s.mining);
   const track = useStore(playerStore, (s) => currentTrack(s));
@@ -105,10 +103,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   }, [open, place]);
 
   // 实际档位只认后端这次播放响应报的；正在放却没报档位时如实说「未确认」，不拿请求值顶替
-  const nativeEq = useStore(playerStore, (s) => s.nativeEq);
   const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);
-  const localEq = useStore(soundStore, (s) => s.dsp === 'on' && s.eq);
-  const ordinaryEq = nativeEq ?? localEq;
   const actual = !!audioSource();
   const miningChosen = choice === 'mining';
   const unconfirmed = activeMiningEq === null && actual && !!track && !loading && !level;
@@ -128,14 +123,14 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
         onClick={() => setOpen(!open)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`音质：${actualLabel}${ordinaryEq || activeMiningEq === true ? '，智能均衡' : ''}`}
+        aria-label={`音质：${actualLabel}${activeMiningEq === true ? '，智能均衡' : ''}`}
         title={downgraded ? `已选「${optionOf(chosen).label}」，实际「${actualLabel}」` : '音质'}
       >
         {plate && <span className="q-plate-label mono">音质</span>}
         <span className="swap-icon" key={shown.key}>
           <QualityMark option={shown} withLabel={shown.mark?.kind === 'sq' || shown.mark?.kind === 'spatial'} />
         </span>
-        {(ordinaryEq || activeMiningEq === true) && <span className="q-chip-dsp mono">均衡</span>}
+        {(activeMiningEq === true) && <span className="q-chip-dsp mono">均衡</span>}
       </button>
 
       {mounted &&
@@ -165,7 +160,6 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
               actualLevel={level}
               miningNote={mining === 'unavailable' ? '本曲暂不可用' : null}
             />
-            <EqSwitch compact />
             <SoundStatus />
             <SourceRecovery variant="panel" />
             <p className="q-foot">
@@ -173,7 +167,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
                 ? `你选的是「${optionOf(chosen).label}」，账号权限或音源不够，这首实际是「${shown.label}」。`
                 : unconfirmed
                   ? '这次播放没有报回实际音源档，所以标为「源档未确认」。'
-                  : catalogPlayback ? 'Mining 播放已在云端渲染的音频。' : `Mining 在本机处理。当前音源：${level ? optionOf(level).label : '源档未确认'}。`}
+                  : 'Mining 声场和智能均衡由服务器一并处理。'}
             </p>
           </div>,
           document.body,

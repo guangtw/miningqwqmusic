@@ -92,7 +92,7 @@ async function switchToPendingMining() {
   expect(original.src).toBe('https://audio.example.test/one');
   expect(original.paused).toBe(false);
   expect(player.playerStore.get()).toMatchObject({ playing: true, activeMiningEq: null, level: 'hires' });
-  return { player, original, finish: () => resolve(result(track.id, false)), fail: () => reject(new Error('Unavailable')) };
+  return { player, original, finish: () => resolve(result(track.id, true)), fail: () => reject(new Error('Unavailable')) };
 }
 
 it.each(['player', 'system', 'room'])('keeps a %s pause and exact seek to zero while the Mining address is pending', async action => {
@@ -106,9 +106,9 @@ it.each(['player', 'system', 'room'])('keeps a %s pause and exact seek to zero w
   expect(original.paused).toBe(true);
   finish();
   await settle();
-  const audio = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  const audio = FakeAudio.elements.find(el => el.src === result(track.id, true).url)!;
   expect(audio.currentTime).toBe(0);
-  expect(audio.src).toBe(result(track.id, false).url);
+  expect(audio.src).toBe(result(track.id, true).url);
   expect(audio.paused).toBe(true);
   expect(player.playerStore.get()).toMatchObject({ playing: false, position: 0, mining: 'ready' });
 });
@@ -119,7 +119,7 @@ it('honors a resume while the new address is pending', async () => {
   actions.get('play')!();
   finish();
   await settle();
-  const audio = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  const audio = FakeAudio.elements.find(el => el.src === result(track.id, true).url)!;
   expect(original.paused).toBe(true);
   expect(audio.currentTime).toBe(40);
   expect(audio.paused).toBe(false);
@@ -147,7 +147,7 @@ it('keeps the next track after an older Mining response arrives', async () => {
   await settle();
   finish();
   await settle();
-  const audio = FakeAudio.elements.find(el => el.src === result(second.id, false).url)!;
+  const audio = FakeAudio.elements.find(el => el.src === result(second.id, true).url)!;
   expect(player.audioSource()).toBe(audio.src);
   expect(audio.currentTime).toBe(0);
   expect(audio.paused).toBe(false);
@@ -163,7 +163,7 @@ it('uses the live ordinary cursor at canplay, including the time spent preloadin
   FakeAudio.blockMining = true;
   finish();
   await settle();
-  const candidate = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  const candidate = FakeAudio.elements.find(el => el.src === result(track.id, true).url)!;
   expect(candidate).toBeDefined();
   expect(candidate.paused).toBe(true);
   expect(original.paused).toBe(false);
@@ -176,7 +176,7 @@ it('uses the live ordinary cursor at canplay, including the time spent preloadin
   expect(original.paused).toBe(true);
   expect(candidate.paused).toBe(false);
   expect(candidate.currentTime).toBe(47.125);
-  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: false, level: null });
+  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: true, level: null });
 });
 
 it.each(['metadata', 'media'])('retains ordinary audio at its actual quality when Mining %s preparation fails', async phase => {
@@ -188,7 +188,7 @@ it.each(['metadata', 'media'])('retains ordinary audio at its actual quality whe
     FakeAudio.blockMining = true;
     finish();
     await settle();
-    const candidate = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+    const candidate = FakeAudio.elements.find(el => el.src === result(track.id, true).url)!;
     candidate.dispatchEvent(new Event('error'));
   }
   await settle();
@@ -206,7 +206,7 @@ it('ignores a late canplay after cancelling a partially loaded Mining asset', as
   FakeAudio.blockMining = true;
   finish();
   await settle();
-  const candidate = FakeAudio.elements.find(el => el.src === result(track.id, false).url)!;
+  const candidate = FakeAudio.elements.find(el => el.src === result(track.id, true).url)!;
   expect(candidate).toBeDefined();
   original.currentTime = 44;
   player.setSound('original');
@@ -227,7 +227,7 @@ it('stops a failed ordinary decoder during preparation and finishes on the selec
   finish();
   await settle();
   expect(sources.original).toHaveBeenCalledTimes(1);
-  expect(player.audioSource()).toBe(result(track.id, false).url);
+  expect(player.audioSource()).toBe(result(track.id, true).url);
   expect(player.audioTime()).toBe(52375);
-  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: false, level: null, playing: true });
+  expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: true, level: null, playing: true });
 });

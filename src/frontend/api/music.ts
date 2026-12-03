@@ -25,6 +25,7 @@ import type {
 } from './types';
 
 const p = api.paths;
+let miningPlayer: string | undefined;
 
 interface MiningSource {
   trackId: string;
@@ -35,6 +36,7 @@ interface MiningSource {
   sampleRate: number;
   durationMs: number;
   renderVersion: string;
+  expiresAt?: string;
   audience?: 'public' | 'playback-authorized';
 }
 
@@ -50,7 +52,7 @@ function waitToPoll(ms: number, signal: AbortSignal) {
   });
 }
 
-async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promise<MiningSource> {
+async function miningSource(id: string, eq: boolean, signal: AbortSignal, unblockMode: PlayUnblockMode = 'auto'): Promise<MiningSource> {
   const endpoint = path(p.mining, { id });
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -60,10 +62,11 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promi
   const deadline = Date.now() + timeoutMs;
   const timer = setTimeout(cancel, timeoutMs);
   try {
+    miningPlayer ??= globalThis.crypto?.randomUUID?.();
     while (!controller.signal.aborted) {
       if (Date.now() >= deadline) { cancel(); break; }
       const { status, data: src } = await requestResponse<MiningSource | { state: 'preparing'; retryAfterMs: number }>(
-        endpoint, { query: { eq: Number(eq) }, signal: controller.signal, sameOrigin: true },
+        endpoint, { query: { eq: Number(eq), ...(unblockMode === 'auto' ? {} : { unblockMode }) }, signal: controller.signal, sameOrigin: true, miningPlayer },
       );
       if (controller.signal.aborted) break;
       if (!src || typeof src !== 'object') throw new Error('本曲的 Mining 音频信息不完整。');
@@ -72,13 +75,15 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal): Promi
         await waitToPoll(Math.min(5000, Math.max(500, src.retryAfterMs)), controller.signal);
         continue;
       }
-      const prefix = `${endpoint}/${Number(eq)}-`;
+      const sessionStream = 'renderVersion' in src && src.renderVersion === 'mining-session-flac-v1';
+      const filename = sessionStream ? /^[a-f0-9]{64}\.flac$/ : /^[a-f0-9]{64}\.wav$/;
+      const prefix = `${endpoint}/${sessionStream ? 'session' : Number(eq)}-`;
       if (status !== 200 || !('trackId' in src) || src.trackId !== id || src.eq !== eq || src.preview !== false || src.sampleRate !== 48000
         || !Number.isSafeInteger(src.frames) || src.frames <= 0 || !Number.isFinite(src.durationMs)
         || src.durationMs !== src.frames * 1000 / src.sampleRate
         || (src.audience !== undefined && src.audience !== 'public' && src.audience !== 'playback-authorized')
-        || src.renderVersion !== 'mining-b-48k-v1' || typeof src.url !== 'string'
-        || !src.url.startsWith(prefix) || !/^[a-f0-9]{64}\.wav$/.test(src.url.slice(prefix.length))) {
+        || (sessionStream ? !eq || src.audience !== 'playback-authorized' : src.renderVersion !== 'mining-b-48k-v1') || typeof src.url !== 'string'
+        || !src.url.startsWith(prefix) || !filename.test(src.url.slice(prefix.length))) {
         throw new Error('本曲的 Mining 音频信息不完整。');
       }
       return src;

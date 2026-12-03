@@ -73,6 +73,8 @@ export type PlaySource = {
   preview: boolean;
   level?: PlayQualityLevel;
   offline?: OfflineAudioSource;
+  /** Duration of the resolved full recording, in milliseconds. */
+  durationMs?: number;
   /** The returned level is a request fallback, not confirmed source metadata. */
   levelInferred?: true;
   requestedLevel?: PlayQualityLevel;

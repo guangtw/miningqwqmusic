@@ -89,9 +89,8 @@ test('the stage quality menu wakes with the controls and opens by pointer', asyn
     await chip.click();
   }
   const menu = page.getByRole('dialog', { name: '音质' });
-  await expect(menu.getByRole('switch', { name: '智能均衡' })).toBeVisible();
-  await menu.getByRole('switch', { name: '智能均衡' }).click();
-  await expect(menu.getByRole('switch', { name: '智能均衡' })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('radio', { name: /Mining 声场/ })).toBeVisible();
+  await expect(menu.getByRole('switch', { name: '智能均衡' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(stage).toBeVisible();

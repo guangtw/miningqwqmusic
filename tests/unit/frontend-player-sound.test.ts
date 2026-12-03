@@ -80,7 +80,6 @@ it.each([false, true])('Hi-Res keeps its source and authorization path with save
   expect(FakeAudio.all).toHaveLength(1);
   expect(audio().src).toContain('101.flac');
   expect(audio().paused).toBe(false);
-  player.setEq(!eq);
   await settle();
   expect(sources.original).toHaveBeenCalledTimes(1);
   expect(sources.mining).not.toHaveBeenCalled();
@@ -89,10 +88,10 @@ it.each([false, true])('Hi-Res keeps its source and authorization path with save
 it.each([false, true])('plays only the requested Mining asset with EQ=%s and no Web Audio API', async eq => {
   const player = await start('mining', eq);
   expect(FakeAudio.all).toHaveLength(1);
-  expect(audio().src).toBe(assetUrl(track.id, eq));
+  expect(audio().src).toBe(assetUrl(track.id, true));
   expect(audio().crossOrigin).toBeNull();
   expect(audio().paused).toBe(false);
-  expect(sources.mining).toHaveBeenCalledExactlyOnceWith(track.id, eq, expect.any(AbortSignal));
+  expect(sources.mining).toHaveBeenCalledExactlyOnceWith(track.id, true, expect.any(AbortSignal), 'auto');
   expect(sources.original).not.toHaveBeenCalled();
   expect(player.playerStore.get()).toMatchObject({ playing: true, mining: 'ready', level: null });
 });
@@ -116,19 +115,17 @@ it('recovers a failed cloud decoder through the normal resolver', async () => {
   expect(sources.original).toHaveBeenCalledTimes(1);
 });
 
-it('switches Mining EQ at the current position and preserves the paused state', async () => {
-  const player = await start('mining', true);
+it('keeps the paused cursor when switching from original to cloud Mining', async () => {
+  const player = await start('original', true);
   player.seek(17000);
   player.toggle();
   await settle();
-  player.setEq(false);
+  player.setSound('mining');
   await settle();
-  const next = FakeAudio.all.find(el => el.src === assetUrl(track.id, false))!;
+  const next = FakeAudio.all.find(el => el.src === assetUrl(track.id, true))!;
   expect(player.audioSource()).toBe(next.src);
   expect(next.currentTime).toBe(17);
   expect(next.paused).toBe(true);
-  expect(sources.mining).toHaveBeenCalledTimes(2);
-  expect(sources.original).not.toHaveBeenCalled();
 });
 
 it('preserves the Mining EQ preference when explicitly choosing an ordinary quality', async () => {
@@ -136,7 +133,7 @@ it('preserves the Mining EQ preference when explicitly choosing an ordinary qual
   player.setQuality('lossless');
   await settle();
   const { getSettings } = await import('@/src/frontend/lib/settings');
-  expect(getSettings()).toMatchObject({ quality: 'lossless', sound: 'original', eq: true });
+  expect(getSettings()).toMatchObject({ quality: 'lossless', sound: 'original', eq: false });
   expect(sources.original).toHaveBeenLastCalledWith(track.id, 'lossless', undefined, expect.any(AbortSignal), 'auto');
   player.setSound('mining');
   await settle();
@@ -159,7 +156,7 @@ it('waits for an explicit retry after a Mining failure despite repeated room pro
   player.retrySound();
   await settle();
   expect(sources.mining).toHaveBeenCalledTimes(2);
-  expect(player.audioSource()).toBe(assetUrl(track.id, false));
+  expect(player.audioSource()).toBe(assetUrl(track.id, true));
 });
 
 it('discards a pending ordinary source when authorization changes while paused', async () => {
@@ -184,33 +181,12 @@ it('discards a pending ordinary source when authorization changes while paused',
   expect(audio().paused).toBe(false);
 });
 
-it('restores EQ on an ordinary source and keeps both Mining variants on plain decoders', async () => {
+it('keeps a legacy ordinary EQ preference on the plain decoder', async () => {
   dsp.dspSupported.mockReturnValue(true);
-  const player = await start('original', true);
-  expect(dsp.attach).toHaveBeenCalledTimes(1);
-  const processed = dsp.attach.mock.calls[0][0] as FakeAudio;
-  expect(processed.crossOrigin).toBe('anonymous');
-  expect(processed.src).toBe('https://cdn.example.test/101.flac');
-  expect(processed.paused).toBe(false);
-  expect(sources.mining).not.toHaveBeenCalled();
-  expect(dsp.resume).toHaveBeenCalled();
-  const resumes = dsp.resume.mock.calls.length;
-  player.setSound('mining');
-  await settle();
-  for (const eq of [true, false]) {
-    player.setEq(eq);
-    await settle();
-    expect(player.playerStore.get()).toMatchObject({ mining: 'ready', activeMiningEq: eq, level: null });
-    expect(processed.paused).toBe(true);
-    const decoder = FakeAudio.all.find(el => el.src === assetUrl(track.id, eq))!;
-    expect(decoder).toBeDefined();
-    expect(decoder).not.toBe(processed);
-    expect(decoder.paused).toBe(false);
-    expect(decoder.crossOrigin).toBeNull();
-  }
-  expect(dsp.attach).toHaveBeenCalledTimes(1);
-  expect(dsp.resume).toHaveBeenCalledTimes(resumes);
-  expect(sources.original).toHaveBeenCalledTimes(1);
+  await start('original', true);
+  expect(audio().paused).toBe(false);
+  expect(audio().crossOrigin).toBeNull();
+  expect(dsp.attach).not.toHaveBeenCalled();
 });
 
 it('uses the ordinary decoder for Mining even on a Web Audio capable device', async () => {
@@ -219,23 +195,6 @@ it('uses the ordinary decoder for Mining even on a Web Audio capable device', as
   expect(player.audioSource()).toBe(assetUrl(track.id, true));
   expect(dsp.attach).not.toHaveBeenCalled();
   expect(dsp.resume).not.toHaveBeenCalled();
-  expect(sources.original).not.toHaveBeenCalled();
-});
-
-it('keeps the audible Mining EQ variant identified during a failed change to the other variant', async () => {
-  const player = await start('mining', true);
-  const previous = audio();
-  let fail!: (reason: Error) => void;
-  sources.mining.mockReturnValueOnce(new Promise((_done, reject) => { fail = reject; }));
-  player.setEq(false);
-  await settle();
-  expect(previous.paused).toBe(false);
-  expect(player.playerStore.get()).toMatchObject({ mining: 'resolving', activeMiningEq: true, playing: true });
-  fail(new Error('This variant is unavailable'));
-  await settle();
-  expect(player.audioSource()).toBe(assetUrl(track.id, true));
-  expect(previous.paused).toBe(false);
-  expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', activeMiningEq: true, playing: true });
   expect(sources.original).not.toHaveBeenCalled();
 });
 
@@ -260,23 +219,6 @@ it('invalidates the active ordinary URL and an in-flight Mining lookup when auth
   expect(player.audioSource()).toContain('101.flac');
   expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: true, activeMiningEq: null });
   expect(sources.original).toHaveBeenCalledTimes(2);
-});
-
-it('recovers the ordinary source at its last position when its EQ decoder lacks CORS permission', async () => {
-  dsp.dspSupported.mockReturnValue(true);
-  const player = await start('original', true);
-  const processed = dsp.attach.mock.calls[0][0] as FakeAudio;
-  processed.currentTime = 21.375;
-  processed.dispatchEvent(new Event('error'));
-  await settle();
-  const direct = FakeAudio.all.find(el => el !== processed && !el.paused)!;
-  expect(direct.src).toBe('https://cdn.example.test/101.flac');
-  expect(direct.currentTime).toBe(21.375);
-  expect(processed.paused).toBe(true);
-  expect(dsp.markBypassed).toHaveBeenCalledWith('cors');
-  expect(sources.original).toHaveBeenCalledTimes(1);
-  expect(sources.mining).not.toHaveBeenCalled();
-  expect(player.playerStore.get()).toMatchObject({ activeMiningEq: null, mining: 'idle', playing: true });
 });
 
 it.each(['public', 'playback-authorized'] as const)('respects a prepared %s asset after an entitlement change', async audience => {

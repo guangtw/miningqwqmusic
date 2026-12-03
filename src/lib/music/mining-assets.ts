@@ -1,3 +1,5 @@
+import { openSessionMining, prepareSessionMining } from "./session-mining";
+import { toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { openCatalogFile, privateCatalogRoot } from "./mining-files";
@@ -125,6 +127,13 @@ export async function miningSource(request: Request, id: string, eqParam: string
     budget.active++;
     reserved = true;
     const eq = eqParam === "1";
+    if (eq && !process.env.MINING_MASTER_DIR && !process.env.MINING_RENDER_DIR) {
+      const mode = toPlayUnblockMode(new URL(request.url).searchParams.get("unblockMode")) ?? "auto";
+      const data = await prepareSessionMining(request, id, mode);
+      const response = success(data, traceId);
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    }
     let result: { frames: number; sha256: string; audience: "public" | "playback-authorized" };
     if (process.env.MINING_MASTER_DIR) {
       const allowed = await authorizeMaster(request, id);
@@ -220,21 +229,32 @@ export async function miningAudio(request: Request, id: string, name: string) {
     release();
   }
   try {
-    const match = /^([01])-([0-9a-f]{64})\.wav$/.exec(name);
+    const match = /^([01]|session)-([0-9a-f]{64})\.(wav|flac)$/.exec(name);
     if (!match) throw unavailable();
-    const asset = await openAudio(request, id, match[1] === "1", match[2]);
+    const sessionAudio = match[1] === "session";
+    if (sessionAudio !== (match[3] === "flac")) throw unavailable();
+    const asset = sessionAudio ? await openSessionMining(request, id, match[2]) : await openAudio(request, id, match[1] === "1", match[2]);
     closeAsset = asset.release;
     retentionSignal = asset.retentionSignal;
     retentionSignal?.throwIfAborted();
     if (Date.now() >= asset.deadline()) throw unavailable();
-    const size = asset.size;
+    let size = asset.size;
     const etag = '"' + match[2] + '"';
     const ifRange = request.headers.get("if-range");
     const range = !ifRange || ifRange === etag ? request.headers.get("range") : null;
-    let start = 0, end = size - 1;
+    // A progressive FLAC GET can start before its final byte count is known.
+    // A seek that needs a final offset waits for the same continuous rendering.
+    if (size === undefined && "complete" in asset && range && !/^bytes=0-(?:1)?$/i.test(range)) size = await asset.complete();
+    let start = 0, end = size === undefined ? Infinity : size - 1;
     headers.set("Accept-Ranges", "bytes");
     headers.set("ETag", etag);
-    if (range !== null) {
+    let partial = false;
+    if (size === undefined && range?.toLowerCase() === "bytes=0-1") {
+      end = 1;
+      headers.set("Content-Range", "bytes 0-1/*");
+      partial = true;
+    } else if (range !== null && size !== undefined) {
+      partial = true;
       const interval = byteRange(range, size);
       if (!interval) {
         headers.set("Content-Range", "bytes */" + size);
@@ -243,9 +263,10 @@ export async function miningAudio(request: Request, id: string, name: string) {
       [start, end] = interval;
       headers.set("Content-Range", "bytes " + start + "-" + end + "/" + size);
     }
-    headers.set("Content-Type", "audio/wav");
-    headers.set("Content-Length", String(end - start + 1));
-    const status = range === null ? 200 : 206;
+    headers.set("Content-Type", sessionAudio ? "audio/flac" : "audio/wav");
+    headers.set("X-Accel-Buffering", "no");
+    if (Number.isFinite(end)) headers.set("Content-Length", String(end - start + 1));
+    const status = partial ? 206 : 200;
     if (request.method === "HEAD") return new Response(null, { status, headers });
     request.signal.throwIfAborted();
     // One bounded chunk per pull. Stop on client disconnect, response-body
@@ -271,6 +292,7 @@ export async function miningAudio(request: Request, id: string, name: string) {
           const block = Buffer.allocUnsafe(Math.min(BLOCK, end - start + 1));
           const { bytesRead } = await asset.file.read(block, 0, block.length, start);
           if (released) return;
+          if (!bytesRead && end === Infinity) { c.close(); release(); return; }
           if (!bytesRead || Date.now() >= asset.deadline()) throw unavailable();
           start += bytesRead;
           idleTimer?.refresh();

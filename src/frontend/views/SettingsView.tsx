@@ -1,4 +1,3 @@
-import { catalogPlayback } from '../config/site';
 import { deviceLibrary } from '../lib/deviceLibrary';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { music } from '../api';
@@ -8,7 +7,7 @@ import { PlatformGlyph } from '../components/PlatformGlyph';
 import { OfflineCacheField } from '../components/OfflineCacheField';
 import { QualityPicker } from '../components/QualityPicker';
 import { choiceOf, pickChoice } from '../components/QualityMenu';
-import { EqSwitch, SoundStatus } from '../components/SoundControls';
+import { SoundStatus } from '../components/SoundControls';
 import { playerStore } from '../player/player';
 import { authStore } from '../lib/account';
 import { isNativeClient } from '../lib/clientDownloads';
@@ -71,10 +70,9 @@ export function SettingsPanel() {
               <div>
                 <div className="qp-standalone">
                   <QualityPicker value={choiceOf(s)} onPick={pickChoice} miningNote={mining === 'unavailable' ? '本曲暂不可用' : null} />
-                  <EqSwitch />
                   <SoundStatus />
                 </div>
-                <p className="help">切换音质后从当前位置继续。{catalogPlayback ? 'Mining 使用本曲的云端音频。' : 'Mining 在本机处理当前音源，沿用原有播放权限。'}</p>
+                <p className="help">切换音质后从当前位置继续。Mining 声场和智能均衡由服务器一并处理。</p>
               </div>
             </div>
             <SourceField />

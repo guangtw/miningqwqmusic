@@ -87,7 +87,6 @@ it('uses a selected saved file offline, seeks and bypasses local sound processin
   expect(player.playerStore.get()).toMatchObject({ playing: true, level: 'exhigh' });
   player.seek(4300);
   expect(player.audioTime()).toBe(4300);
-  player.setEq(true);
   player.retrySound();
   expect(player.playerStore.get().mining).toBe('idle');
   expect(f.mining).not.toHaveBeenCalled();
@@ -158,7 +157,7 @@ it('keeps a live Mining request away from cache and verified original lookup', a
   Media.current.dispatchEvent(new Event('playing'));
   expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true });
   expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
-  expect(f.mining).toHaveBeenCalledExactlyOnceWith(track.id, false, expect.anything());
+  expect(f.mining).toHaveBeenCalledExactlyOnceWith(track.id, true, expect.anything(), 'auto');
   expect(f.source).not.toHaveBeenCalled();
   expect(f.find).not.toHaveBeenCalled();
   expect(f.start).not.toHaveBeenCalled();

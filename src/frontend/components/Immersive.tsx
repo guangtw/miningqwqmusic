@@ -9,7 +9,6 @@ import { useFrame } from '../lib/motion';
 import { DEFAULT_TINT, peekTint, tintOf } from '../lib/palette';
 import { motionEnabled, updateSettings } from '../lib/settings';
 import { useStore } from '../lib/store';
-import { spectrumTap } from '../player/sound/engine';
 import { audioTime, currentTrack, jumpTo, next, playerStore, prev, toggle } from '../player/player';
 import { uiStore } from '../player/ui';
 import { HeartButton } from './HeartButton';
@@ -162,7 +161,7 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
       try {
         stage = new mod.ImmersiveStage(host, {
           read,
-          tap: spectrumTap,
+          tap: () => null,
           onPlayIndex: (i) => jumpTo(i),
           onDoubleTap: () => handlers.current.toggleFullscreen(),
           onActivity: () => handlers.current.wake(),

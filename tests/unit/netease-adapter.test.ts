@@ -507,6 +507,42 @@ describe("NeteaseLikeAdapter mapping", () => {
     ]);
   });
 
+  it("maps one YRC line onto several LRC fragments at the original word boundaries", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:02.25]等你，\n[00:03.35]回来\n[00:05.00]下一段" },
+      yrc: { lyric: "[2000,2100](2000,200,0)等(2200,400,0)你(2600,0,0)，(3150,160,0)回(3310,790,0)来" },
+      tlyric: { lyric: "[00:02.25]I wait for you\n[00:03.35]to return" }
+    }));
+
+    const lyric = await adapter.getTrackLyric("44");
+    expect(lyric.lines).toEqual([
+      { timeMs: 2000, text: "等你，", words: [
+        { startMs: 2000, endMs: 2200, text: "等" }, { startMs: 2200, endMs: 2600, text: "你" },
+        { startMs: 2600, endMs: 2600, text: "，" }
+      ] },
+      { timeMs: 3150, text: "回来", words: [
+        { startMs: 3150, endMs: 3310, text: "回" }, { startMs: 3310, endMs: 4100, text: "来" }
+      ] },
+      { timeMs: 5000, text: "下一段" }
+    ]);
+    expect(lyric.translatedLines).toEqual([
+      { timeMs: 2000, text: "I wait for you" }, { timeMs: 3150, text: "to return" }
+    ]);
+  });
+
+  it("does not invent a new word boundary or accept an incomplete split lyric", async () => {
+    const adapter = createAdapter();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      lrc: { lyric: "[00:01.00]一\n[00:01.30]二\n[00:03.00]三\n[00:03.80]其他" },
+      yrc: { lyric: "[1000,800](1000,800,0)一二\n[3000,900](3000,200,0)三(3750,100,0)四" }
+    }));
+    expect((await adapter.getTrackLyric("44")).lines).toEqual([
+      { timeMs: 1000, text: "一" }, { timeMs: 1300, text: "二" },
+      { timeMs: 3000, text: "三" }, { timeMs: 3800, text: "其他" }
+    ]);
+  });
+
   it("reads YRC-only lyrics and their companions while preserving spaces inside words", async () => {
     const adapter = createAdapter();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({

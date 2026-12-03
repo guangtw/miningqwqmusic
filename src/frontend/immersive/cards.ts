@@ -118,7 +118,7 @@ export class UpNextCards {
         if (card.gone) return;
         const tex = new THREE.CanvasTexture(canvas);
         tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = 4;
+        tex.anisotropy = 8;
         mat.map = tex;
         mat.needsUpdate = true;
       });

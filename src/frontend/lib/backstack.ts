@@ -84,6 +84,16 @@ export function dropLayer(id: number) {
 
 export const hasLayer = (id: number) => layers.some((l) => l.id === id);
 
+/** 把压在 id 上面的浮层都退掉（走历史记录），退完再执行 then；id 自己不动。上面没有浮层就直接 then */
+export function popAbove(id: number, then: () => void) {
+  const at = layers.findIndex((l) => l.id === id);
+  if (at < 0 || at === layers.length - 1) {
+    then();
+    return;
+  }
+  popLayer(layers[at + 1].id, then);
+}
+
 /** 关掉最上面那层全屏浮层（走历史记录，和系统返回一样）；没有浮层返回 false */
 export function closeTopLayer(): boolean {
   const top = layers[layers.length - 1];

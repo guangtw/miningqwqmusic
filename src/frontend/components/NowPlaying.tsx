@@ -9,7 +9,7 @@ import { useBakedArt } from '../lib/bakedArt';
 import { activeLineIndex, canUseWordTiming, displayLines, isUnsynced, splitCredits } from '../lib/lrc';
 import { tweenScroll, useFrame, useMedia } from '../lib/motion';
 import { heartStore, startHeartbeat, stopHeartbeat } from '../lib/heartMode';
-import { getSettings, motionEnabled, subscribeSettings, updateSettings } from '../lib/settings';
+import { getSettings, motionEnabled, subscribeSettings } from '../lib/settings';
 import { openShare } from '../lib/share';
 import { tintVars, useTint } from '../lib/palette';
 import { href, navigate } from '../lib/router';
@@ -24,6 +24,7 @@ import { Immersive } from './Immersive';
 import { Icon } from './Icon';
 import { LyricText, paintLyricProgress } from './LyricText';
 import { LinerNotes } from './LinerNotes';
+import { ModeSwitch } from './ModeSwitch';
 import { toggleNowPlaying } from './PlayerBar';
 import { PopMenu } from './PopMenu';
 import { QualityMenu } from './QualityMenu';
@@ -282,9 +283,7 @@ export function NowPlaying() {
           </span>
         )}
         <span className="np-head-tools">
-          {!localOnly && <button className="btn ghost np-to-stage" onClick={() => updateSettings({ npMode: 'immersive' })} title="切换到沉浸播放">
-            <Icon name="pulse" /> 沉浸
-          </button>}
+          {!localOnly && <ModeSwitch cover={track ? sized(coverOf(track), 96) : undefined} />}
           <button className="btn ghost" onClick={close}>
             收起 <Icon name="down" />
           </button>

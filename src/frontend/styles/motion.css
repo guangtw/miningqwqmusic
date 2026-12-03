@@ -34,6 +34,20 @@ html[data-vt='theme']::view-transition-new(root) {
   animation: fade-in 0.45s var(--ease-soft) both;
 }
 
+/* 沉浸 ⇄ 普通：同一块面板换个样子，平级——不滑不推，旧的稍微放大、失焦淡出，新的从微微缩着的地方清晰起来 */
+html[data-vt='np-mode']::view-transition-old(np-panel) {
+  animation: vt-mode-out 0.42s var(--ease-soft) both;
+}
+html[data-vt='np-mode']::view-transition-new(np-panel) {
+  animation: vt-mode-in 0.62s var(--ease-out) 0.04s both;
+}
+@keyframes vt-mode-out {
+  to { opacity: 0; transform: scale(1.025); filter: blur(6px); }
+}
+@keyframes vt-mode-in {
+  from { opacity: 0; transform: scale(0.985); filter: blur(4px); }
+}
+
 /* 换页：旧页轻轻上浮淡出，新页从下方浮上来 */
 html[data-vt='page']::view-transition-old(page) {
   animation: vt-page-out 0.22s var(--ease-soft) both;

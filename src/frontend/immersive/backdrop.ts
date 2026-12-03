@@ -1,28 +1,14 @@
 import * as THREE from 'three';
 
 /**
- * 场景的纵深：
- * - 天空：按视线方向算的渐变，整片带封面色相，封面背后一团柔光，远处一道很淡的地平线；
- *   转动视角时天空跟着视线走，不是贴在屏幕上的图。
- * - 地面：一片整齐的点阵地形，缓坡起伏，往地平线退进雾里；
- *   封面点阵正下方被它的颜色照亮，低频沿地面往观众这边推出缓浪。
+ * 场景的纵深：背景从封面里长出来。
+ * - 空间：封面左上、右上、左下、右下四块的颜色化成四团很大、很柔的色雾，
+ *   围在沙雕四周，极慢地流动、彼此融在一起（一圈要一两分钟）；封面背后再透一团光。
+ *   亮度压在中低段，白色歌词永远读得清；没有地平线、没有网格。
+ * - 地台：脚下一块光滑的台面，倒映着这些色雾，沙雕正下方被它自己的颜色映亮一圈，
+ *   往远处融进空间里；沙雕的倒影另由 field 画（见 CoverField.reflection）。
+ * 按视线方向逐像素算，转动视角时空间跟着视线走，不是贴在屏幕上的图。
  */
-
-const NOISE = /* glsl */ `
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float vnoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float fbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + vec2(17.0, 9.0); a *= 0.5; }
-  return v;
-}
-`;
 
 const skyVertex = /* glsl */ `
 uniform mat4 uProjInv;
@@ -38,100 +24,88 @@ void main() {
 const skyFragment = /* glsl */ `
 uniform vec3 uDeep;
 uniform vec3 uAccent;
-uniform vec3 uHorizon;
+uniform vec3 uPoolColor;
+uniform vec3 uQuad[4];
 uniform vec3 uLamp;
+uniform vec3 uCamPos;
+uniform vec3 uPool;
+uniform float uTime;
 uniform float uLevel;
 uniform float uFade;
 varying vec3 vRay;
+
+// 视线方向 → 一张展开的「天幕」坐标：x 是水平方位，y 是仰角
+vec2 dome(vec3 r) {
+  return vec2(atan(r.x, -r.z), asin(clamp(r.y, -1.0, 1.0)) * 1.3);
+}
+
+vec3 mist(vec3 r) {
+  vec2 p = dome(r);
+  float t = uTime;
+  // 四团色雾各自绕着自己的位置慢慢转，彼此的周期不同，不会同步
+  vec2 c0 = vec2(-0.75, 0.42) + 0.22 * vec2(sin(t * 0.05), cos(t * 0.043));
+  vec2 c1 = vec2(0.85, 0.35) + 0.22 * vec2(cos(t * 0.039 + 1.0), sin(t * 0.051 + 2.0));
+  vec2 c2 = vec2(-0.55, -0.35) + 0.2 * vec2(sin(t * 0.047 + 3.0), cos(t * 0.036 + 1.0));
+  vec2 c3 = vec2(0.6, -0.4) + 0.2 * vec2(cos(t * 0.042 + 4.0), sin(t * 0.055));
+  float w0 = exp(-dot(p - c0, p - c0) * 2.3);
+  float w1 = exp(-dot(p - c1, p - c1) * 2.3);
+  float w2 = exp(-dot(p - c2, p - c2) * 2.3);
+  float w3 = exp(-dot(p - c3, p - c3) * 2.3);
+  float W = w0 + w1 + w2 + w3;
+  vec3 blend = (uQuad[0] * w0 + uQuad[1] * w1 + uQuad[2] * w2 + uQuad[3] * w3) / max(W, 1e-4);
+  float cover = 1.0 - exp(-W * 1.4);
+  vec3 col = mix(uDeep, blend, cover);
+  // 封面背后一团光：像墙上打的射灯
+  float l = max(dot(r, uLamp), 0.0);
+  col += uAccent * (pow(l, 5.0) * 0.05 + pow(l, 26.0) * 0.04) * (0.9 + 0.25 * uLevel);
+  // 正上方、正后方收暗一点，空间有顶
+  col *= 1.0 - 0.45 * smoothstep(0.35, 0.95, r.y);
+  return col;
+}
+
 void main() {
   vec3 ray = normalize(vRay);
-  float y = ray.y;
-  // 夜空：整片带封面的色相，天顶最暗，往地平线慢慢透出一点颜色
-  vec3 col = mix(uHorizon, uDeep, smoothstep(-0.02, 0.38, y));
-  // 地平线以下很快沉进暗处，只留地面那层点阵
-  col = mix(col, uDeep * 0.5, smoothstep(0.0, -0.1, y));
-  // 封面背后的一团柔光：像唱片行里打在墙上的灯，颜色取封面
-  float l = max(dot(ray, uLamp), 0.0);
-  col += uAccent * (pow(l, 6.0) * 0.07 + pow(l, 40.0) * 0.05) * (0.85 + 0.3 * uLevel);
-  // 远处一道很淡的地平线
-  col += uAccent * exp(-abs(y - 0.006) * 120.0) * 0.12;
+  vec3 col = mist(ray);
+  // 地台：视线打到 y = uPool.y 这一层上
+  if (ray.y < 0.0) {
+    float t = (uPool.y - uCamPos.y) / min(ray.y, -1e-4);
+    vec3 hit = uCamPos + ray * t;
+    float d = distance(hit.xz, uPool.xz);
+    // 光滑台面：倒映着空间（视线对着台面翻上去），越往下看反射越弱
+    float fres = 0.18 + 0.5 * pow(1.0 - clamp(-ray.y * 2.2, 0.0, 1.0), 4.0);
+    vec3 floorCol = uDeep * 0.6 + mist(vec3(ray.x, -ray.y, ray.z)) * fres;
+    // 沙雕正下方映亮一圈
+    floorCol += uPoolColor * exp(-d * d * 0.4) * (0.5 + 0.25 * uLevel);
+    // 远处融进空间里，看不出接缝
+    col = mix(floorCol, col, 1.0 - exp(-t * 0.06));
+  }
   gl_FragColor = vec4(col * uFade, 1.0);
 }
 `;
 
-const groundVertex = /* glsl */ `
-uniform float uTime;
-uniform float uBass;
-uniform float uKick;
-uniform float uPx;
-uniform vec3 uPool;
-uniform float uIntro;
-attribute vec2 aCell;
-varying float vFog;
-varying float vSpill;
-varying float vLift;
-${NOISE}
-float terrain(vec2 p) {
-  float h = (fbm(p * 0.09) - 0.5) * 2.6;
-  // 场景中央留出一块缓地，远处起伏更大，像丘陵
-  float far = smoothstep(4.0, 22.0, -p.y + abs(p.x) * 0.4);
-  return h * (0.25 + far * 1.1);
+export interface BackdropTint {
+  deep: THREE.Color;
+  accent: THREE.Color;
+  pool: THREE.Color;
+  quads: THREE.Color[];
 }
-void main() {
-  vec2 p = aCell;
-  float h = terrain(p);
-  // 低频从远处往观众推过来的缓浪
-  h += uBass * 0.11 * sin(p.y * 0.9 - uTime * 2.2 + p.x * 0.15);
-  // 起拍时以封面正下方为圆心荡开一圈
-  float d = distance(p, uPool.xz);
-  h += uKick * 0.12 * exp(-pow(d - 2.5 - uKick * 1.5, 2.0) * 0.8);
-  vec3 world = vec3(p.x, uPool.y + h - (1.0 - uIntro) * 0.6, p.y);
-  vec4 mv = modelViewMatrix * vec4(world, 1.0);
-  float depth = -mv.z;
-  vFog = 1.0 - exp(-depth * 0.055);
-  vSpill = exp(-d * d / 9.0);
-  vLift = clamp(h * 0.6 + 0.5, 0.0, 1.0);
-  gl_PointSize = clamp(uPx * 0.055 / max(depth, 0.1), 1.0, 7.0);
-  gl_Position = projectionMatrix * mv;
-}
-`;
-
-const groundFragment = /* glsl */ `
-uniform vec3 uDeep;
-uniform vec3 uAccent;
-uniform vec3 uHorizon;
-uniform vec3 uPoolColor;
-uniform float uLevel;
-uniform float uIntro;
-varying float vFog;
-varying float vSpill;
-varying float vLift;
-void main() {
-  vec2 q = gl_PointCoord * 2.0 - 1.0;
-  float a = 1.0 - smoothstep(0.45, 1.0, length(q));
-  if (a < 0.02) discard;
-  vec3 col = uDeep * 3.0 + uAccent * (0.04 + vLift * 0.1);
-  col += uPoolColor * vSpill * (0.9 + uLevel * 0.6);
-  col = mix(col, uHorizon * 1.2, vFog);
-  float fadeFar = 1.0 - smoothstep(0.7, 0.95, vFog);
-  gl_FragColor = vec4(col, a * fadeFar * (0.22 + 0.5 * (1.0 - vFog * 0.7)) * uIntro);
-}
-`;
 
 export class Backdrop {
   readonly sky: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
-  readonly ground: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly skyUniforms: Record<string, THREE.IUniform>;
-  readonly groundUniforms: Record<string, THREE.IUniform>;
 
-  constructor(cols: number, rows: number) {
+  constructor() {
     this.skyUniforms = {
       uProjInv: { value: new THREE.Matrix4() },
       uCamWorld: { value: new THREE.Matrix4() },
-      uDeep: { value: new THREE.Color(0.03, 0.025, 0.03) },
+      uCamPos: { value: new THREE.Vector3() },
+      uDeep: { value: new THREE.Color(0.006, 0.005, 0.006) },
       uAccent: { value: new THREE.Color(0.8, 0.45, 0.3) },
-      uHorizon: { value: new THREE.Color(0.2, 0.12, 0.1) },
+      uPoolColor: { value: new THREE.Color(0.06, 0.04, 0.03) },
+      uQuad: { value: [0, 1, 2, 3].map(() => new THREE.Color(0.03, 0.025, 0.025)) },
       uLamp: { value: new THREE.Vector3(-0.12, 0.1, -1).normalize() },
+      uPool: { value: new THREE.Vector3(0, -1.2, 0) },
+      uTime: { value: 0 },
       uLevel: { value: 0 },
       uFade: { value: 0 },
     };
@@ -143,65 +117,30 @@ export class Backdrop {
     );
     this.sky.frustumCulled = false;
     this.sky.renderOrder = -10;
+  }
 
-    const cells = new Float32Array(cols * rows * 2);
-    const x0 = -18;
-    const x1 = 18;
-    const z0 = -40;
-    const z1 = 4;
-    for (let j = 0; j < rows; j++) {
-      // 行距往远处逐渐放大，近处不至于一大片点挤在一起
-      const t = j / (rows - 1);
-      const z = z1 + (z0 - z1) * Math.pow(t, 1.35);
-      for (let i = 0; i < cols; i++) {
-        const k = (j * cols + i) * 2;
-        cells[k] = x0 + ((x1 - x0) * i) / (cols - 1);
-        cells[k + 1] = z;
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cols * rows * 3), 3));
-    geo.setAttribute('aCell', new THREE.BufferAttribute(cells, 2));
-    this.groundUniforms = {
-      uTime: { value: 0 },
-      uBass: { value: 0 },
-      uKick: { value: 0 },
-      uLevel: { value: 0 },
-      uPx: { value: 800 },
-      uPool: { value: new THREE.Vector3(0, -1.5, 0) },
-      uPoolColor: { value: new THREE.Color(0.3, 0.2, 0.15) },
-      uDeep: this.skyUniforms.uDeep,
-      uAccent: this.skyUniforms.uAccent,
-      uHorizon: this.skyUniforms.uHorizon,
-      uIntro: { value: 0 },
-    };
-    this.ground = new THREE.Points(
-      geo,
-      new THREE.ShaderMaterial({
-        uniforms: this.groundUniforms, vertexShader: groundVertex, fragmentShader: groundFragment, transparent: true, depthWrite: false,
-      }),
-    );
-    this.ground.frustumCulled = false;
-    this.ground.renderOrder = -5;
+  /** 地台的高度和沙雕在地台上的落点 */
+  setFloor(x: number, y: number, z: number) {
+    (this.skyUniforms.uPool.value as THREE.Vector3).set(x, y, z);
   }
 
   /** 色板过渡：每帧朝目标颜色靠一点 */
-  tint(target: { deep: THREE.Color; accent: THREE.Color; horizon: THREE.Color; pool: THREE.Color }, k: number) {
-    (this.skyUniforms.uDeep.value as THREE.Color).lerp(target.deep, k);
-    (this.skyUniforms.uAccent.value as THREE.Color).lerp(target.accent, k);
-    (this.skyUniforms.uHorizon.value as THREE.Color).lerp(target.horizon, k);
-    (this.groundUniforms.uPoolColor.value as THREE.Color).lerp(target.pool, k);
+  tint(target: BackdropTint, k: number) {
+    const u = this.skyUniforms;
+    (u.uDeep.value as THREE.Color).lerp(target.deep, k);
+    (u.uAccent.value as THREE.Color).lerp(target.accent, k);
+    (u.uPoolColor.value as THREE.Color).lerp(target.pool, k);
+    (u.uQuad.value as THREE.Color[]).forEach((c, i) => c.lerp(target.quads[i], k));
   }
 
   syncCamera(camera: THREE.PerspectiveCamera) {
     (this.skyUniforms.uProjInv.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
     (this.skyUniforms.uCamWorld.value as THREE.Matrix4).copy(camera.matrixWorld);
+    (this.skyUniforms.uCamPos.value as THREE.Vector3).setFromMatrixPosition(camera.matrixWorld);
   }
 
   dispose() {
     this.sky.geometry.dispose();
     this.sky.material.dispose();
-    this.ground.geometry.dispose();
-    this.ground.material.dispose();
   }
 }

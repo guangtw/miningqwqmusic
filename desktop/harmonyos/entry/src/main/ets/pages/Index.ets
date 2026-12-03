@@ -184,6 +184,7 @@ struct MusicSurface {
   private session?: SystemSession;
   private library?: LocalLibrary;
   private current?: NativeAudio;
+  private playerRevision: number = 0;
   private attached: boolean = false;
   private checkingBack: boolean = false;
   @StorageProp('musicWindowInsets') @Watch('windowInsetsChanged') private windowInsets: string = '[]';
@@ -238,11 +239,13 @@ struct MusicSurface {
     const reserved = this.media?.isReserved(source.source) ?? false;
     const local = reserved ? this.media?.open(source.source) : undefined;
     if ((reserved || this.cold) && !local) return null;
+    const revision = ++this.playerRevision;
     this.current?.release();
     if (this.session) this.session.nativePlayback = true;
     const player = new NativeAudio(handler, source.source, info.muted, (playing, position, duration, buffering) => {
-      if (!this.session?.member.active()) this.session?.update(playing, position, duration, buffering);
+      if (revision === this.playerRevision && !this.session?.member.active()) this.session?.update(playing, position, duration, buffering);
     }, () => {
+      if (revision !== this.playerRevision) return;
       this.current = undefined;
       if (this.session) {
         this.session.activePlayer = undefined;

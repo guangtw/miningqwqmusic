@@ -9,7 +9,7 @@ import { officialAudioHttpsUrl } from "./offline-audio";
 import { miningSessionCookie, miningSessionOwner, recentSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
-import { renderStream, streamGeometry, seekableWave } from "./mining-stream";
+import { renderStream, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
 import { MiningScheduler } from "./mining-scheduler";
 
 const MAX_BYTES = 1200 * 1024 ** 2;
@@ -59,7 +59,7 @@ async function session(request: Request) {
 }
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode;
-  cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
+  cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; nativeWave: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 class Job {
   readonly controller = new AbortController();
   readonly events = new EventEmitter().setMaxListeners(64);
@@ -67,6 +67,8 @@ class Job {
   readonly tickets = new Set<Ticket>();
   file?: FileHandle;
   written = 0;
+  waveFile?: FileHandle;
+  waveWritten = 0;
   reserved = 0;
   readers = 0;
   lastUsed = Date.now();
@@ -107,6 +109,7 @@ function dispose(job: Job) {
   for (const ticket of job.tickets) { pool.tickets.delete(ticket.key); ticket.controller.abort(); }
   job.tickets.clear();
   job.events.emit("progress");
+  void job.waveFile?.close().catch(() => {});
   void job.file?.close().catch(() => {});
 }
 async function reserve(job: Job, bytes: number) {
@@ -114,19 +117,33 @@ async function reserve(job: Job, bytes: number) {
   job.controller.signal.throwIfAborted();
   const used = [...pool.jobs.values()].reduce((sum, item) => sum + item.reserved, 0);
   if (used + bytes > MAX_BYTES || disk.bavail * disk.bsize < MAX_BYTES + 512 * 1024 ** 2) throw unavailable();
-  job.reserved = bytes;
-  const name = path.join(tmpdir(), "mining-stream-" + randomBytes(24).toString("hex"));
-  const file = await open(name, "wx+", 0o600);
+  job.reserved += bytes;
+  let file: FileHandle | undefined;
   try {
-    // An anonymous Linux inode is reclaimed even if the worker exits abnormally.
+    const name = path.join(tmpdir(), "mining-stream-" + randomBytes(24).toString("hex"));
+    file = await open(name, "wx+", 0o600);
     await unlink(name);
     job.controller.signal.throwIfAborted();
-    job.file = file;
-  } catch (error) { await file.close(); throw error; }
+    return file;
+  } catch (error) {
+    job.reserved -= bytes;
+    await file?.close();
+    throw error;
+  }
 }
-async function render(job: Job, url: string, maxBytes: number) {
+async function render(job: Job, url: string, maxBytes: number, nativeWave: boolean) {
   const { signal } = job.controller;
-  await reserve(job, maxBytes);
+  job.file = await reserve(job, maxBytes);
+  const waveSize = 44 + job.frames * 6;
+  if (nativeWave) {
+    // A finite native stream shares the exact samples passed to the FLAC encoder.
+    // If there is only space for FLAC, the existing lossless range decoder can still serve it.
+    job.waveFile = await reserve(job, waveSize).catch(() => undefined);
+    if (job.waveFile) {
+      await job.waveFile.writeFile(waveHeader(job.frames));
+      job.waveWritten = 44;
+    }
+  }
   const response = await fetchRecording(url, signal);
   let prefix: Buffer = Buffer.alloc(0);
   const outputDigest = createHash("md5");
@@ -148,13 +165,19 @@ async function render(job: Job, url: string, maxBytes: number) {
     }
     job.events.emit("progress");
   }, async processed => {
-    const lead = () => processed / 48000 - (job.playClock ? (Date.now() - job.playClock) / 1000 : 0);
+    const lead = () => processed < 48000 ? -Infinity :
+      Math.max(-2, processed / 48000 - (job.playClock ? (Date.now() - job.playClock) / 1000 : 0));
     return pool.scheduler.acquire(lead, signal);
-  });
+  }, job.waveFile ? async bytes => {
+    if (job.waveWritten + bytes.length > waveSize) throw unavailable();
+    await job.waveFile!.writeFile(bytes);
+    job.waveWritten += bytes.length;
+    job.events.emit("progress");
+  } : undefined);
   if (job.written <= job.audioStart) throw unavailable();
   job.outputMd5 = outputDigest.digest("hex");
   job.done = true;
-  job.reserved = job.written;
+  job.reserved = job.written + job.waveWritten;
   job.events.emit("progress");
 }
 async function resolveRecording(ticket: Ticket) {
@@ -192,7 +215,7 @@ async function resolveRecording(ticket: Ticket) {
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-    void render(job, url, maxBytes).catch(() => dispose(worker));
+    void render(job, url, maxBytes, ticket.nativeWave).catch(() => dispose(worker));
   }
   ticket.job = job;
   job.tickets.add(ticket);
@@ -209,7 +232,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
   if (!ticket) {
     for (const previous of owned) retire(previous);
     if (pool.tickets.size >= 32) throw unavailable();
-    const current: Ticket = { ...grant, id, mode, player, until: Math.min(grant.until, Date.now() + MAX_AGE),
+    const current: Ticket = { ...grant, id, mode, player, nativeWave: request.headers.get("x-mining-transport") === "wave", until: Math.min(grant.until, Date.now() + MAX_AGE),
       key: randomBytes(32).toString("hex"), waiters: 0, controller: new AbortController(),
       prepared: Promise.resolve().then(() => resolveRecording(current)) };
     pool.tickets.set(current.key, current);
@@ -267,20 +290,29 @@ export async function openSessionMining(request: Request, id: string, key: strin
       at += bytesRead;
     }
   }
-  const pcm = wave ? seekableWave(job.frames, signal, encoded, sample => {
+  const pcm = wave && !job.waveFile ? seekableWave(job.frames, signal, encoded, sample => {
     job.playClock = Math.min(job.playClock, Date.now() - sample / 48);
   }) : undefined;
-  if (pcm) job.waveReaders++;
-  return { size: pcm?.size ?? (job.done ? job.written : undefined),
+  const spool = wave ? job.waveFile : undefined;
+  async function readWave(buffer: Buffer, offset: number, length: number, position: number) {
+    signal.throwIfAborted();
+    job.playClock = Math.min(job.playClock, Date.now() - Math.max(0, position - 44) / 288);
+    while (!job.done && job.waveWritten <= position) await once(job.events, "progress", { signal });
+    job.lastUsed = Date.now();
+    return spool!.read(buffer, offset, Math.min(length, Math.max(0, job.waveWritten - position)), position);
+  }
+  if (wave) job.waveReaders++;
+  return { size: spool ? 44 + job.frames * 6 : pcm?.size ?? (job.done ? job.written : undefined),
     async complete() {
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;
     },
     deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
-    file: pcm?.file ?? { read: readFlac },
+    file: spool ? { read: readWave } : pcm?.file ?? { read: readFlac },
     async release() {
       job.readers--; job.lastUsed = Date.now(); reader.abort();
-      if (pcm) { job.waveReaders--; await pcm.close(); }
+      if (wave) job.waveReaders--;
+      if (pcm) await pcm.close();
     } };
 }
 

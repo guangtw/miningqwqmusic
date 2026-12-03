@@ -288,8 +288,9 @@ export const allQualities: QualityOption[] = PLAY_QUALITY_LEVELS.map((key) => ({
 export const qualities = allQualities.filter((q) => q.tier !== 'retired');
 export const qualityOf = (k: PlayQualityLevel) => allQualities.find((q) => q.key === k) ?? allQualities[0];
 
-export const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() ||
-  /OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
+export const harmonyMedia = () => typeof window !== 'undefined' &&
+  (/OpenHarmony|HarmonyOS/i.test(navigator.userAgent) || 'recordStoreMedia' in window);
+export const mobilePlayback = typeof window !== 'undefined' && (isAndroid() || isIOS() || harmonyMedia());
 export const miningAvailable = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1';
 export const miningOption = {
   key: 'mining' as const,

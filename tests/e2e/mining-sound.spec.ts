@@ -241,7 +241,7 @@ for (const inferred of [false, true]) {
   });
 }
 
-test('unavailable cloud Mining keeps ordinary playback audible', async ({ page, isMobile }) => {
+test('unavailable Mining stays silent until the listener chooses ordinary playback', async ({ page, isMobile }) => {
   // Track 203 has no Mining grant even in the opt-in catalog.
   const log = await prepare(page, { sound: 'mining' }, { trackId: '203' });
   await play(page);
@@ -250,28 +250,28 @@ test('unavailable cloud Mining keeps ordinary playback audible', async ({ page, 
   const mining = panel(page).getByRole('radio', { name: /Mining 声场/ });
   await expect(mining).toHaveAttribute('aria-checked', 'true');
   await expect(panel(page).locator('.q-sound')).toContainText(/不可用|未准备/);
+  expect(log.original).toHaveLength(0);
+  await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   expect(log.original).toHaveLength(1);
-  await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
-  await expect.poll(() => log.original.length).toBe(1);
   expect(log.localDSP).toEqual([]);
 });
 
 test('a pending full recording preserves the ordinary lyric and cursor on handover', async ({ page }) => {
   test.skip(process.env.PLAYWRIGHT_MINING_FULL_TRACK !== '1');
-  await prepare(page, { sound: 'mining' }, { trackId: '201' });
+  const log = await prepare(page, { sound: 'mining' }, { trackId: '201' });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/201/mining?eq=1', async route => { await gate; await route.fallback(); });
   try {
     await play(page);
-    await expectPlaying(page, /ordinary-synthetic.wav$/);
+    expect(log.original).toHaveLength(0);
     await page.getByRole('button', { name: '打开正在播放' }).first().click();
     const lyric = page.locator('.nowplaying .lyric-line.active');
     await expect(lyric).toContainText('起点');
     await slider(page).press('ArrowRight');
     await expect(lyric).toContainText('中点');
-    const position = (await mediaState(page))!.time;
+    const position = Number(await slider(page).getAttribute('aria-valuenow')) / 1000;
     release();
     await expectPlaying(page, /\/201\/mining\/1-/);
     expect((await mediaState(page))!.time).toBeGreaterThanOrEqual(position - 0.1);
@@ -352,7 +352,7 @@ test.describe('rendered catalog', () => {
     await info.attach('first-selection-descriptors', { contentType: 'application/json', body: JSON.stringify(descriptorTimes) });
   });
 
-  test('cold Mining keeps the ordinary decoder audible and obeys pause and zero seek during preparation', async ({ page, isMobile }, info) => {
+  test('cold Mining waits silently and obeys pause and zero seek during preparation', async ({ page, isMobile }, info) => {
     const id = isMobile ? '205' : '204';
     const log = await prepare(page, {}, { trackId: id, webAudio: true });
     const resolver = `**/api/music/track/${id}/mining?eq=1`;
@@ -375,13 +375,8 @@ test.describe('rendered catalog', () => {
       const response = await preparing;
       expect((await response.json()).data.state).toBe('preparing');
       await expect(panel(page).locator('.q-sound')).toContainText(/准备|等待/);
-      await expect(quality(page, isMobile)).toHaveAttribute('aria-label', /Hi-Res/);
-      const before = (await mediaState(page))!;
-      expect(before.url).toMatch(/ordinary-synthetic.wav$/);
-      const ordinaryOutput = await captureOutput(page, 0.35);
-      expect(ordinaryOutput.markers.length).toBeGreaterThanOrEqual(3);
-      expect(ordinaryOutput.markers.every(m => m.rms > 0.01 && m.hz > 1000)).toBe(true);
-      expect((await mediaState(page))!.time).toBeGreaterThan(before.time + 0.2);
+      await expect.poll(async () => (await mediaState(page))?.paused ?? true).toBe(true);
+      expect(log.original).toHaveLength(1);
       await quality(page, isMobile).click();
       await transport(page).click();
       await expect.poll(async () => (await mediaState(page))!.paused).toBe(true);
@@ -428,7 +423,7 @@ test.describe('rendered catalog', () => {
     await panel(page).getByRole('radio', { name: /Mining 声场/ }).click();
     try {
       await requested;
-      await expect(panel(page).locator('.q-sound')).toContainText(/保留当前播放/);
+      await expect(panel(page).locator('.q-sound')).toContainText(/从当前进度播放/);
       await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
     } finally {
       release();
@@ -438,7 +433,7 @@ test.describe('rendered catalog', () => {
     await expect.poll(async () => (await mediaState(page))!.time).toBeGreaterThan(cursor + 0.3);
     await expectPlaying(page, /ordinary-synthetic.wav$/);
     expect((await graphEvidence(page)).activeBound).toBe(false);
-    expect(log.original).toHaveLength(1);
+    expect(log.original).toHaveLength(2);
     expect(log.resolver).toHaveLength(1);
   });
 
@@ -600,7 +595,7 @@ test('fresh iPhone tab starts audible Mining after a single tap and cold prepara
   expect(delivered!.activation).toBe(false);
   const invocation = observed.find(e => e.type === 'play' && e.url === delivered!.url);
   expect(invocation?.activation).toBe(false);
-  expect(observed.some(e => e.type === 'advancing' && e.url?.includes('ordinary-synthetic.wav') && !e.muted && e.volume! > 0)).toBe(true);
+  expect(observed.some(e => e.type === 'advancing' && e.url?.includes('ordinary-synthetic.wav') && !e.muted && e.volume! > 0)).toBe(false);
   // Only inspect the graph after collecting the autonomous playback evidence.
   expect(await graphEvidence(page)).toMatchObject({ contexts: 0, processors: [], activeBound: false });
 });
@@ -626,6 +621,7 @@ function assertTimingAndMarkers(capture: Awaited<ReturnType<typeof captureOutput
 for (const shell of ['Harmony', 'Android']) {
   test(shell + ' uses the web media URL across background, seek and foreground without native DSP', async ({ page, isMobile }) => {
     test.skip(!isMobile);
+    test.setTimeout(55000);
     const log = await prepare(page, { sound: 'mining', eq: false }, { webAudio: true, seconds: 30 });
     const url = '/api/music/track/201/mining/session-' + 'a'.repeat(64) + '.flac';
     const wave = url.replace(/\.flac$/, '.wav');
@@ -637,7 +633,7 @@ for (const shell of ['Harmony', 'Android']) {
     const flac = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=550:sample_rate=48000:duration=30',
       '-ac', '2', '-c:a', 'flac', '-f', 'flac', 'pipe:1']);
     flac.writeUInt32BE(1440000, 22);
-    const pcm = probeWav(true, false, 550, 30);
+    const pcm = probeWav(true, true, 550, 30);
     const serve = (bytes: Buffer, type: string) => (route: import('@playwright/test').Route) => {
       if (route.request().method() === 'HEAD') completed = true;
       if (type === 'audio/wav') waveRequests++;
@@ -664,7 +660,7 @@ for (const shell of ['Harmony', 'Android']) {
         take() { throw Error('Unexpected native takeover'); }, stop() {} });
     }, shell);
     await play(page);
-    await expectPlaying(page, /session-.*\.flac$/);
+    await expectPlaying(page, shell === 'Harmony' ? /session-.*\.wav$/ : /session-.*\.flac$/);
     await visibility(page, true);
     await systemAction(page, 'seekto', 5);
     await visibility(page, false);
@@ -672,6 +668,13 @@ for (const shell of ['Harmony', 'Android']) {
     if (shell === 'Harmony') {
       await expect.poll(() => waveRequests).toBeGreaterThan(0);
       await expect.poll(async () => (await mediaState(page))?.url).toContain(wave);
+      await expect.poll(async () => (await mediaState(page))?.time ?? 0, { timeout: 35000 }).toBeGreaterThan(26);
+      expect((await mediaState(page))?.url).toContain(wave);
+      const capture = await captureOutput(page, 0.6);
+      const marker = capture.markers.find(m => m.mediaTime % 1 > 0.2 && m.mediaTime % 1 < 0.8);
+      expect(marker).toBeDefined();
+      expect(Math.abs(marker!.hz - (550 + 100 * Math.floor(marker!.mediaTime)))).toBeLessThan(35);
+      expect(log.original).toHaveLength(0);
     } else expect((await mediaState(page))?.url).toContain(url);
     expect((await graphEvidence(page)).contexts).toBe(0);
     expect(log.localDSP).toEqual([]);

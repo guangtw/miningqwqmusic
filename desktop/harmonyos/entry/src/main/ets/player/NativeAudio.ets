@@ -11,6 +11,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
   private localFile?: fs.File;
   private released: boolean = false;
   private wantsPlay: boolean = false;
+  private lastPosition: number = 0;
   private pendingSeek: number = -1;
   private seekingMs: number = -1;
   private seekRevision: number = 0;
@@ -42,7 +43,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
 
   private fail(): void {
     if (this.released) return;
-    this.update(false, 0, 0);
+    this.update(false, this.pendingSeek >= 0 ? this.pendingSeek * 1000 : this.lastPosition, this.player?.duration ?? 0);
     this.handler.handleError(webview.MediaError.NETWORK_ERROR, '无法播放此音源');
   }
 
@@ -63,7 +64,10 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
         this.update(true, player.currentTime, player.duration, this.buffering);
     });
     player.on('timeUpdate', (ms: number) => {
-      if (!this.released && this.seekingMs < 0 && this.pendingSeek < 0) this.handler.handleTimeUpdate(ms / 1000);
+      if (!this.released && this.seekingMs < 0 && this.pendingSeek < 0 && Number.isFinite(ms) && ms >= 0) {
+        this.lastPosition = ms;
+        this.handler.handleTimeUpdate(ms / 1000);
+      }
     });
     player.on('seekDone', (ms: number) => {
       if (this.released) return;
@@ -88,6 +92,7 @@ export class NativeAudio implements webview.NativeMediaPlayerBridge, QueueAudio 
         this.startPrepared(ms).catch(() => this.fail());
         return;
       }
+      this.lastPosition = ms;
       this.handler.handleTimeUpdate(ms / 1000);
       this.handler.handleSeekFinished();
       const starting = this.wantsPlay && (player.state === 'prepared' || player.state === 'paused');

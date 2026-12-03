@@ -1,4 +1,4 @@
-import { api, covers } from '../config/site';
+import { api, covers, harmonyMedia } from '../config/site';
 import { toplistCover } from '../lib/covers';
 import { authed } from '../lib/account';
 import { ApiError, path, request, requestResponse } from './http';
@@ -67,7 +67,7 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal, unbloc
     while (!controller.signal.aborted) {
       if (Date.now() >= deadline) { cancel(); break; }
       const { status, data: src } = await requestResponse<MiningSource | { state: 'preparing'; retryAfterMs: number }>(
-        endpoint, { query: { eq: Number(eq), ...(unblockMode === 'auto' ? {} : { unblockMode }) }, signal: controller.signal, sameOrigin: true, miningPlayer },
+        endpoint, { query: { eq: Number(eq), ...(unblockMode === 'auto' ? {} : { unblockMode }) }, signal: controller.signal, sameOrigin: true, miningPlayer, nativeWave: harmonyMedia() },
       );
       if (controller.signal.aborted) break;
       if (!src || typeof src !== 'object') throw new Error('本曲的 Mining 音频信息不完整。');

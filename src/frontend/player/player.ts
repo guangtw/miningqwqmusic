@@ -1,7 +1,7 @@
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
-import { api, miningAvailable, mobilePlayback } from '../config/site';
+import { api, harmonyMedia, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
 import {
@@ -52,7 +52,7 @@ const saved = readJSON<Partial<PlayerState>>(SAVE_KEY, {});
 const cursorKey = 'cph.player.cursor.v1';
 const savedCursor = readJSON<{ id?: string; ms?: number }>(cursorKey, {});
 const restoredTrack = saved.queue?.[saved.index ?? -1];
-const restoredPosition = restoredTrack && savedCursor.id === restoredTrack.id && Number.isFinite(savedCursor.ms)
+const restoredPosition = restoredTrack && savedCursor?.id === restoredTrack.id && Number.isFinite(savedCursor.ms)
   ? Math.max(0, Math.min(savedCursor.ms!, restoredTrack.durationMs)) : 0;
 
 export const playerStore = createStore<PlayerState>({
@@ -77,8 +77,7 @@ export const playerStore = createStore<PlayerState>({
 });
 
 // All online qualities use the same media decoder and system transport.
-let audio = Object.assign(createAudio(), { miningTransportOwner: true });
-let preparation: AbortController | null = null;
+const audio = Object.assign(createAudio(), { miningTransportOwner: true });
 
 audio.preload = 'auto';
 // iOS Safari 的 volume 是只读的（永远读回 1），那里没法渐变，播放暂停照旧立刻生效
@@ -138,7 +137,7 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
 /** 淡出后暂停；淡出途中又按了播放就作罢 */
 function softPause() {
   if (!audible()) return;
-  if (!canFade || loaded?.mining || preparation) return audio.pause();
+  if (!canFade || loaded?.mining) return audio.pause();
   pausing = true;
   set({ playing: false });
   void fadeTo(0, FADE_OUT_MS).then((done) => {
@@ -250,11 +249,7 @@ authStore.subscribe(() => {
   const key = authorizationKey();
   if (key === lastAuthorization) return;
   lastAuthorization = key;
-  if (!pendingLoad && loaded?.publicMining) {
-    // Entitlement changes can affect the pending variant even if today's active file is public.
-    if (preparation) void prepareSelection();
-    return;
-  }
+  if (!pendingLoad && loaded?.publicMining) return;
   if (!pendingLoad && !loaded) return;
   const resumeAt = audioTime();
   const autoplay = pendingLoad ? intendedPlaying : isPlaybackIntended();
@@ -332,35 +327,6 @@ function releaseCloudSource() {
   }
 }
 window.addEventListener('pagehide', (event) => { if (!event.persisted) releaseCloudSource(); });
-
-function discard(el: HTMLAudioElement) {
-  el.pause();
-  el.removeAttribute('src');
-  el.load();
-}
-
-function plainAudio() {
-  const el = Object.assign(createAudio(), { miningTransportOwner: false });
-  el.preload = 'auto';
-  wire(el);
-  return el;
-}
-
-function activate(el: HTMLAudioElement) {
-  if (el === audio) return;
-  const old = audio;
-  const muted = old.muted;
-  old.miningTransportOwner = false;
-  audio = Object.assign(el, { miningTransportOwner: true });
-  if ('MiningAndroid' in window) {
-    window.dispatchEvent(new CustomEvent('mining-transport-owner', { detail: el }));
-  }
-  ++fadeId;
-  pausing = false;
-  discard(old);
-  el.muted = muted;
-  applyVolume();
-}
 
 // ---- <audio> 事件 ----
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
@@ -447,34 +413,14 @@ function wire(el: HTMLAudioElement) {
     const source = loaded?.cloudSource;
     const position = mediaCursor();
     if (!source || position + 1500 >= source.durationMs) { advanceOnEnd(); return; }
-    // Some native decoders report a truncated transfer as a natural end. A single-song
-    // queue would then immediately restart it. Recover this track at its last audible time.
-    const fallback = renewedOnce;
-    renewedOnce = true;
-    void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, remote: !!remoteTarget,
-      forceOriginal: fallback, miningFallback: fallback ? 'Mining 音频提前结束。' : undefined });
+    recoverMining(position, 'Mining 音频提前结束。');
   });
   on('error', () => {
     if (!audio.getAttribute('src')) return;
     const at = mediaCursor();
     if (loaded?.mining) {
-      const position = Number.isFinite(at) ? at : get().position;
-      if (!renewedOnce && audio.currentSrc.includes('/mining/session-') && navigator.onLine) {
-        renewedOnce = true;
-        void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, remote: !!remoteTarget });
-        return;
-      }
-      toast('Mining 音频加载失败，正在恢复本曲原音质。');
-      void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying,
-        remote: !!remoteTarget, forceOriginal: true, miningFallback: 'Mining 音频解码失败。' });
-      return;
-    }
-    if (preparation && miningSelected()) {
-      // The previous rendition itself failed. Freshly resolve the selected track;
-      // its failed ordinary decoder must not be renewed as a hidden Mining fallback.
-      const play = intendedPlaying;
-      unload();
-      void resolveAndPlay(get().index, { resumeAt: at, autoplay: play, remote: !!remoteTarget });
+      if (loaded.local?.kind === 'cache') void removeOfflineAudio(loaded.local.id).catch(() => {});
+      recoverMining(at, 'Mining 音频解码失败。');
       return;
     }
     const local = loaded?.local;
@@ -567,49 +513,17 @@ async function miningPlayback(id: string, eq: boolean, signal: AbortSignal, mode
   return music.miningSource(id, eq, signal, mode);
 }
 
-type PendingMining = {
-  controller: AbortController;
-  source: Promise<CloudPlayback>;
-  deadline: number;
-};
+function stopMining(position: number, message: string) {
+  unload(true);
+  set({ position, loading: false, playing: false, mining: 'unavailable', miningDetail: message });
+  toast(message);
+}
 
-// A warm descriptor can use the native asset immediately. On a cold/slow
-// lookup, start ordinary playback independently after at most one second.
-type StartupSource = { playback: PlaybackLoad; mining: boolean; pending?: PendingMining };
-async function firstMiningSource(trackId: string, eq: boolean, signal: AbortSignal,
-  ordinary: (signal: AbortSignal) => Promise<PlaybackLoad>): Promise<StartupSource> {
-  const controller = new AbortController();
-  const pending: PendingMining = { controller, deadline: Date.now() + 45_000,
-    source: miningPlayback(trackId, eq, AbortSignal.any([controller.signal, signal]), get().unblockMode) };
-  const cloud = pending.source.then(source => ({ playback: { source, local: source.local }, mining: true }));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const warm = await Promise.race([cloud.catch(() => null),
-      new Promise<null>(ok => { timer = setTimeout(() => ok(null), 1000); })]);
-    if (warm) return warm;
-  } finally { clearTimeout(timer); }
-  signal.throwIfAborted();
-  const direct = new AbortController();
-  const lookupStarted = Date.now();
-  const original = ordinary(AbortSignal.any([direct.signal, signal]));
-  try {
-    const first = await Promise.any([cloud,
-      original.then(async playback => {
-        // A slow provider frequently releases both lookups together. Allow the
-        // first processed FLAC frame a short lead over starting a second decoder.
-        if (Date.now() - lookupStarted >= 1200) {
-          const ready = await Promise.race([cloud.catch(() => null),
-            new Promise<null>(ok => { timer = setTimeout(() => ok(null), 1400); })]);
-          if (ready) return ready;
-        }
-        return { playback, mining: false, pending };
-      })]);
-    if (first.mining) direct.abort();
-    return first;
-  } catch {
-    // Both lookups failed. Apply the ordinary source error/rights policy.
-    return { playback: await original, mining: false };
-  } finally { clearTimeout(timer); }
+function recoverMining(position: number, message: string) {
+  if (!renewedOnce && navigator.onLine && miningSelected()) {
+    renewedOnce = true;
+    void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, remote: !!remoteTarget });
+  } else stopMining(position, message);
 }
 
 /** 取播放地址并装进 <audio>；resumeAt 用于续签后从原位置继续 */
@@ -617,15 +531,14 @@ async function resolveAndPlay(
   index: number,
   opts: {
     autoplay?: boolean; resumeAt?: number; startAt?: number; skipped?: number; remote?: boolean;
-    resumeCloud?: Awaited<ReturnType<typeof music.miningSource>>; miningFallback?: string; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
+    resumeCloud?: CloudPlayback; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
   } = {},
 ): Promise<void> {
   const { queue } = get();
   const track = queue[index];
   if (!track) return;
-  cancelPreparation();
-  // An explicit pick from the offline shelf plays that saved original rendition.
-  let mining = !opts.offlineEntry && !opts.forceOriginal && miningSelected() && navigator.onLine;
+  // An explicit shelf selection plays the exact saved rendition.
+  const mining = !opts.offlineEntry && !opts.forceOriginal && miningSelected();
   loadController?.abort();
   if (!mining && Date.now() < retryNotBefore && !opts.offlineEntry && !(hasOfflineAudio() && !navigator.onLine && !opts.remote && !opts.bypassOffline)) {
     unload();
@@ -676,7 +589,7 @@ async function resolveAndPlay(
   const unblockMode: PlayUnblockMode = stableSourceTrackId === track.id ? 'force_off'
     : getSettings().preferUnblock === true ? 'force_on' : 'auto';
   set({ loading: true, unblockMode, canSwitchToStableSource: false,
-    activeMiningEq: null, miningDetail: opts.miningFallback ?? null, mining: opts.miningFallback ? 'unavailable' : mining ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, catalogFileMatch: false, preview: false } : {}) });
+    activeMiningEq: null, miningDetail: null, mining: mining ? 'resolving' : 'idle', ...(clearSource ? { level: null, access: null, resolvedVia: null, catalogFileMatch: false, preview: false } : {}) });
 
   try {
     // Coalesce same-tick changes before starting either request.
@@ -685,20 +598,15 @@ async function resolveAndPlay(
     const requestedQuality = opts.offlineEntry?.quality ?? getSettings().quality;
     const allowOffline = !opts.remote && !opts.bypassOffline && stableSourceTrackId !== track.id;
     if ((fresh || !get().lyric) && navigator.onLine) loadLyric(track.id, token, signal);
-    let pendingMining: PendingMining | undefined;
-    const ordinary = (requestSignal: AbortSignal) => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal,
-      !mining && allowOffline, opts.offlineEntry);
     let playback: PlaybackLoad;
-    if (mining && opts.resumeCloud?.trackId === track.id) {
-      playback = { source: opts.resumeCloud };
-    } else if (mining) {
-      mining = false; // Both lookups failing is an ordinary source failure, with no second request.
-      const first = await firstMiningSource(track.id, true, signal,
-        requestSignal => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal, allowOffline));
-      mining = first.mining;
-      playback = first.playback;
-      pendingMining = first.pending;
-    } else playback = await ordinary(signal);
+    if (mining && navigator.onLine) {
+      const cloud = opts.resumeCloud?.trackId === track.id ? opts.resumeCloud :
+        await miningPlayback(track.id, true, signal, unblockMode);
+      playback = { source: cloud, local: cloud.local };
+    } else {
+      playback = await loadPlayback(track.id, requestedQuality, unblockMode, signal, allowOffline, opts.offlineEntry);
+      if (mining && playback.local?.rendition !== 'mining') throw Error('这首歌还没有可用的 Mining 离线缓存。');
+    }
     const { source: src, local, cache } = playback;
     if (token !== loadToken) return;
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
@@ -709,7 +617,9 @@ async function resolveAndPlay(
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
     if (mining) {
-      const indexed = pendingLoad.position > 0 && sessionFlac.test(src.url);
+      // AVPlayer needs a finite byte length even for sequential playback on a cold render.
+      const coldNative = harmonyMedia() && 'growing' in src && src.growing;
+      const indexed = (pendingLoad.position > 0 || coldNative) && sessionFlac.test(src.url);
       await waitForMedia(audio, indexed ? seekableUrl(src) : src.url, signal);
       if (!signal.aborted && pendingLoad && needsIndexedMedia(audio, pendingLoad.position / 1000)) {
         await waitForMedia(audio, seekableUrl(src), signal);
@@ -730,7 +640,7 @@ async function resolveAndPlay(
     loaded = { id: track.id, cursor: at, mining: mining || local?.rendition === 'mining', cloudSource: mining && !local ? src as Awaited<ReturnType<typeof music.miningSource>> : undefined, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: local ? Infinity : expiryOf(src), local,
       cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
     if (!mining && (!needsResume || audio.readyState === undefined)) audio.src = src.url;
-    if (mining) set({ duration: src.durationMs!, mining: 'ready', activeMiningEq: true });
+    if (mining) set({ duration: local?.durationMs ?? src.durationMs!, mining: 'ready', activeMiningEq: true });
     if (local?.rendition === 'mining') set({ duration: local.durationMs, mining: 'ready', activeMiningEq: true });
     const alignRemote = () => {
       if (!remoteTarget || token !== loadToken) return;
@@ -763,7 +673,6 @@ async function resolveAndPlay(
     if (remoteTarget) alignRemote();
     const active = loaded;
     const starting = intendedPlaying ? softPlay() : Promise.resolve();
-    if (pendingMining) void prepareSelection(pendingMining);
     await starting.catch(() => {
       if (token === loadToken && audio.paused) set({ playing: false });
     });
@@ -776,9 +685,7 @@ async function resolveAndPlay(
     if (signal.aborted || (e as Error).name === 'AbortError') return;
     const position = pendingLoad?.position ?? get().position;
     if (mining) {
-      toast((e as Error).message || 'Mining 暂不可用，正在恢复本曲原音质。');
-      await resolveAndPlay(index, { ...opts, resumeAt: position, autoplay: intendedPlaying,
-        forceOriginal: true, miningFallback: (e as Error).message || 'Mining 成品暂不可用。' });
+      stopMining(position, (e as Error).message || '本曲的 Mining 音频暂不可用，请重试。');
       return;
     }
     if (e instanceof ApiError && (e.code === 2002 || e.status === 429)) {
@@ -1068,7 +975,6 @@ export function cycleMode() {
 
 function unload(keepSourceChoice = false) {
   releaseCloudSource();
-  cancelPreparation();
   loadToken += 1;
   pendingLoad = null;
   loadController?.abort();
@@ -1168,11 +1074,6 @@ if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && 'mediaSession' in 
   if (restored && navigator.onLine) loadLyric(restored.id, loadToken);
 }
 
-function cancelPreparation() {
-  preparation?.abort();
-  preparation = null;
-}
-
 // A ready resolver response verifies the file. canplay verifies this device can decode its bytes.
 function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, metadataOnly = false) {
   const event = metadataOnly ? 'loadedmetadata' : 'canplay';
@@ -1195,23 +1096,6 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, me
     el.src = url;
     if (replacing) el.load();
     if (el.readyState >= (metadataOnly ? 1 : 3) && (!replacing || el.currentSrc === el.src)) ready();
-  });
-}
-
-// Some platforms accept canplay but reject a second play() outside the user gesture.
-// Prove startup while muted; the previous decoder stays in control if it fails.
-function confirmStart(el: HTMLAudioElement, signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const finish = (error?: unknown) => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', aborted);
-      if (error) reject(error); else resolve();
-    };
-    const aborted = () => finish(new DOMException('Aborted', 'AbortError'));
-    const timer = setTimeout(() => finish(new Error('启动 Mining 音频超时。')), 20_000);
-    signal.addEventListener('abort', aborted, { once: true });
-    el.muted = true;
-    el.play().then(() => finish(), finish);
   });
 }
 
@@ -1239,76 +1123,10 @@ async function alignDecoder(el: HTMLAudioElement, positionMs: number, signal: Ab
   });
 }
 
-async function prepareSelection(pending?: PendingMining) {
-  const previous = loaded;
-  if (!previous || previous.id !== currentTrack()?.id) return;
-  cancelPreparation();
-  const canSwitchToStableSource = get().canSwitchToStableSource;
-  if (previous.mining) { set({ mining: 'ready' }); return; }
-  const controller = pending?.controller ?? new AbortController();
-  const deadline = pending?.deadline ?? Date.now() + 45_000;
-  const timeout = setTimeout(() => controller.abort(new Error('Mining 准备超过 45 秒。')), Math.max(0, deadline - Date.now()));
-  preparation = controller;
-  const { signal } = controller;
-  let candidate: HTMLAudioElement | null = null;
-  set({ mining: 'resolving', miningDetail: null, canSwitchToStableSource: false });
-  try {
-    const source = await (pending?.source ?? miningPlayback(previous.id, true, signal, get().unblockMode));
-    if (signal.aborted) return;
-    candidate = plainAudio();
-    const transport = source.growing && audio.currentTime > 0 && sessionFlac.test(source.url) ? seekableUrl(source) : source.url;
-    await waitForMedia(candidate, transport, signal);
-    if (signal.aborted || previous !== loaded || previous.id !== currentTrack()?.id) return;
-    const positionNow = () => Math.min(source.durationMs, mediaCursor());
-    if (needsIndexedMedia(candidate, positionNow() / 1000)) {
-      await waitForMedia(candidate, seekableUrl(source), signal);
-      if (signal.aborted || previous !== loaded) return;
-    }
-    await alignDecoder(candidate, positionNow(), signal);
-    const starting = isPlaybackIntended();
-    if (starting) await confirmStart(candidate, signal);
-    if (signal.aborted || previous !== loaded || previous.id !== currentTrack()?.id) return;
-    // Respect a pause or a zero seek made during candidate startup too.
-    const play = starting && intendedPlaying && !pausing;
-    if (!play) candidate.pause();
-    // Keep the current decoder audible until the replacement actually lands. A slow seek can
-    // finish behind the still-playing original, or a listener may seek/pause during preparation.
-    for (let attempts = 0; attempts < 3; attempts++) {
-      const target = positionNow();
-      if (!candidate.seeking && Math.abs(candidate.currentTime * 1000 - target) <= 180) break;
-      await alignDecoder(candidate, target, signal);
-    }
-    if (signal.aborted || previous !== loaded) return;
-    const position = positionNow();
-    if (candidate.seeking || Math.abs(candidate.currentTime * 1000 - position) > 180) throw Error('未能在当前进度切入 Mining。');
-    const keepPlaying = play && intendedPlaying && !pausing;
-    if (!keepPlaying) candidate.pause();
-    gain = 1;
-    activate(candidate);
-    candidate = null;
-    loaded = { id: previous.id, cursor: position, mining: true, cloudSource: source.local ? undefined : source, local: source.local, publicMining: source.audience === 'public', expiresAt: expiryOf(source) };
-    intendedPlaying = keepPlaying;
-    if (keepPlaying) recordOutput();
-    set({ position, duration: source.durationMs, mining: 'ready', activeMiningEq: true, level: null,
-      preview: false, resolvedVia: null, catalogFileMatch: false, access: null, playing: keepPlaying && !audio.paused, loading: false, canSwitchToStableSource: false });
-  } catch (e) {
-    if (preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
-      const message = (signal.reason?.message ?? (e as Error).message) || '本曲的 Mining 云端音频暂不可用。';
-      set({ mining: 'unavailable', miningDetail: message, canSwitchToStableSource });
-      toast(message);
-    }
-  } finally {
-    clearTimeout(timeout);
-    if (candidate) discard(candidate);
-    if (preparation === controller) preparation = null;
-  }
-}
-
 function reloadSelection() {
   const s = get();
   if ((!loaded && !pendingLoad && s.mining !== 'unavailable') || !currentTrack(s)) return;
-  if (miningSelected() && loaded && loaded.id === currentTrack(s)?.id) return void prepareSelection();
-  const autoplay = pendingLoad || s.loading ? intendedPlaying : audible();
+  const autoplay = pendingLoad || s.loading || s.mining === 'unavailable' ? intendedPlaying : audible();
   void resolveAndPlay(s.index, { resumeAt: audioTime(), autoplay });
 }
 
@@ -1319,7 +1137,6 @@ export function setSound(mode: SoundMode) {
 export function retrySound() {
   const s = get();
   if (s.mining === 'unavailable') {
-    if (loaded && loaded.id === currentTrack()?.id) return void prepareSelection();
     void resolveAndPlay(s.index, { resumeAt: s.position, autoplay: true });
   }
 }
@@ -1337,13 +1154,6 @@ export function setQuality(level: PlayQualityLevel, mode: SoundMode = 'original'
   }
   updateSettings({ quality: level, sound: mode, ...(upgradeOfficial ? { preferUnblock: true } : {}) });
   if (upgradeOfficial) stableSourceTrackId = null;
-  if (!upgradeOfficial && mode === 'original' && previous.sound === 'mining' && loaded
-    && !loaded.mining && loaded.quality === level && loaded.id === currentTrack()?.id) {
-    cancelPreparation();
-    set({ mining: 'idle', canSwitchToStableSource: (!!loaded.local && navigator.onLine)
-      || (s.resolvedVia === 'unblock' && s.access === 'free' && !s.preview) });
-    return;
-  }
   reloadSelection();
 }
 

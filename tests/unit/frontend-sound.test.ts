@@ -58,7 +58,7 @@ describe('sound status', () => {
   it('reports the decoder that remains audible during an unfinished or failed selection', () => {
     const ordinary = { loaded: true, miningEq: null };
     expect(describeSound(false, true, 'idle', ordinary)).toMatchObject({ tone: 'plain', retry: false });
-    expect(describeSound(true, true, 'resolving', ordinary).text).toContain('保留当前播放');
+    expect(describeSound(true, true, 'resolving', ordinary).text).toContain('从当前进度播放');
     expect(describeSound(true, true, 'unavailable', ordinary)).toMatchObject({ retry: true });
   });
 

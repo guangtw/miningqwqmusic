@@ -111,7 +111,7 @@ it('keeps the audible ordinary cache through a failed preparation, then follows 
   fail(new Error('队列已满'));
   await vi.advanceTimersByTimeAsync(10);
   expect(player.playerStore.get().mining).toBe('unavailable');
-  expect(original.paused).toBe(false);
+  expect(original.paused).toBe(true);
   expect(f.invalidate).not.toHaveBeenCalled();
 
   player.retrySound();
@@ -122,7 +122,8 @@ it('keeps the audible ordinary cache through a failed preparation, then follows 
   prepared.dispatchEvent(new Event('canplay'));
   await vi.advanceTimersByTimeAsync(10);
   expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true, position: 4000 });
-  expect(original.paused).toBe(true);
+  expect(prepared).toBe(original);
+  prepared.dispatchEvent(new Event('playing'));
   expect(prepared.muted).toBe(false);
   expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
 

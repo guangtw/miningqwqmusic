@@ -17,7 +17,7 @@ export function streamGeometry(durationMs: number) {
 }
 
 export async function renderStream(input: Response, frames: number, signal: AbortSignal, append: (bytes: Buffer) => Promise<void>,
-  acquire: (processedFrames: number) => Promise<() => void>) {
+  acquire: (processedFrames: number) => Promise<() => void>, savePcm?: (bytes: Buffer) => Promise<void>) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
   stop.throwIfAborted();
@@ -65,7 +65,12 @@ export async function renderStream(input: Response, frames: number, signal: Abor
         } finally { release(); }
       }
     }, stage.child.stdin, { signal: stop }),
-    pipeline(stage.child.stdout, encoder.child.stdin, { signal: stop }),
+    pipeline(stage.child.stdout, async function* (chunks) {
+      for await (const chunk of chunks) {
+        if (savePcm) await savePcm(chunk);
+        yield chunk;
+      }
+    }, encoder.child.stdin, { signal: stop }),
     (async () => {
       let prefix = Buffer.alloc(0);
       let headerWritten = false;
@@ -86,17 +91,22 @@ export async function renderStream(input: Response, frames: number, signal: Abor
 }
 
 
-// A growing FLAC has no final byte offsets. For an immediate native seek, expose
-// its already-rendered samples as PCM24 with a finite WAVE header. This decoder
-// reads the shared FLAC, so it never runs the soundstage or EQ a second time.
-export function seekableWave(frames: number, signal: AbortSignal,
-  encoded: (signal: AbortSignal) => AsyncIterable<Buffer>, seek: (sample: number) => void) {
+export function waveHeader(frames: number) {
   const header = Buffer.alloc(44);
   header.write("RIFF"); header.writeUInt32LE(36 + frames * 6, 4); header.write("WAVEfmt ", 8);
   header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(2, 22);
   header.writeUInt32LE(48000, 24); header.writeUInt32LE(288000, 28);
   header.writeUInt16LE(6, 32); header.writeUInt16LE(24, 34);
   header.write("data", 36); header.writeUInt32LE(frames * 6, 40);
+  return header;
+}
+
+// A growing FLAC has no final byte offsets. For an immediate native seek, expose
+// its already-rendered samples as PCM24 with a finite WAVE header. This decoder
+// reads the shared FLAC, so it never runs the soundstage or EQ a second time.
+export function seekableWave(frames: number, signal: AbortSignal,
+  encoded: (signal: AbortSignal) => AsyncIterable<Buffer>, seek: (sample: number) => void) {
+  const header = waveHeader(frames);
   let samples: AsyncIterator<Buffer> | undefined;
   let pending: Buffer = Buffer.alloc(0);
   async function* decode(sample: number) {

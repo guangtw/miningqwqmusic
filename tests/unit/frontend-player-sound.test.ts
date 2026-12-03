@@ -96,23 +96,29 @@ it.each([false, true])('plays only the requested Mining asset with EQ=%s and no 
   expect(player.playerStore.get()).toMatchObject({ playing: true, mining: 'ready', level: null });
 });
 
-it('retains the track and uses the normal resolver when the cloud asset is unavailable', async () => {
+it('keeps the failed selection silent until the listener explicitly selects an ordinary source', async () => {
   sources.mining.mockRejectedValueOnce(new Error('This asset is unavailable'));
   const player = await start('mining', true);
+  expect(audio().paused).toBe(true);
+  expect(player.audioSource()).toBeNull();
+  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: false, loading: false });
+  expect(sources.original).not.toHaveBeenCalled();
+  player.setQuality('lossless');
+  await settle();
   expect(audio().paused).toBe(false);
-  expect(audio().src).toContain('101.flac');
-  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: true, loading: false });
   expect(sources.original).toHaveBeenCalledTimes(1);
-  expect(sources.mining).toHaveBeenCalledTimes(1);
 });
 
-it('recovers a failed cloud decoder through the normal resolver', async () => {
+it('renews a failed cloud decoder once and never starts another rendition', async () => {
   const player = await start('mining', false);
   audio().dispatchEvent(new Event('error'));
   await settle();
-  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: true, loading: false });
-  expect(sources.mining).toHaveBeenCalledTimes(1);
-  expect(sources.original).toHaveBeenCalledTimes(1);
+  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'ready', playing: true });
+  audio().dispatchEvent(new Event('error'));
+  await settle();
+  expect(player.playerStore.get()).toMatchObject({ index: 0, mining: 'unavailable', playing: false });
+  expect(sources.mining).toHaveBeenCalledTimes(2);
+  expect(sources.original).not.toHaveBeenCalled();
 });
 
 it('keeps the paused cursor when switching from original to cloud Mining', async () => {
@@ -152,7 +158,7 @@ it('waits for an explicit retry after a Mining failure despite repeated room pro
   }
   expect(player.playerStore.get().mining).toBe('unavailable');
   expect(sources.mining).toHaveBeenCalledTimes(1);
-  expect(audio().paused).toBe(false);
+  expect(audio().paused).toBe(true);
   player.retrySound();
   await settle();
   expect(sources.mining).toHaveBeenCalledTimes(2);
@@ -208,7 +214,7 @@ it('invalidates the active ordinary URL and an in-flight Mining lookup when auth
   sources.mining.mockRejectedValueOnce(new Error('Current authorization cannot play this asset'));
   player.setSound('mining');
   await settle();
-  expect(old.paused).toBe(false);
+  expect(old.paused).toBe(true);
   const signal = sources.mining.mock.calls[0][2] as AbortSignal;
   session.version++;
   session.changed();
@@ -216,9 +222,9 @@ it('invalidates the active ordinary URL and an in-flight Mining lookup when auth
   finish();
   await settle();
   expect(signal.aborted).toBe(true);
-  expect(player.audioSource()).toContain('101.flac');
-  expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: true, activeMiningEq: null });
-  expect(sources.original).toHaveBeenCalledTimes(2);
+  expect(player.audioSource()).toBeNull();
+  expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: false, activeMiningEq: null });
+  expect(sources.original).toHaveBeenCalledTimes(1);
 });
 
 it.each(['public', 'playback-authorized'] as const)('respects a prepared %s asset after an entitlement change', async audience => {
@@ -237,33 +243,29 @@ it.each(['public', 'playback-authorized'] as const)('respects a prepared %s asse
     expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true });
   } else {
     expect(sources.mining).toHaveBeenCalledTimes(2);
-    expect(player.audioSource()).toContain('101.flac');
-    expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: true });
+    expect(player.audioSource()).toBeNull();
+    expect(player.playerStore.get()).toMatchObject({ mining: 'unavailable', playing: false });
   }
-  expect(sources.original).toHaveBeenCalledTimes(audience === 'public' ? 0 : 1);
+  expect(sources.original).not.toHaveBeenCalled();
 });
 
-it('never commits a cold decoder which reports the opening after a nonzero seek', async () => {
+it('never plays a native decoder clamped to zero and retries at the saved 34 seconds', async () => {
   const player = await start('original', true);
-  const original = audio();
-  original.currentTime = 34;
-  const create = globalThis.Audio;
-  class ColdDecoder extends FakeAudio {
-    constructor() {
-      super();
-      Object.defineProperty(this, 'currentTime', { get: () => 0, set() {}, configurable: true });
-    }
-  }
-  vi.stubGlobal('Audio', ColdDecoder);
+  const el = audio();
+  el.currentTime = 34;
+  Object.defineProperty(el, 'currentTime', { get: () => el.src.includes('/mining/') ? 0 : 34, set() {}, configurable: true });
   player.setSound('mining');
-  await vi.advanceTimersByTimeAsync(0);
-  vi.stubGlobal('Audio', create);
-  const candidate = FakeAudio.all.at(-1)!;
-  // Native seek completion can report zero even after accepting the target.
-  candidate.dispatchEvent(new Event('seeked'));
+  await vi.advanceTimersByTimeAsync(12500);
+  expect(FakeAudio.all).toHaveLength(1);
+  expect(player.audioTime()).toBe(34000);
+  expect(el.paused).toBe(true);
+  expect(player.playerStore.get().mining).toBe('unavailable');
+  Object.defineProperty(el, 'currentTime', { value: 0, writable: true, configurable: true });
+  player.retrySound();
   await settle();
-  expect(player.audioTime()).toBeGreaterThanOrEqual(34000);
-  expect(original.paused || candidate.muted || candidate.paused).toBe(true);
+  expect(player.audioTime()).toBe(34000);
+  expect(el.paused).toBe(false);
+  expect(sources.original).toHaveBeenCalledTimes(1);
 });
 
 it('recovers the last playing cursor if a cold media error resets its clock before renewal', async () => {
@@ -291,7 +293,8 @@ it('a premature end at 25 seconds in a cold single-track loop resumes the curren
   await settle();
   expect(player.audioTime()).toBe(25200);
   expect(sources.mining).toHaveBeenCalledTimes(2);
-  expect(sources.original).toHaveBeenCalledTimes(1);
+  expect(sources.original).not.toHaveBeenCalled();
+  expect(player.playerStore.get()).toMatchObject({ playing: false, mining: 'unavailable' });
 });
 
 it('restores a suspended app at its last audible cursor, but honors an explicit restart', async () => {

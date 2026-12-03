@@ -12,12 +12,12 @@ const state = globalThis as typeof globalThis & { __musicContext?: AsyncLocalSto
 export const musicContext = state.__musicContext ??= new AsyncLocalStorage<MusicRequestContext>();
 export const requestContext = () => musicContext.getStore();
 
-export function runMusicRequest<T>(request: Request, task: () => T): T {
+export function runMusicRequest<T>(request: Request, task: () => T, sessionOwner?: string): T {
   const path = new URL(request.url).pathname;
   const priority = path.endsWith("/play-url") ? 0 : /\/search(?:\/|$)|\/playlist\/|\/album\/|\/artist\//.test(path) ? 1
     : /\/lyric$|\/comments$|\/quality-options$/.test(path) ? 2 : 3;
   // An opaque scheduling key only; credentials and IPs are never logged.
-  const owner = createHash("sha256").update(request.headers.get("cookie") || request.headers.get("x-forwarded-for") || "anonymous").digest("hex").slice(0, 16);
+  const owner = sessionOwner ?? createHash("sha256").update(request.headers.get("cookie") || request.headers.get("x-forwarded-for") || "anonymous").digest("hex").slice(0, 16);
   return musicContext.run({ signal: request.signal, priority, owner, budget: { remaining: path.endsWith("/play-url") ? 5 : 8 } }, task);
 }
 

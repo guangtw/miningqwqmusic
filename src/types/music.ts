@@ -68,6 +68,7 @@ export type PlaySourceRequestOptions = {
 };
 
 export type PlaySource = {
+  growing?: boolean;
   trackId: string;
   url: string;
   preview: boolean;

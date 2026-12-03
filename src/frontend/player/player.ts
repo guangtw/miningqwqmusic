@@ -284,6 +284,10 @@ const sessionFlac = /^\/api\/music\/track\/\d+\/mining\/session-[0-9a-f]{64}\.fl
 
 // The progressive response has no final byte count. A native decoder can play
 // it immediately, but may clamp seeks to zero until it opens a finite resource.
+function seekableUrl(source: { url: string; growing?: boolean }) {
+  return source.growing ? source.url.replace(/\.flac$/, '.wav') : source.url + '?indexed=1';
+}
+
 function needsIndexedMedia(el: HTMLAudioElement, position: number) {
   const url = el.getAttribute('src');
   if (!url || !sessionFlac.test(url) || position <= 0) return false;
@@ -295,7 +299,7 @@ function needsIndexedMedia(el: HTMLAudioElement, position: number) {
 }
 
 function releaseCloudSource() {
-  const url = audio.getAttribute('src')?.split('?')[0];
+  const url = audio.getAttribute('src')?.split('?')[0].replace(/\.wav$/, '.flac');
   if (url && sessionFlac.test(url)) {
     void fetch(url, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
   }
@@ -524,16 +528,26 @@ async function firstMiningSource(trackId: string, eq: boolean, signal: AbortSign
   } finally { clearTimeout(timer); }
   signal.throwIfAborted();
   const direct = new AbortController();
+  const lookupStarted = Date.now();
   const original = ordinary(AbortSignal.any([direct.signal, signal]));
   try {
     const first = await Promise.any([cloud,
-      original.then(playback => ({ playback, mining: false, pending }))]);
+      original.then(async playback => {
+        // A slow provider frequently releases both lookups together. Allow the
+        // first processed FLAC frame a short lead over starting a second decoder.
+        if (Date.now() - lookupStarted >= 1200) {
+          const ready = await Promise.race([cloud.catch(() => null),
+            new Promise<null>(ok => { timer = setTimeout(() => ok(null), 1400); })]);
+          if (ready) return ready;
+        }
+        return { playback, mining: false, pending };
+      })]);
     if (first.mining) direct.abort();
     return first;
   } catch {
     // Both lookups failed. Apply the ordinary source error/rights policy.
     return { playback: await original, mining: false };
-  }
+  } finally { clearTimeout(timer); }
 }
 
 /** 取播放地址并装进 <audio>；resumeAt 用于续签后从原位置继续 */
@@ -626,9 +640,9 @@ async function resolveAndPlay(
     if (token !== loadToken || !pendingLoad) return;
     if (mining) {
       const indexed = pendingLoad.position > 0 && sessionFlac.test(src.url);
-      await waitForMedia(audio, indexed ? src.url + '?indexed=1' : src.url, signal);
+      await waitForMedia(audio, indexed ? seekableUrl(src) : src.url, signal);
       if (!signal.aborted && pendingLoad && needsIndexedMedia(audio, pendingLoad.position / 1000)) {
-        await waitForMedia(audio, src.url + '?indexed=1', signal);
+        await waitForMedia(audio, seekableUrl(src), signal);
       }
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
@@ -669,6 +683,7 @@ async function resolveAndPlay(
     const active = loaded;
     const starting = intendedPlaying ? softPlay() : Promise.resolve();
     if (pendingMining) void prepareSelection(pendingMining);
+    if (mining) void returnToFlac();
     await starting.catch(() => {
       if (token === loadToken && audio.paused) set({ playing: false });
     });
@@ -1115,28 +1130,47 @@ function confirmStart(el: HTMLAudioElement, signal: AbortSignal) {
   });
 }
 
-async function prepareSelection(pending?: PendingMining) {
+// Only an in-progress native seek uses PCM. Move back to the compressed stream
+// when it has a finite byte index, keeping the existing decoder audible meanwhile.
+async function returnToFlac() {
+  const previous = loaded;
+  const url = audio.getAttribute('src');
+  if (!previous?.mining || !url?.endsWith('.wav')) return;
+  const flac = url.slice(0, -4) + '.flac';
+  if (!sessionFlac.test(flac)) return;
+  const signal = loadController?.signal ?? new AbortController().signal;
+  try {
+    const response = await fetch(flac + '?indexed=1', { method: 'HEAD', credentials: 'same-origin',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
+    if (response.ok && previous === loaded && miningSelected() && !preparation) {
+      await prepareSelection(undefined, true);
+    }
+  } catch { /* The current lossless stream remains playable. */ }
+}
+
+async function prepareSelection(pending?: PendingMining, resumeFlac = false) {
   const previous = loaded;
   if (!previous || previous.id !== currentTrack()?.id) return;
   cancelPreparation();
   const canSwitchToStableSource = get().canSwitchToStableSource;
-  if (previous.mining) { set({ mining: 'ready' }); return; }
+  if (previous.mining && !resumeFlac) { set({ mining: 'ready' }); return; }
   const controller = pending?.controller ?? new AbortController();
   const deadline = pending?.deadline ?? Date.now() + 45_000;
   const timeout = setTimeout(() => controller.abort(new Error('Mining 准备超过 45 秒。')), Math.max(0, deadline - Date.now()));
   preparation = controller;
   const { signal } = controller;
   let candidate: HTMLAudioElement | null = null;
-  set({ mining: 'resolving', miningDetail: null, canSwitchToStableSource: false });
+  if (!resumeFlac) set({ mining: 'resolving', miningDetail: null, canSwitchToStableSource: false });
   try {
     const source = await (pending?.source ?? music.miningSource(previous.id, true, signal, get().unblockMode));
     if (signal.aborted) return;
     candidate = plainAudio();
-    await waitForMedia(candidate, source.url, signal);
+    const transport = source.growing && audio.currentTime > 0 && sessionFlac.test(source.url) ? seekableUrl(source) : source.url;
+    await waitForMedia(candidate, transport, signal);
     if (signal.aborted || previous !== loaded || previous.id !== currentTrack()?.id) return;
     const positionNow = () => Math.min(source.durationMs, audio.currentTime * 1000);
     if (needsIndexedMedia(candidate, positionNow() / 1000)) {
-      await waitForMedia(candidate, source.url + '?indexed=1', signal);
+      await waitForMedia(candidate, seekableUrl(source), signal);
       if (signal.aborted || previous !== loaded) return;
     }
     candidate.currentTime = positionNow() / 1000;
@@ -1154,10 +1188,11 @@ async function prepareSelection(pending?: PendingMining) {
     loaded = { id: previous.id, mining: true, publicMining: source.audience === 'public', expiresAt: expiryOf(source) };
     intendedPlaying = play;
     if (play) recordOutput();
+    if (!resumeFlac) void returnToFlac();
     set({ position, duration: source.durationMs, mining: 'ready', activeMiningEq: true, level: null,
       preview: false, resolvedVia: null, catalogFileMatch: false, access: null, playing: play && !audio.paused, loading: false, canSwitchToStableSource: false });
   } catch (e) {
-    if (preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
+    if (!resumeFlac && preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
       const message = (signal.reason?.message ?? (e as Error).message) || '本曲的 Mining 云端音频暂不可用。';
       set({ mining: 'unavailable', miningDetail: message, canSwitchToStableSource });
       toast(message);

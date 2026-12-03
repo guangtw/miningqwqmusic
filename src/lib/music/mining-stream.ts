@@ -84,3 +84,54 @@ export async function renderStream(input: Response, frames: number, signal: Abor
   try { await Promise.all(tasks); }
   finally { controller.abort(); await Promise.allSettled(tasks); }
 }
+
+
+// A growing FLAC has no final byte offsets. For an immediate native seek, expose
+// its already-rendered samples as PCM24 with a finite WAVE header. This decoder
+// reads the shared FLAC, so it never runs the soundstage or EQ a second time.
+export function seekableWave(frames: number, signal: AbortSignal,
+  encoded: (signal: AbortSignal) => AsyncIterable<Buffer>, seek: (sample: number) => void) {
+  const header = Buffer.alloc(44);
+  header.write("RIFF"); header.writeUInt32LE(36 + frames * 6, 4); header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(2, 22);
+  header.writeUInt32LE(48000, 24); header.writeUInt32LE(288000, 28);
+  header.writeUInt16LE(6, 32); header.writeUInt16LE(24, 34);
+  header.write("data", 36); header.writeUInt32LE(frames * 6, 40);
+  let samples: AsyncIterator<Buffer> | undefined;
+  let pending: Buffer = Buffer.alloc(0);
+  async function* decode(sample: number) {
+    const stop = new AbortController();
+    const workerSignal = AbortSignal.any([stop.signal, signal]);
+    const child = spawn(ffmpeg, ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
+      "-probesize", "32768", "-analyzeduration", "0", "-f", "flac", "-i", "pipe:0", "-af", "atrim=start_sample=" + sample, "-f", "s24le", "pipe:1"],
+      { signal: workerSignal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    const closed = new Promise<number | null>((ok, fail) => { child.on("error", fail); child.once("close", ok); });
+    const feed = pipeline(Readable.from(encoded(workerSignal)), child.stdin!, { signal: workerSignal });
+    // Register handlers immediately, including when a consumer cancels between pulls.
+    void feed.catch(() => {}); void closed.catch(() => {});
+    try {
+      for await (const chunk of child.stdout!) yield chunk as Buffer;
+      if (await closed !== 0) throw Error("Lossless seek decoder failed");
+      await feed;
+    } finally { stop.abort(); await Promise.allSettled([closed, feed]); }
+  }
+  return { size: 44 + frames * 6, file: {
+    async read(buffer: Buffer, offset: number, length: number, position: number) {
+      signal.throwIfAborted();
+      if (position < 44) return { bytesRead: header.copy(buffer, offset, position, Math.min(44, position + length)) };
+      if (!samples) {
+        const sample = Math.floor((position - 44) / 6);
+        seek(sample);
+        samples = decode(sample);
+        const first = await samples.next();
+        if (!first.done) pending = first.value.subarray((position - 44) % 6);
+      } else if (!pending.length) {
+        const next = await samples.next();
+        if (!next.done) pending = next.value;
+      }
+      const bytesRead = pending.copy(buffer, offset, 0, Math.min(length, pending.length));
+      pending = pending.subarray(bytesRead);
+      return { bytesRead };
+    },
+  }, close: () => samples?.return?.() };
+}

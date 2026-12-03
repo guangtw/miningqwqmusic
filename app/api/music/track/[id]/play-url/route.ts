@@ -2,6 +2,7 @@ import { runMusicRequest } from "@/src/lib/music/request-context";
 import { failure, success } from "@/src/lib/api-response";
 import { toAppError } from "@/src/lib/errors";
 import { requestsOfflineAudio } from "@/src/lib/music/offline-audio";
+import { rememberSessionSource } from "@/src/lib/music/session-play-source";
 import { getPlaySource } from "@/src/lib/music/service";
 import { resolvePlaybackAuthorizationState, toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { createTraceId } from "@/src/lib/trace";
@@ -39,6 +40,9 @@ async function handleGET(request: Request, context: Context) {
       ...(requestsOfflineAudio(searchParams.get("offline")) ? { forOffline: true } : {}),
       unblockMode: effectiveUnblockMode
     });
+    if (canUseUnblock && requestedLevel === "hires") {
+      rememberSessionSource(request, id, authorizationVersion, effectiveUnblockMode, data);
+    }
     const response = success(
       {
         ...data,

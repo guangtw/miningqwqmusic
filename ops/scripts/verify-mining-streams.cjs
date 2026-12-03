@@ -40,23 +40,25 @@ async function listen({ id, cookie }, start) {
   if (!media.ok || media.headers.get('content-type') !== 'audio/flac') throw Error('Missing FLAC response');
   const codec = existsSync('/usr/local/libexec/mining-cloud/ffmpeg') ? '/usr/local/libexec/mining-cloud/ffmpeg' : 'ffmpeg';
   const decoder = spawn(codec, ['-v', 'error', '-threads', '1', '-probesize', '32768', '-analyzeduration', '0',
-    '-f', 'flac', '-i', 'pipe:0', '-t', '5', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    '-f', 'flac', '-i', 'pipe:0', '-t', '5', '-f', 's24le', '-ar', '48000', '-ac', '2', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const finished = new Promise((resolve, reject) => { decoder.on('error', reject); decoder.on('close', c => c === 0 ? resolve() : reject(Error('Decoder failed'))); });
   const feeding = pipeline(Readable.fromWeb(media.body), decoder.stdin).catch(() => {});
   const cancel = () => decoder.kill();
   limit.addEventListener('abort', cancel, { once: true });
   let audibleMs = null, bytes = 0;
+  const blocks = [];
   try {
     for await (const pcm of decoder.stdout) {
       bytes += pcm.length;
-      for (let i = 0; audibleMs === null && i + 1 < pcm.length; i += 2) {
-        if (Math.abs(pcm.readInt16LE(i)) >= 8) audibleMs = Math.round(performance.now() - start);
+      blocks.push(pcm);
+      for (let i = 0; audibleMs === null && i + 2 < pcm.length; i += 3) {
+        if (Math.abs(pcm.readIntLE(i, 3)) >= 2048) audibleMs = Math.round(performance.now() - start);
       }
     }
     await finished;
   } finally { stop.abort(); decoder.kill(); await feeding; limit.removeEventListener('abort', cancel); }
-  if (audibleMs === null || bytes !== 5 * 48000 * 4) throw Error('Missing audible five seconds for ' + id);
-  return { id, readyMs, audibleMs, decodedSeconds: bytes / 192000, url, cookie };
+  if (audibleMs === null || bytes !== 5 * 48000 * 6) throw Error('Missing audible five seconds for ' + id);
+  return { id, readyMs, audibleMs, decodedSeconds: bytes / 288000, probe: Buffer.concat(blocks).subarray(3 * 288000, 3 * 288000 + 9600), url, cookie };
 }
 
 (async () => {
@@ -73,10 +75,15 @@ async function listen({ id, cookie }, start) {
     }
     for (const result of results) if (result.status === 'rejected') throw result.reason;
     const first = results[0].value;
-    for (const headers of [{}, { cookie: group[1].cookie }]) {
-      const denied = await fetch(first.url, { method: 'HEAD', headers, signal: limit });
+    const wave = first.url.replace(/\.flac$/, '.wav');
+    const at = 44 + 3 * 288000;
+    const slice = await fetch(wave, { headers: { cookie: first.cookie, range: 'bytes=' + at + '-' + (at + first.probe.length - 1) }, signal: limit });
+    if (slice.status !== 206 || !first.probe.equals(Buffer.from(await slice.arrayBuffer()))) throw Error('Lossless seek differs from continuous output');
+    for (const url of [first.url, wave]) for (const headers of [{}, { cookie: group[1].cookie }]) {
+      const denied = await fetch(url, { method: 'HEAD', headers, signal: limit });
       if (denied.status !== 404) throw Error('Audio crossed session boundary');
     }
+    for (const { value } of results) await fetch(value.url, { method: 'DELETE', headers: { cookie: value.cookie }, signal: limit });
     if (results.some(r => r.value.audibleMs > 8000)) throw Error('Three-listener cold start exceeded eight seconds');
   } finally {
     for (const { id, email } of users) await db.user.deleteMany({ where: { id, email } });

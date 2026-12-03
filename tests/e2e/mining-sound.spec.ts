@@ -628,21 +628,28 @@ for (const shell of ['Harmony', 'Android']) {
     test.skip(!isMobile);
     const log = await prepare(page, { sound: 'mining', eq: false }, { webAudio: true, seconds: 30 });
     const url = '/api/music/track/201/mining/session-' + 'a'.repeat(64) + '.flac';
+    const wave = url.replace(/\.flac$/, '.wav');
+    let completed = shell !== 'Harmony', waveRequests = 0;
     await page.route('**/201/mining?eq=1', route => route.fulfill({ json: { code: 0, data: {
       trackId: '201', eq: true, url, audience: 'playback-authorized', preview: false, frames: 1440000,
-      sampleRate: 48000, durationMs: 30000, renderVersion: 'mining-session-flac-v1',
+      sampleRate: 48000, durationMs: 30000, growing: !completed, renderVersion: 'mining-session-flac-v1',
     } } }));
     const flac = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=550:sample_rate=48000:duration=30',
       '-ac', '2', '-c:a', 'flac', '-f', 'flac', 'pipe:1']);
     flac.writeUInt32BE(1440000, 22);
-    await page.route('**' + url + '*', route => {
+    const pcm = probeWav(true, false, 550, 30);
+    const serve = (bytes: Buffer, type: string) => (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'HEAD') completed = true;
+      if (type === 'audio/wav') waveRequests++;
       const requested = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
-      const start = Number(requested?.[1] ?? 0), end = Math.min(flac.length - 1, Number(requested?.[2] || flac.length - 1));
+      const start = Number(requested?.[1] ?? 0), end = Math.min(bytes.length - 1, Number(requested?.[2] || bytes.length - 1));
       return route.fulfill({ status: requested ? 206 : 200, headers: {
-        'Content-Type': 'audio/flac', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1),
-        ...(requested ? { 'Content-Range': `bytes ${start}-${end}/${flac.length}` } : {}),
-      }, body: flac.subarray(start, end + 1) });
-    });
+        'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1),
+        ...(requested ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}),
+      }, body: bytes.subarray(start, end + 1) });
+    };
+    await page.route('**' + url + '*', serve(flac, 'audio/flac'));
+    await page.route('**' + wave, serve(pcm, 'audio/wav'));
     await page.addInitScript(shell => {
       // Progressive FLAC can expose an empty seekable range until the final byte count is known.
       const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seekable')!;
@@ -662,7 +669,10 @@ for (const shell of ['Harmony', 'Android']) {
     await systemAction(page, 'seekto', 5);
     await visibility(page, false);
     await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(5);
-    expect((await mediaState(page))?.url).toContain(url + (shell === 'Harmony' ? '?indexed=1' : ''));
+    if (shell === 'Harmony') {
+      await expect.poll(() => waveRequests).toBeGreaterThan(0);
+      await expect.poll(async () => (await mediaState(page))?.url).toContain(url);
+    } else expect((await mediaState(page))?.url).toContain(url);
     expect((await graphEvidence(page)).contexts).toBe(0);
     expect(log.localDSP).toEqual([]);
   });

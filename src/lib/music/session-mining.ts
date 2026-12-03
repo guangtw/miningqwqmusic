@@ -7,9 +7,10 @@ import { once, EventEmitter } from "node:events";
 import { accountServiceUrl } from "@/src/lib/account-service";
 import type { PlayUnblockMode } from "@/src/types/music";
 import { officialAudioHttpsUrl } from "./offline-audio";
+import { miningSessionCookie, miningSessionOwner, recentSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
-import { renderStream, streamGeometry } from "./mining-stream";
+import { renderStream, streamGeometry, seekableWave } from "./mining-stream";
 import { MiningScheduler } from "./mining-scheduler";
 
 const MAX_BYTES = 1200 * 1024 ** 2;
@@ -44,8 +45,7 @@ async function fetchRecording(initial: string, signal: AbortSignal) {
 }
 
 async function session(request: Request) {
-  const cookie = request.headers.get("cookie")?.split(";").map(s => s.trim())
-    .find(s => /^mqm_refresh_token=[^;\s]+$/.test(s));
+  const cookie = miningSessionCookie(request);
   if (!cookie) throw unavailable();
   const response = await fetch(accountServiceUrl(["auth", "session"]), {
     headers: { cookie }, redirect: "error", cache: "no-store",
@@ -56,7 +56,7 @@ async function session(request: Request) {
   const grant = body?.data?.playbackAuthorization;
   const until = grant?.expiresAt == null ? Infinity : Date.parse(grant.expiresAt);
   if (body?.code !== 0 || grant?.enabled !== true || grant.status !== "active" || !(until > Date.now())) throw unavailable();
-  return { owner: createHash("sha256").update(cookie).digest("hex"), version: grant.version as number, until };
+  return { owner: miningSessionOwner(cookie), version: grant.version as number, until };
 }
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode;
@@ -72,6 +72,8 @@ class Job {
   readers = 0;
   lastUsed = Date.now();
   firstRead = 0;
+  playClock = 0;
+  waveReaders = 0;
   lengthRequested = false;
   audioStart = Infinity;
   done = false;
@@ -135,7 +137,7 @@ async function render(job: Job, url: string, maxBytes: number) {
     }
     job.events.emit("progress");
   }, async processed => {
-    const lead = () => processed / 48000 - (job.firstRead ? (Date.now() - job.firstRead) / 1000 : 0);
+    const lead = () => processed / 48000 - (job.playClock ? (Date.now() - job.playClock) / 1000 : 0);
     // Leave CPU for a new listener once concurrent streams have enough audio in reserve.
     // Length-dependent seeks can finish at spare capacity without deferring a cold start.
     while (!job.lengthRequested && lead() > 25 && [...pool.jobs.values()].filter(j => !j.done).length >= 3) {
@@ -152,10 +154,12 @@ async function resolveRecording(ticket: Ticket) {
   const signal = ticket.controller.signal;
   const request = new Request("https://mining.invalid/play-url", { signal });
   const source = await runMusicRequest(request, async () => {
+    const recent = recentSessionSource(ticket.owner, ticket.id, ticket.version, ticket.mode);
+    if (recent && mediaAddress(recent.url)) return recent;
     const selected = await getPlaySource(ticket.id, { level: "hires", unblockMode: ticket.mode });
     if (mediaAddress(selected.url) || ticket.mode === "force_off") return selected;
     return getPlaySource(ticket.id, { level: "hires", unblockMode: "force_off" });
-  });
+  }, ticket.owner.slice(0, 16));
   signal.throwIfAborted();
   const url = mediaAddress(source.url);
   if (!url || source.trackId !== ticket.id || source.preview !== false || source.restrictionReason ||
@@ -177,7 +181,7 @@ async function resolveRecording(ticket: Ticket) {
       const now = Date.now();
       for (const t of worker.tickets) if (t.until <= now) drop(t);
       if (now - worker.created > MAX_AGE || (!worker.done && now - worker.created > worker.frames / 48 + 120_000) ||
-          (!worker.firstRead && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 30_000)) dispose(worker);
+          (!worker.readers && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 60_000)) dispose(worker);
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
@@ -215,7 +219,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     while (job.written <= job.audioStart) await once(job.events, "progress", { signal });
     job.lastUsed = Date.now();
     return { trackId: id, eq: true, audience: "playback-authorized", preview: false, frames: job.frames,
-      sampleRate: 48000, durationMs: job.frames / 48, renderVersion: "mining-session-flac-v1",
+      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, renderVersion: "mining-session-flac-v1",
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
   } catch (error) {
     if (!current.job || current.waiters === 1 && !current.job.firstRead) drop(current);
@@ -226,33 +230,52 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
   }
 }
 
-export async function openSessionMining(request: Request, id: string, key: string) {
+export async function openSessionMining(request: Request, id: string, key: string, wave = false) {
   const ticket = pool.tickets.get(key);
   if (!ticket?.job || ticket.id !== id) throw unavailable();
   const grant = await session(request);
   const job = ticket.job;
   if (ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.until <= Date.now() ||
-      ticket.controller.signal.aborted || job.readers >= 32) throw unavailable();
+      ticket.controller.signal.aborted || job.readers >= 32 || wave && job.waveReaders >= 6) throw unavailable();
   const reader = new AbortController();
   const signal = AbortSignal.any([request.signal, reader.signal, ticket.controller.signal]);
   job.readers++;
   job.lastUsed = Date.now();
   job.firstRead ||= job.lastUsed;
-  return { size: job.done ? job.written : undefined,
+  job.playClock ||= job.firstRead;
+  async function readFlac(buffer: Buffer, offset: number, length: number, position: number, active = signal) {
+    active.throwIfAborted();
+    while (!job.done && job.written <= position) await once(job.events, "progress", { signal: active });
+    job.lastUsed = Date.now();
+    if (position >= job.written) return { bytesRead: 0 };
+    return job.file!.read(buffer, offset, Math.min(job.written - position, length), position);
+  }
+  async function* encoded(active: AbortSignal) {
+    let at = 0;
+    while (true) {
+      const block = Buffer.allocUnsafe(64 * 1024);
+      const { bytesRead } = await readFlac(block, 0, block.length, at, active);
+      if (!bytesRead) return;
+      yield block.subarray(0, bytesRead);
+      at += bytesRead;
+    }
+  }
+  const pcm = wave ? seekableWave(job.frames, signal, encoded, sample => {
+    job.playClock = Math.min(job.playClock, Date.now() - sample / 48);
+  }) : undefined;
+  if (pcm) job.waveReaders++;
+  return { size: pcm?.size ?? (job.done ? job.written : undefined),
     async complete() {
       job.lengthRequested = true;
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;
     },
     deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
-    file: { async read(buffer: Buffer, offset: number, length: number, position: number) {
-      signal.throwIfAborted();
-      while (!job.done && job.written <= position) await once(job.events, "progress", { signal });
-      job.lastUsed = Date.now();
-      if (position >= job.written) return { bytesRead: 0 };
-      return job.file!.read(buffer, offset, Math.min(job.written - position, length), position);
-    } },
-    async release() { job.readers--; job.lastUsed = Date.now(); reader.abort(); } };
+    file: pcm?.file ?? { read: readFlac },
+    async release() {
+      job.readers--; job.lastUsed = Date.now(); reader.abort();
+      if (pcm) { job.waveReaders--; await pcm.close(); }
+    } };
 }
 
 export async function releaseSessionMining(request: Request, id: string, key: string) {

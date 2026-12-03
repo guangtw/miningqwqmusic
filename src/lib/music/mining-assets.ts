@@ -232,14 +232,14 @@ export async function miningAudio(request: Request, id: string, name: string) {
     const match = /^([01]|session)-([0-9a-f]{64})\.(wav|flac)$/.exec(name);
     if (!match) throw unavailable();
     const sessionAudio = match[1] === "session";
-    if (sessionAudio !== (match[3] === "flac")) throw unavailable();
-    const asset = sessionAudio ? await openSessionMining(request, id, match[2]) : await openAudio(request, id, match[1] === "1", match[2]);
+    if (!sessionAudio && match[3] !== "wav") throw unavailable();
+    const asset = sessionAudio ? await openSessionMining(request, id, match[2], match[3] === "wav") : await openAudio(request, id, match[1] === "1", match[2]);
     closeAsset = asset.release;
     retentionSignal = asset.retentionSignal;
     retentionSignal?.throwIfAborted();
     if (Date.now() >= asset.deadline()) throw unavailable();
     let size = asset.size;
-    const etag = '"' + match[2] + '"';
+    const etag = '"' + match[2] + (sessionAudio ? "." + match[3] : "") + '"';
     const ifRange = request.headers.get("if-range");
     const range = !ifRange || ifRange === etag ? request.headers.get("range") : null;
     // A progressive FLAC GET can start before its final byte count is known.
@@ -266,7 +266,7 @@ export async function miningAudio(request: Request, id: string, name: string) {
       [start, end] = interval;
       headers.set("Content-Range", "bytes " + start + "-" + end + "/" + size);
     }
-    headers.set("Content-Type", sessionAudio ? "audio/flac" : "audio/wav");
+    headers.set("Content-Type", match[3] === "flac" ? "audio/flac" : "audio/wav");
     headers.set("X-Accel-Buffering", "no");
     if (Number.isFinite(end)) headers.set("Content-Length", String(end - start + 1));
     const status = partial ? 206 : 200;

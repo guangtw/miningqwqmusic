@@ -311,3 +311,18 @@ it('restores a suspended app at its last audible cursor, but honors an explicit 
   restored.seek(0);
   expect(restored.audioTime()).toBe(0);
 });
+it('accepts a native lock-screen rewind during cold Mining without reloading the decoder', async () => {
+  sources.mining.mockResolvedValue({ trackId: track.id, url: assetUrl(track.id, true), eq: true,
+    durationMs: 180000, frames: 8640000, sampleRate: 48000, renderVersion: 'mining-session-flac-v1' });
+  const player = await start('mining', true);
+  audio().currentTime = 32;
+  audio().dispatchEvent(new Event('timeupdate'));
+  audio().dispatchEvent(new Event('seeking'));
+  audio().currentTime = 0;
+  audio().dispatchEvent(new Event('timeupdate'));
+  audio().dispatchEvent(new Event('seeked'));
+  await settle();
+  expect(player.audioTime()).toBe(0);
+  expect(audio().paused).toBe(false);
+  expect(sources.mining).toHaveBeenCalledTimes(1);
+});

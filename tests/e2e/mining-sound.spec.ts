@@ -257,7 +257,7 @@ test('unavailable Mining stays silent until the listener chooses ordinary playba
   expect(log.localDSP).toEqual([]);
 });
 
-test('a pending full recording preserves the ordinary lyric and cursor on handover', async ({ page }) => {
+test('a pending full recording preserves the lyric and selected cursor until playback', async ({ page }) => {
   test.skip(process.env.PLAYWRIGHT_MINING_FULL_TRACK !== '1');
   const log = await prepare(page, { sound: 'mining' }, { trackId: '201' });
   let release!: () => void;
@@ -405,7 +405,7 @@ test.describe('rendered catalog', () => {
     await info.attach('cold-render-handoff', { contentType: 'application/json', body: JSON.stringify({ id, polls, graph, active, marker: inside }) });
   });
 
-  test('cancelling an in-flight quality switch leaves the existing ordinary decoder audible', async ({ page, isMobile }) => {
+  test('cancelling an in-flight quality switch resumes ordinary playback on the shared decoder', async ({ page, isMobile }) => {
     const log = await prepare(page, { eq: true }, { webAudio: true });
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

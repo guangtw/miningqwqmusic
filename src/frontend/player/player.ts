@@ -177,6 +177,7 @@ let loaded: {
   quality?: PlayQualityLevel;
   awaitingVolume?: boolean;
   cursor?: number;
+  seeking?: boolean;
   outputRecorded?: 'original' | 'processed';
   local?: OfflinePlayback;
   cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
@@ -266,7 +267,7 @@ function mediaCursor() {
   const sampled = audio.currentTime * 1000;
   const previous = loaded?.cursor ?? 0;
   // A decoder can clear its timeline before dispatching error or loadedmetadata.
-  if (!Number.isFinite(sampled) || audio.seeking) return previous;
+  if (!Number.isFinite(sampled) || loaded?.seeking || audio.seeking) return previous;
   const cold = loaded?.cloudSource?.renderVersion === 'mining-session-flac-v1';
   return (cold || sampled < 350) && sampled + 1500 < previous ? previous : sampled;
 }
@@ -332,7 +333,7 @@ window.addEventListener('pagehide', (event) => { if (!event.persisted) releaseCl
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
 const outgoing = () => !loaded || loaded.id !== currentTrack()?.id;
 function syncPosition() {
-  if (outgoing() || !loaded) return;
+  if (outgoing() || !loaded || loaded.seeking) return;
   if (loaded.cloudSource?.renderVersion === 'mining-session-flac-v1' && !audio.paused && !audio.seeking && audio.readyState >= 2 &&
       audio.currentTime * 1000 + 1500 < (loaded.cursor ?? 0) && !repairedClock) {
     repairedClock = true;
@@ -380,6 +381,15 @@ function wire(el: HTMLAudioElement) {
   }
   const on = (type: string, fn: () => void) => el.addEventListener(type, () => {
     if (el === audio && !outgoing()) fn();
+  });
+  on('seeking', () => { if (loaded) loaded.seeking = true; });
+  on('seeked', () => {
+    if (!loaded?.seeking) return;
+    loaded.seeking = false;
+    // System transport controls can seek directly on Harmony's native decoder.
+    if (Number.isFinite(audio.currentTime)) loaded.cursor = audio.currentTime * 1000;
+    repairedClock = false;
+    syncPosition();
   });
   on('timeupdate', syncPosition);
   on('durationchange', () => {
@@ -921,7 +931,10 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     return;
   }
   if (currentTrack(s)?.id === track.id && s.loading) {
-    set({ index: r.index });
+    if (pendingLoad?.id === track.id) {
+      pendingLoad.position = remoteTarget.positionMs;
+      set({ index: r.index, position: pendingLoad.position });
+    } else set({ index: r.index });
     if (!r.playing) softPause();
     return;
   }

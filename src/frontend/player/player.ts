@@ -1179,12 +1179,13 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, me
 
 // A progressive FLAC can emit canplay with a fraction of a second of audio in WebView2.
 function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline: number) {
+  const quickStart = deadline - performance.now() >= 5500;
   const enough = () => {
     const ranges = el.buffered;
     if (!ranges || !intendedPlaying || pendingLoad?.position !== 0) return true;
     // WebView2 may suspend its own preload below eight seconds until play().
     // Once idle, waiting cannot grow this buffer. Keep enough for a short dropout.
-    const lead = el.networkState === HTMLMediaElement.NETWORK_IDLE ? 2.25 : 8;
+    const lead = quickStart && el.networkState === HTMLMediaElement.NETWORK_IDLE ? 2.25 : 8;
     const end = Math.min(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity, lead);
     for (let i = 0; i < ranges.length; i++) {
       if (ranges.start(i) <= 0.05 && ranges.end(i) >= end - 0.05) return true;
@@ -1195,6 +1196,7 @@ function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline
   return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
+      clearInterval(checkBuffered);
       el.removeEventListener('progress', progress);
       el.removeEventListener('suspend', progress);
       el.removeEventListener('error', fail);
@@ -1205,6 +1207,8 @@ function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline
     const progress = () => { if (enough()) finish(); };
     const fail = () => finish(new Error('这台设备暂时无法播放本曲的 Mining 音频。'));
     const timer = setTimeout(finish, Math.max(0, deadline - performance.now()));
+    // The decoder can extend buffered after the last network progress or suspend event.
+    const checkBuffered = setInterval(progress, 100);
     el.addEventListener('progress', progress);
     el.addEventListener('suspend', progress);
     el.addEventListener('error', fail);

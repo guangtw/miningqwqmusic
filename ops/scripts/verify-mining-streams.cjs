@@ -14,6 +14,7 @@ const { PrismaClient } = require(loginRoot + '/node_modules/@prisma/client');
 const db = new PrismaClient();
 const users = [];
 const limit = AbortSignal.timeout(50_000);
+const seekSecond = 28;
 
 async function listener(id) {
   const token = randomBytes(48).toString('base64url');
@@ -46,7 +47,7 @@ async function listen({ id, cookie }, start) {
   const cancel = () => decoder.kill();
   limit.addEventListener('abort', cancel, { once: true });
   let audibleMs = null, bytes = 0;
-  const probeAt = 3 * 288000;
+  const probeAt = seekSecond * 288000;
   const probe = Buffer.alloc(9600);
   try {
     for await (const pcm of decoder.stdout) {
@@ -79,10 +80,17 @@ async function listen({ id, cookie }, start) {
     for (const result of results) if (result.status === 'rejected') throw result.reason;
     const first = results[0].value;
     const wave = first.url.replace(/\.flac$/, '.wav');
-    const at = 44 + 3 * 288000;
+    const targetFrame = seekSecond * 48000;
+    const readinessUrl = first.url + '?seekFrame=' + targetFrame;
+    const readiness = await fetch(readinessUrl, { method: 'HEAD', headers: { cookie: first.cookie }, signal: limit });
+    const frames = Number(readiness.headers.get('X-Mining-Rendered-Frames'));
+    if (readiness.status !== 204 || !Number.isSafeInteger(frames) || frames < targetFrame) {
+      throw Error('Already decoded seek position was not available');
+    }
+    const at = 44 + seekSecond * 288000;
     const slice = await fetch(wave, { headers: { cookie: first.cookie, range: 'bytes=' + at + '-' + (at + first.probe.length - 1) }, signal: limit });
     if (slice.status !== 206 || !first.probe.equals(Buffer.from(await slice.arrayBuffer()))) throw Error('Lossless seek differs from continuous output');
-    for (const url of [first.url, wave]) for (const headers of [{}, { cookie: group[1].cookie }]) {
+    for (const url of [first.url, wave, readinessUrl]) for (const headers of [{}, { cookie: group[1].cookie }]) {
       const denied = await fetch(url, { method: 'HEAD', headers, signal: limit });
       if (denied.status !== 404) throw Error('Audio crossed session boundary');
     }

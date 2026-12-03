@@ -64,6 +64,7 @@ export const INSTALL_CONTROLS = `(() => {
   });
   // Reuse the player's lyric response, without making another request or forwarding its headers.
   const originalFetch = window.fetch;
+  let preparation = 0;
   let foregroundAt = -Infinity;
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) foregroundAt = performance.now();
@@ -77,6 +78,19 @@ export const INSTALL_CONTROLS = `(() => {
     // ArkWeb has applied Set-Cookie when fetch resolves. Flush rotating credentials
     // before the page acknowledges the change, including logout and email sign-in.
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (method.toUpperCase() === 'GET' && target.origin === location.origin &&
+        new RegExp('^/api/music/track/[0-9]+/(mining|play-url)$').test(target.pathname)) {
+      const request = ++preparation;
+      const bridge = window.recordStoreMedia;
+      bridge?.beginPreparation?.(request);
+      return result.then(response => {
+        if (!response.ok) bridge?.finishPreparation?.(request);
+        return response;
+      }, error => {
+        bridge?.finishPreparation?.(request);
+        throw error;
+      });
+    }
     if (method.toUpperCase() === 'POST' && target.origin === location.origin &&
         target.pathname.startsWith('/api/account/auth/')) {
       const started = performance.now();

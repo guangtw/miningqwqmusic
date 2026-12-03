@@ -210,6 +210,26 @@ test('the audio task survives decoder handoff and releases on a settled pause', 
   session.update(true, 8200, 20000);
   await session.work;
   assert.equal(starts, beforeRecovery + 1);
+  const beforeColdSeek = stops;
+  session.update(false, 20000, 20000);
+  session.beginPreparation(1);
+  session.update(false, 0, 0); // ArkWeb releases the finished AVPlayer.
+  session.beginPreparation(2);
+  session.finishPreparation(1); // A superseded request can complete late.
+  await session.work;
+  assert.equal(states.at(-1), 'buffering');
+  assert.equal(stops, beforeColdSeek);
+  session.update(true, 280, 30000);
+  await session.work;
+  session.finishPreparation(2);
+  await session.work;
+  assert.equal(states.at(-1), 'playing');
+  session.beginPreparation(3);
+  session.finishPreparation(3);
+  await session.work;
+  for (const fn of [...timers.values()]) fn();
+  await session.work;
+  assert.equal(stops, beforeColdSeek + 1);
 });
 
 test('Home at 1:56 in a 754-track queue keeps the absolute index and advances across the old limit', async () => {

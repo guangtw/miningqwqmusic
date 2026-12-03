@@ -323,7 +323,7 @@ struct MusicSurface {
           .onControllerAttached(() => {
             this.attached = true;
             if (this.session) this.controller.registerJavaScriptProxy(this.session, 'recordStoreMedia',
-              ['metadataChanged', 'webPlayback', 'ownsNativeAudio']);
+              ['metadataChanged', 'webPlayback', 'ownsNativeAudio', 'beginPreparation', 'finishPreparation']);
             this.registerPlayer();
           })
           .onPageBegin(() => { this.unavailable = false; this.channel?.reset(); })

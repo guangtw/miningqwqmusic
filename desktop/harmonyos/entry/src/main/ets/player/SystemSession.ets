@@ -26,6 +26,8 @@ export class SystemSession {
   private launch?: WantAgent;
   private background: boolean = false;
   private releaseTimer: number = -1;
+  private preparingRequest: number = 0;
+  private preparingTimer: number = -1;
   private work: Promise<void> = Promise.resolve();
   private context: common.UIAbilityContext;
   private controller?: webview.WebviewController;
@@ -98,6 +100,7 @@ export class SystemSession {
   }
 
   private command(action: string, time: number = 0): void {
+    if (action === 'pause') this.finishPreparation(this.preparingRequest);
     // System play, pause and seek must reach the output even while ArkWeb sleeps.
     PlaybackLog.event('system-' + action, this.position);
     if (this.member.active()) { this.member.command(action, time); return; }
@@ -293,8 +296,35 @@ export class SystemSession {
     this.update(playing, position, duration);
   }
 
+  // The old decoder ends before ArkWeb obtains the next song's playback URL.
+  // Retain the existing task while that request is outstanding, including decoder startup.
+  beginPreparation(request: number): void {
+    if (!this.background || this.closed || this.packaged || this.member.active() ||
+      !Number.isSafeInteger(request) || request <= 0) return;
+    this.clearPreparation();
+    this.preparingRequest = request;
+    this.preparingTimer = setTimeout(() => this.finishPreparation(request), 60000);
+    this.update(true, this.position, this.duration, true);
+  }
+
+  private clearPreparation(): void {
+    if (this.preparingTimer >= 0) clearTimeout(this.preparingTimer);
+    this.preparingTimer = -1;
+    this.preparingRequest = 0;
+  }
+
+  finishPreparation(request: number): void {
+    if (!request || this.preparingRequest !== request) return;
+    this.clearPreparation();
+    this.update(false, this.position, this.duration);
+  }
+
   update(playing: boolean, position: number, duration: number, buffering: boolean = false): void {
     if (this.closed) return;
+    if (this.preparingRequest) {
+      if (!playing) return;
+      if (!buffering) this.clearPreparation();
+    }
     const revision = ++this.playbackRevision;
     const measuredAt = Date.now();
     this.position = Math.max(0, Math.round(position));
@@ -349,6 +379,7 @@ export class SystemSession {
 
   close(): void {
     if (this.closed) return;
+    this.clearPreparation();
     if (SystemSession.retained.get(this.context) === this) SystemSession.retained.delete(this.context);
     this.controller = undefined;
     this.member.take();

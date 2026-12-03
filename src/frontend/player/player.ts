@@ -5,7 +5,7 @@ import { api, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
 import {
-  recordAudibleCache, findOfflineAudio, hasOfflineAudio, offlineEntryTrack,
+  recordAudibleCache, findRenderedCopy, findOfflineAudio, hasOfflineAudio, offlineEntryTrack,
   removeOfflineAudio, supportsOfflineAudio, type OfflineEntry, type OfflinePlayback,
 } from '../lib/offlineAudio';
 import { getSettings, updateSettings, type SoundMode } from '../lib/settings';
@@ -49,13 +49,18 @@ export interface PlayerState {
 
 const SAVE_KEY = 'cph.player.v2';
 const saved = readJSON<Partial<PlayerState>>(SAVE_KEY, {});
+const cursorKey = 'cph.player.cursor.v1';
+const savedCursor = readJSON<{ id?: string; ms?: number }>(cursorKey, {});
+const restoredTrack = saved.queue?.[saved.index ?? -1];
+const restoredPosition = restoredTrack && savedCursor.id === restoredTrack.id && Number.isFinite(savedCursor.ms)
+  ? Math.max(0, Math.min(savedCursor.ms!, restoredTrack.durationMs)) : 0;
 
 export const playerStore = createStore<PlayerState>({
   queue: saved.queue ?? [],
   index: saved.index ?? -1,
   playing: false,
   loading: false,
-  position: 0,
+  position: restoredPosition,
   duration: saved.queue?.[saved.index ?? -1]?.durationMs ?? 0,
   volume: saved.volume ?? 0.8,
   muted: false,
@@ -169,8 +174,10 @@ let loaded: {
   expiresAt: number;
   mining: boolean;
   publicMining?: boolean;
+  cloudSource?: Awaited<ReturnType<typeof music.miningSource>>;
   quality?: PlayQualityLevel;
   awaitingVolume?: boolean;
+  cursor?: number;
   outputRecorded?: 'original' | 'processed';
   local?: OfflinePlayback;
   cache?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode };
@@ -185,10 +192,11 @@ const history: number[] = [];
 let canAutoAdvance = () => true;
 let intendedPlaying = false;
 let retryNotBefore = 0;
+let repairedClock = false;
 let loadController: AbortController | undefined;
 let lastLimitToast = 0;
 let remoteTarget: { positionMs: number; playing: boolean; receivedAt: number } | null = null;
-export const isPlaybackIntended = () => get().loading ? intendedPlaying : audible();
+export const isPlaybackIntended = () => pendingLoad || get().loading ? intendedPlaying : audible();
 export function setAutoAdvanceGuard(guard: () => boolean) { canAutoAdvance = guard; }
 
 const set = playerStore.set;
@@ -248,7 +256,7 @@ authStore.subscribe(() => {
     return;
   }
   if (!pendingLoad && !loaded) return;
-  const resumeAt = pendingLoad?.position ?? audio.currentTime * 1000;
+  const resumeAt = audioTime();
   const autoplay = pendingLoad ? intendedPlaying : isPlaybackIntended();
   const remote = !!remoteTarget;
   unload(true);
@@ -259,8 +267,14 @@ authStore.subscribe(() => {
 export const currentTrack = (s: PlayerState = get()) => s.queue[s.index] ?? null;
 
 /** 高精度播放位置（毫秒），给进度条、歌词逐帧读取 */
-export const audioTime = () => pendingLoad?.position ?? (loaded ? audio.currentTime * 1000 : get().position);
-export const audioDuration = () => (loaded && Number.isFinite(audio.duration) ? audio.duration * 1000 : get().duration);
+function mediaCursor() {
+  const sampled = audio.currentTime * 1000;
+  const previous = loaded?.cursor ?? 0;
+  // A decoder can clear its timeline before dispatching error or loadedmetadata.
+  return Number.isFinite(sampled) && sampled + 750 >= previous ? sampled : previous;
+}
+export const audioTime = () => pendingLoad?.position ?? (loaded ? mediaCursor() : get().position);
+export const audioDuration = () => loaded?.cloudSource?.durationMs ?? (loaded && Number.isFinite(audio.duration) ? audio.duration * 1000 : get().duration);
 export const isAudioPlaying = audible;
 /** 当前播放地址，供音质菜单判断是否已切到播放源。 */
 export const audioSource = () => loaded ? audio.currentSrc || audio.src || null : null;
@@ -273,6 +287,17 @@ playerStore.subscribe(() => {
   lastSaved = get();
   writeJSON(SAVE_KEY, { queue, index, volume, mode });
 });
+
+let persistedAt = 0;
+function saveCursor(force = false) {
+  const track = currentTrack();
+  if (!track || (pendingLoad?.id ?? loaded?.id) !== track.id || remoteTarget) return;
+  if (!force && Date.now() - persistedAt < 5000) return;
+  persistedAt = Date.now();
+  writeJSON(cursorKey, { id: track.id, ms: audioTime() });
+}
+window.addEventListener('pagehide', () => saveCursor(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveCursor(true); });
 
 function miningSelected() {
   const settings = getSettings();
@@ -339,12 +364,25 @@ function activate(el: HTMLAudioElement) {
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
 const outgoing = () => !loaded || loaded.id !== currentTrack()?.id;
 function syncPosition() {
-  if (!outgoing() && !(mobilePlayback && document.hidden)) set({ position: audio.currentTime * 1000 });
+  if (outgoing() || !loaded) return;
+  if (loaded.cloudSource && !audio.paused && !audio.seeking && audio.readyState >= 2 &&
+      audio.currentTime * 1000 + 1500 < (loaded.cursor ?? 0) && !repairedClock) {
+    repairedClock = true;
+    void resolveAndPlay(get().index, { resumeAt: loaded.cursor, autoplay: intendedPlaying,
+      remote: !!remoteTarget, resumeCloud: loaded.cloudSource });
+    return;
+  }
+  const position = mediaCursor();
+  loaded.cursor = position;
+  saveCursor();
+  if (!(mobilePlayback && document.hidden)) set({ position });
 }
 export function advanceOnEnd() {
   if (outgoing()) return;
   if (!canAutoAdvance()) { set({ playing: false }); return; }
   if (get().mode === 'one') {
+    repairedClock = false;
+    if (loaded) loaded.cursor = 0;
     audio.currentTime = 0;
     void softPlay().catch(() => set({ playing: false }));
     emit('seek');
@@ -362,8 +400,7 @@ function recordOutput() {
   const version = processed ? 'processed' : 'original';
   if (loaded.outputRecorded === version) return;
   loaded.outputRecorded = version;
-  // No processed-file sink yet. Revoke the old original cache once wet output takes over.
-  void recordAudibleCache(track, processed ? undefined : loaded.local, processed ? undefined : loaded.cache).catch(() => {});
+  void recordAudibleCache(track, loaded.local, processed ? undefined : loaded.cache, loaded.cloudSource?.url).catch(() => {});
 }
 
 function wire(el: HTMLAudioElement) {
@@ -378,13 +415,15 @@ function wire(el: HTMLAudioElement) {
   });
   on('timeupdate', syncPosition);
   on('durationchange', () => {
-    if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
+    if (loaded?.cloudSource) set({ duration: loaded.cloudSource.durationMs });
+    else if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
   });
   on('play', () => { if (!androidClient) set({ playing: !audio.paused }); });
   on('volumechange', () => { if (loaded?.awaitingVolume) recordOutput(); });
   on('pause', () => {
     if (audio.paused) {
       if (loaded) loaded.awaitingVolume = false;
+      saveCursor(true);
       set({ playing: false, loading: false });
     }
   });
@@ -402,10 +441,20 @@ function wire(el: HTMLAudioElement) {
       pushRecent(t);
     }
   });
-  on('ended', advanceOnEnd);
+  on('ended', () => {
+    const source = loaded?.cloudSource;
+    const position = mediaCursor();
+    if (!source || position + 1500 >= source.durationMs) { advanceOnEnd(); return; }
+    // Some native decoders report a truncated transfer as a natural end. A single-song
+    // queue would then immediately restart it. Recover this track at its last audible time.
+    const fallback = renewedOnce;
+    renewedOnce = true;
+    void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, remote: !!remoteTarget,
+      forceOriginal: fallback, miningFallback: fallback ? 'Mining 音频提前结束。' : undefined });
+  });
   on('error', () => {
     if (!audio.getAttribute('src')) return;
-    const at = audio.currentTime * 1000;
+    const at = mediaCursor();
     if (loaded?.mining) {
       const position = Number.isFinite(at) ? at : get().position;
       if (!renewedOnce && audio.currentSrc.includes('/mining/session-') && navigator.onLine) {
@@ -505,9 +554,20 @@ async function loadPlayback(
   }
 }
 
+type CloudPlayback = Awaited<ReturnType<typeof music.miningSource>> & { local?: OfflinePlayback };
+async function miningPlayback(id: string, eq: boolean, signal: AbortSignal, mode: PlayUnblockMode): Promise<CloudPlayback> {
+  if (!remoteTarget && 'MiningOffline' in window) {
+    const local = await findRenderedCopy(id, mode, signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (local) return { trackId: id, url: local.url, local, preview: false, eq: true, sampleRate: 48000,
+      frames: local.durationMs * 48, durationMs: local.durationMs, renderVersion: 'mining-session-flac-v1' };
+  }
+  return music.miningSource(id, eq, signal, mode);
+}
+
 type PendingMining = {
   controller: AbortController;
-  source: ReturnType<typeof music.miningSource>;
+  source: Promise<CloudPlayback>;
   deadline: number;
 };
 
@@ -518,8 +578,8 @@ async function firstMiningSource(trackId: string, eq: boolean, signal: AbortSign
   ordinary: (signal: AbortSignal) => Promise<PlaybackLoad>): Promise<StartupSource> {
   const controller = new AbortController();
   const pending: PendingMining = { controller, deadline: Date.now() + 45_000,
-    source: music.miningSource(trackId, eq, AbortSignal.any([controller.signal, signal]), get().unblockMode) };
-  const cloud = pending.source.then(source => ({ playback: { source }, mining: true }));
+    source: miningPlayback(trackId, eq, AbortSignal.any([controller.signal, signal]), get().unblockMode) };
+  const cloud = pending.source.then(source => ({ playback: { source, local: source.local }, mining: true }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const warm = await Promise.race([cloud.catch(() => null),
@@ -555,7 +615,7 @@ async function resolveAndPlay(
   index: number,
   opts: {
     autoplay?: boolean; resumeAt?: number; startAt?: number; skipped?: number; remote?: boolean;
-    miningFallback?: string; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
+    resumeCloud?: Awaited<ReturnType<typeof music.miningSource>>; miningFallback?: string; bypassOffline?: boolean; forceOriginal?: boolean; offlineEntry?: OfflineEntry;
   } = {},
 ): Promise<void> {
   const { queue } = get();
@@ -600,10 +660,12 @@ async function resolveAndPlay(
     silenced = fadeTo(0, FADE_OUT_MS).then(() => { if (token === loadToken) audio.pause(); });
   }
   if (fresh) {
+    if (!opts.remote) writeJSON(cursorKey, { id: track.id, ms: pendingLoad.position });
     upNext.delete(track.id);
     stableSourceTrackId = null;
     lastQualityNotice = '';
     renewedOnce = false;
+    repairedClock = false;
     recentPushed = false;
     set({ index, position: pendingLoad.position, duration: track.durationMs, lyric: null, preview: false, level: null,
       resolvedVia: null, catalogFileMatch: false, access: null, canSwitchToStableSource: false });
@@ -625,7 +687,9 @@ async function resolveAndPlay(
     const ordinary = (requestSignal: AbortSignal) => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal,
       !mining && allowOffline, opts.offlineEntry);
     let playback: PlaybackLoad;
-    if (mining) {
+    if (mining && opts.resumeCloud?.trackId === track.id) {
+      playback = { source: opts.resumeCloud };
+    } else if (mining) {
       mining = false; // Both lookups failing is an ordinary source failure, with no second request.
       const first = await firstMiningSource(track.id, true, signal,
         requestSignal => loadPlayback(track.id, requestedQuality, unblockMode, requestSignal, allowOffline));
@@ -638,6 +702,10 @@ async function resolveAndPlay(
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
     await silenced;
     if (token !== loadToken || !pendingLoad) return;
+    if (!mining && pendingLoad.position > 0 && audio.readyState !== undefined) {
+      await waitForMedia(audio, src.url, signal);
+      if (signal.aborted || token !== loadToken || !pendingLoad) return;
+    }
     if (mining) {
       const indexed = pendingLoad.position > 0 && sessionFlac.test(src.url);
       await waitForMedia(audio, indexed ? seekableUrl(src) : src.url, signal);
@@ -646,18 +714,29 @@ async function resolveAndPlay(
       }
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
+    const needsResume = pendingLoad.position > 0;
+    if (needsResume && (mining || audio.readyState !== undefined)) {
+      let target: number;
+      do {
+        target = pendingLoad.position;
+        await alignDecoder(audio, target, signal);
+        if (signal.aborted || token !== loadToken || !pendingLoad) return;
+      } while (pendingLoad.position !== target);
+    }
     const at = pendingLoad.position;
     pendingLoad = null;
-    loaded = { id: track.id, mining, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: local ? Infinity : expiryOf(src), local,
+    loaded = { id: track.id, cursor: at, mining: mining || local?.rendition === 'mining', cloudSource: mining && !local ? src as Awaited<ReturnType<typeof music.miningSource>> : undefined, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: local ? Infinity : expiryOf(src), local,
       cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
-    if (!mining) audio.src = src.url;
+    if (!mining && (!needsResume || audio.readyState === undefined)) audio.src = src.url;
     if (mining) set({ duration: src.durationMs!, mining: 'ready', activeMiningEq: true });
+    if (local?.rendition === 'mining') set({ duration: local.durationMs, mining: 'ready', activeMiningEq: true });
     const alignRemote = () => {
       if (!remoteTarget || token !== loadToken) return;
       const target = remoteTarget;
       const elapsed = target.playing ? Math.max(0, performance.now() - target.receivedAt) : 0;
       const duration = audioDuration();
       const position = Math.min(duration || Infinity, target.positionMs + elapsed);
+      if (loaded) loaded.cursor = position;
       audio.currentTime = position / 1000;
       set({ position });
       if (!target.playing) audio.pause();
@@ -665,7 +744,7 @@ async function resolveAndPlay(
     if (remoteTarget) audio.addEventListener('loadedmetadata', alignRemote, { once: true });
     // 暂停状态下不会触发 timeupdate，进度条的位置要自己同步一下
     if (at || opts.resumeAt != null || opts.startAt != null || mining || opts.offlineEntry) {
-      audio.currentTime = at / 1000;
+      if (Math.abs(audio.currentTime * 1000 - at) > 25) audio.currentTime = at / 1000;
       set({ position: at });
     }
     const sourceLevel = src.levelInferred ? null : src.level ?? null;
@@ -683,7 +762,6 @@ async function resolveAndPlay(
     const active = loaded;
     const starting = intendedPlaying ? softPlay() : Promise.resolve();
     if (pendingMining) void prepareSelection(pendingMining);
-    if (mining) void returnToFlac();
     await starting.catch(() => {
       if (token === loadToken && audio.paused) set({ playing: false });
     });
@@ -829,8 +907,8 @@ export function toggle() {
   intendedPlaying = true;
   // 暂停太久地址可能过期，先续签
   if (expiringSoon()) {
-    const position = audio.currentTime;
-    return void resolveAndPlay(s.index, { resumeAt: position * 1000, autoplay: true, remote: !!remoteTarget });
+    const position = audioTime();
+    return void resolveAndPlay(s.index, { resumeAt: position, autoplay: true, remote: !!remoteTarget });
   }
   void softPlay().catch(() => set({ playing: false }));
 }
@@ -848,6 +926,7 @@ export function next(auto = false) {
   if (auto && mode === 'order' && index === queue.length - 1) {
     set({ playing: false });
     emit('playback');
+    writeJSON(cursorKey, {});
     notify({ type: 'end' });
     return;
   }
@@ -861,9 +940,8 @@ export function next(auto = false) {
 export function prev() {
   const { queue, index, mode } = get();
   if (!queue.length) return;
-  if (audio.currentTime > 4) {
-    audio.currentTime = 0;
-    emit('seek');
+  if (audioTime() > 4000) {
+    seek(0);
     return;
   }
   const back = mode === 'shuffle' ? history.pop() : undefined;
@@ -880,13 +958,16 @@ export function seek(ms: number) {
   trace?.('seek-request', position);
   if (pendingLoad?.id === track.id) pendingLoad.position = position;
   else if (loaded?.id === track.id) {
+    repairedClock = false;
+    loaded.cursor = position;
     if (loaded.mining && needsIndexedMedia(audio, position / 1000)) {
-      void resolveAndPlay(get().index, { resumeAt: position, autoplay: isPlaybackIntended() });
+      void resolveAndPlay(get().index, { resumeAt: position, autoplay: isPlaybackIntended(), resumeCloud: loaded.cloudSource });
     } else audio.currentTime = position / 1000;
   }
   else return;
   if (remoteTarget) remoteTarget = null;
   set({ position });
+  saveCursor(true);
   emit('seek');
 }
 
@@ -947,6 +1028,7 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
       void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: r.playing, remote: true });
       return;
     }
+    loaded.cursor = r.positionMs;
     audio.currentTime = r.positionMs / 1000;
     set({ position: r.positionMs });
   }
@@ -1130,69 +1212,84 @@ function confirmStart(el: HTMLAudioElement, signal: AbortSignal) {
   });
 }
 
-// Only an in-progress native seek uses PCM. Move back to the compressed stream
-// when it has a finite byte index, keeping the existing decoder audible meanwhile.
-async function returnToFlac() {
-  const previous = loaded;
-  const url = audio.getAttribute('src');
-  if (!previous?.mining || !url?.endsWith('.wav')) return;
-  const flac = url.slice(0, -4) + '.flac';
-  if (!sessionFlac.test(flac)) return;
-  const signal = loadController?.signal ?? new AbortController().signal;
-  try {
-    const response = await fetch(flac + '?indexed=1', { method: 'HEAD', credentials: 'same-origin',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
-    if (response.ok && previous === loaded && miningSelected() && !preparation) {
-      await prepareSelection(undefined, true);
-    }
-  } catch { /* The current lossless stream remains playable. */ }
+// Native players may initially echo an assigned timestamp and later complete the seek at zero.
+async function alignDecoder(el: HTMLAudioElement, positionMs: number, signal: AbortSignal) {
+  const landed = () => !el.seeking && Math.abs(el.currentTime * 1000 - positionMs) <= 180;
+  if (landed()) return;
+  el.currentTime = positionMs / 1000;
+  if (landed()) return;
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      el.removeEventListener('seeked', check);
+      el.removeEventListener('timeupdate', check);
+      signal.removeEventListener('abort', abort);
+      if (error) reject(error); else resolve();
+    };
+    const check = () => { if (landed()) finish(); };
+    const abort = () => finish(new DOMException('Aborted', 'AbortError'));
+    const timer = setTimeout(() => finish(new Error('播放器未能定位到当前进度。')), 12000);
+    el.addEventListener('seeked', check);
+    el.addEventListener('timeupdate', check);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort(); else check();
+  });
 }
 
-async function prepareSelection(pending?: PendingMining, resumeFlac = false) {
+async function prepareSelection(pending?: PendingMining) {
   const previous = loaded;
   if (!previous || previous.id !== currentTrack()?.id) return;
   cancelPreparation();
   const canSwitchToStableSource = get().canSwitchToStableSource;
-  if (previous.mining && !resumeFlac) { set({ mining: 'ready' }); return; }
+  if (previous.mining) { set({ mining: 'ready' }); return; }
   const controller = pending?.controller ?? new AbortController();
   const deadline = pending?.deadline ?? Date.now() + 45_000;
   const timeout = setTimeout(() => controller.abort(new Error('Mining 准备超过 45 秒。')), Math.max(0, deadline - Date.now()));
   preparation = controller;
   const { signal } = controller;
   let candidate: HTMLAudioElement | null = null;
-  if (!resumeFlac) set({ mining: 'resolving', miningDetail: null, canSwitchToStableSource: false });
+  set({ mining: 'resolving', miningDetail: null, canSwitchToStableSource: false });
   try {
-    const source = await (pending?.source ?? music.miningSource(previous.id, true, signal, get().unblockMode));
+    const source = await (pending?.source ?? miningPlayback(previous.id, true, signal, get().unblockMode));
     if (signal.aborted) return;
     candidate = plainAudio();
     const transport = source.growing && audio.currentTime > 0 && sessionFlac.test(source.url) ? seekableUrl(source) : source.url;
     await waitForMedia(candidate, transport, signal);
     if (signal.aborted || previous !== loaded || previous.id !== currentTrack()?.id) return;
-    const positionNow = () => Math.min(source.durationMs, audio.currentTime * 1000);
+    const positionNow = () => Math.min(source.durationMs, mediaCursor());
     if (needsIndexedMedia(candidate, positionNow() / 1000)) {
       await waitForMedia(candidate, seekableUrl(source), signal);
       if (signal.aborted || previous !== loaded) return;
     }
-    candidate.currentTime = positionNow() / 1000;
+    await alignDecoder(candidate, positionNow(), signal);
     const starting = isPlaybackIntended();
     if (starting) await confirmStart(candidate, signal);
     if (signal.aborted || previous !== loaded || previous.id !== currentTrack()?.id) return;
     // Respect a pause or a zero seek made during candidate startup too.
     const play = starting && intendedPlaying && !pausing;
-    const position = positionNow();
     if (!play) candidate.pause();
-    if (Math.abs(candidate.currentTime * 1000 - position) > 10 || position === 0) candidate.currentTime = position / 1000;
+    // Keep the current decoder audible until the replacement actually lands. A slow seek can
+    // finish behind the still-playing original, or a listener may seek/pause during preparation.
+    for (let attempts = 0; attempts < 3; attempts++) {
+      const target = positionNow();
+      if (!candidate.seeking && Math.abs(candidate.currentTime * 1000 - target) <= 180) break;
+      await alignDecoder(candidate, target, signal);
+    }
+    if (signal.aborted || previous !== loaded) return;
+    const position = positionNow();
+    if (candidate.seeking || Math.abs(candidate.currentTime * 1000 - position) > 180) throw Error('未能在当前进度切入 Mining。');
+    const keepPlaying = play && intendedPlaying && !pausing;
+    if (!keepPlaying) candidate.pause();
     gain = 1;
     activate(candidate);
     candidate = null;
-    loaded = { id: previous.id, mining: true, publicMining: source.audience === 'public', expiresAt: expiryOf(source) };
-    intendedPlaying = play;
-    if (play) recordOutput();
-    if (!resumeFlac) void returnToFlac();
+    loaded = { id: previous.id, cursor: position, mining: true, cloudSource: source.local ? undefined : source, local: source.local, publicMining: source.audience === 'public', expiresAt: expiryOf(source) };
+    intendedPlaying = keepPlaying;
+    if (keepPlaying) recordOutput();
     set({ position, duration: source.durationMs, mining: 'ready', activeMiningEq: true, level: null,
-      preview: false, resolvedVia: null, catalogFileMatch: false, access: null, playing: play && !audio.paused, loading: false, canSwitchToStableSource: false });
+      preview: false, resolvedVia: null, catalogFileMatch: false, access: null, playing: keepPlaying && !audio.paused, loading: false, canSwitchToStableSource: false });
   } catch (e) {
-    if (!resumeFlac && preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
+    if (preparation === controller && loaded === previous && (!signal.aborted || signal.reason?.message === 'Mining 准备超过 45 秒。')) {
       const message = (signal.reason?.message ?? (e as Error).message) || '本曲的 Mining 云端音频暂不可用。';
       set({ mining: 'unavailable', miningDetail: message, canSwitchToStableSource });
       toast(message);
@@ -1253,6 +1350,6 @@ export function switchToStableSource(expectedTrackId?: string): boolean {
   const track = currentTrack(s);
   if (!loaded || !track || (expectedTrackId != null && expectedTrackId !== track.id) || s.loading || !s.canSwitchToStableSource) return false;
   stableSourceTrackId = track.id;
-  void resolveAndPlay(s.index, { resumeAt: audio.currentTime * 1000, autoplay: s.playing });
+  void resolveAndPlay(s.index, { resumeAt: audioTime(), autoplay: isPlaybackIntended() });
   return true;
 }

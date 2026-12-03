@@ -238,3 +238,18 @@ test('background queue retrieves the selected track lyric for the system card', 
   assert.equal(h.calls[0].url, 'https://echo.miningqwq.cn/api/music/track/42/lyric');
   assert.equal(await h.transfer.memberLyrics('42'), '');
 });
+
+test('saves only the authenticated render matching the played file and never sends cookies with its bytes', async () => {
+  const h = harness();
+  const key = 'a'.repeat(64);
+  const file = { ...source, url: h.OFFLINE_ORIGIN + '/api/music/track/42/mining/cache-' + key + '.flac', mime: 'audio/flac', level: 'hires' };
+  const grant = { code: 0, data: { trackId: '42', preview: false, access: 'free', rendition: 'mining', url: file.url, offline: file } };
+  h.queue.push({ chunks: [json(grant)] }, { chunks: [data(1, 2, 3, 4, 5, 6)] });
+  const accepted = await h.transfer.resolveRendered('42', key, file);
+  await h.transfer.run(accepted, () => {}, true);
+  assert.equal(h.calls[0].headers.cookie, 'test-only=synthetic');
+  assert.equal(h.calls[0].url, h.OFFLINE_ORIGIN + '/api/music/track/42/mining/session-' + key + '.flac?cache=manifest');
+  assert.deepEqual(Object.keys(h.calls[1].headers), ['accept-encoding']);
+  await assert.rejects(h.transfer.resolveRendered('43', key, file), /unsupported_source/);
+  await assert.rejects(h.transfer.resolveRendered('42', key, source), /unsupported_source/);
+});

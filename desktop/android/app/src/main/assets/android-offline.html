@@ -338,7 +338,7 @@ html { -webkit-tap-highlight-color: transparent; }
     row.classList.toggle('current', selection?.id === entry.id);
     const name = node('span', 'name'), text = node('span', 'name-text');
     name.append(text);
-    const actual = quality.get(entry.level) || '未知音质';
+    const actual = entry.rendition === 'mining' ? 'Mining 声场' : quality.get(entry.level) || '未知音质';
     const requested = quality.get(entry.quality);
     text.append(node('span', 't', entry.name || entry.trackId));
     text.append(node('span', 'sub', [entry.artist, actual, requested && entry.level !== entry.quality ? '所选' + requested : '', time(entry.durationMs / 1000)].filter(Boolean).join(' · ')));
@@ -556,7 +556,7 @@ html { -webkit-tap-highlight-color: transparent; }
     if (changed || audio.error) {
       audio.src = expected;
       el('now-name').textContent = entry.name;
-      el('now-artist').textContent = [entry.artist, quality.get(found.level)].filter(Boolean).join(' · ');
+      el('now-artist').textContent = [entry.artist, found.rendition === 'mining' ? 'Mining 声场' : quality.get(found.level)].filter(Boolean).join(' · ');
       if (navigator.mediaSession && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: entry.name, artist: entry.artist });
     }
     el('now-playing').hidden = false;

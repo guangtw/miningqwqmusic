@@ -60,7 +60,7 @@ final class NativeOfflineAudio {
     private static final Set<String> LEVELS = new HashSet<>(Arrays.asList("standard", "higher", "exhigh", "lossless", "hires",
             "jyeffect", "sky", "dolby", "jymaster"));
     private static final Set<String> START_FIELDS = new HashSet<>(Arrays.asList(
-            "type", "ack", "kind", "quality", "source", "unmeteredOnly", "track", "unblockMode"));
+            "type", "ack", "kind", "quality", "source", "unmeteredOnly", "track", "unblockMode", "miningSession"));
     private static final Set<String> TYPES = new HashSet<>(Arrays.asList("audio/mpeg", "audio/flac", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav"));
 
     private final Context context;
@@ -300,7 +300,7 @@ final class NativeOfflineAudio {
 
     private JSONObject settings() throws JSONException {
         return new JSONObject().put("version", 1).put("cacheEnabled", cacheEnabled())
-                .put("maxCacheBytes", cacheBudget()).put("processedAssetDownload", false);
+                .put("maxCacheBytes", cacheBudget()).put("processedAssetDownload", false).put("renderedPlaybackCache", true);
     }
 
     private boolean cacheEnabled() { return index.getBoolean("enabled", false); }
@@ -377,9 +377,15 @@ final class NativeOfflineAudio {
         String trackId = track.getString("id");
         String quality = request.getString("quality");
         String kind = request.getString("kind");
-        String endpoint = grantEndpoint(trackId, kind, quality, request.optString("unblockMode", "auto"));
+        String ordinaryEndpoint = grantEndpoint(trackId, kind, quality, request.optString("unblockMode", "auto"));
+        boolean rendered = request.has("miningSession");
+        String key = request.optString("miningSession");
+        if (rendered && (!"cache".equals(kind) || !"hires".equals(quality) || !key.matches("[a-f0-9]{64}"))) {
+            throw new OfflineException("unsupported_source");
+        }
+        String endpoint = rendered ? NavigationPolicy.ORIGIN + "/api/music/track/" + trackId + "/mining/session-" + key + ".flac?cache=manifest" : ordinaryEndpoint;
         JSONObject proposed = request.getJSONObject("source");
-        validateDescriptor(proposed);
+        validateDescriptor(proposed, rendered ? trackId : null);
         java.util.Iterator<String> fields = request.keys();
         while (fields.hasNext()) {
             if (!START_FIELDS.contains(fields.next())) throw new OfflineException("unsupported_source");
@@ -496,14 +502,21 @@ final class NativeOfflineAudio {
                     body.write(buffer, 0, count);
                 }
                 JSONObject response = new JSONObject(body.toString(StandardCharsets.UTF_8.name()));
-                return verifiedDescriptor(response, proposed, trackId, endpoint.contains("/play-url?"));
+                return verifiedDescriptor(response, proposed, trackId, endpoint.contains("/play-url?"), endpoint.endsWith("?cache=manifest"));
             }
         } finally { connection.disconnect(); }
     }
 
     static JSONObject verifiedDescriptor(JSONObject response, JSONObject proposed, String trackId, boolean cache)
             throws IOException, JSONException {
+        return verifiedDescriptor(response, proposed, trackId, cache, false);
+    }
+
+    private static JSONObject verifiedDescriptor(JSONObject response, JSONObject proposed, String trackId, boolean cache, boolean rendered)
+            throws IOException, JSONException {
         JSONObject data = response.getJSONObject("data");
+        if (rendered && (!"mining".equals(data.optString("rendition")) || !Boolean.FALSE.equals(data.opt("preview"))
+                || !"free".equals(data.optString("access")))) throw new OfflineException("unsupported_source");
         if (cache && (!Boolean.FALSE.equals(data.opt("preview")) || !"free".equals(data.optString("access"))
                 || !("primary".equals(data.optString("resolvedVia")) || "unblock".equals(data.optString("resolvedVia"))))) {
             throw new OfflineException("unsupported_source");
@@ -516,7 +529,7 @@ final class NativeOfflineAudio {
             throw new OfflineException("unsupported_source");
         }
         JSONObject approved = data.getJSONObject("offline");
-        validateDescriptor(approved);
+        validateDescriptor(approved, rendered ? trackId : null);
         for (String field : new String[]{"level", "bytes", "durationMs", "md5", "mime"}) {
             if (!approved.get(field).toString().equals(proposed.get(field).toString())) throw new OfflineException("unsupported_source");
         }
@@ -526,12 +539,17 @@ final class NativeOfflineAudio {
         return approved;
     }
 
-    private static void validateDescriptor(JSONObject source) throws IOException, JSONException {
+    private static void validateDescriptor(JSONObject source, String renderedTrack) throws IOException, JSONException {
         if (source.length() != 6 || !LEVELS.contains(source.getString("level")) || !TYPES.contains(source.getString("mime"))
-                || !source.getString("md5").matches("[a-f0-9]{32}") || !trustedSource(source.getString("url"))
+                || !source.getString("md5").matches("[a-f0-9]{32}") || !(renderedTrack == null ? trustedSource(source.getString("url")) : renderedAddress(source.getString("url"), renderedTrack))
                 || !validInteger(source.opt("bytes"), MAX_FILE) || !validInteger(source.opt("durationMs"), 9_007_199_254_740_991L)) {
             throw new OfflineException("unsupported_source");
         }
+    }
+
+    static boolean renderedAddress(String address, String track) {
+        String prefix = NavigationPolicy.ORIGIN + "/api/music/track/" + track + "/mining/cache-";
+        return address.startsWith(prefix) && address.substring(prefix.length()).matches("[a-f0-9]{64}\\.flac");
     }
 
     private static boolean validInteger(Object value, long limit) {
@@ -599,6 +617,7 @@ final class NativeOfflineAudio {
                 .put("durationMs", duration).put("quality", quality).put("level", actualQuality)
                 .put("mime", mime).put("bytes", bytes).put("md5", md5).put("writtenBytes", 0)
                 .put("status", "queued").put("createdAt", now).put("lastUsedAt", now);
+        if (request.has("miningSession")) row.put("rendition", "mining");
         DownloadManager.Request transfer = new DownloadManager.Request(Uri.parse(url));
         boolean unmeteredOnly = cache || request.optBoolean("unmeteredOnly", true);
         row.put("unmeteredOnly", unmeteredOnly);
@@ -651,13 +670,14 @@ final class NativeOfflineAudio {
             if (!anyQuality && !requestedQuality && !actualQuality) continue;
             if (!md5.isEmpty() && !md5.equals(row.optString("md5"))) {
                 // An accepted online source now identifies different content for this track and quality.
-                if (requestedQuality && "cache".equals(row.optString("kind"))) erase(row);
+                if (requestedQuality && "cache".equals(row.optString("kind")) && !row.has("rendition")) erase(row);
                 continue;
             }
             refresh(row);
             if (expired(row)) { erase(row); continue; }
             if (!"ready".equals(row.optString("status")) || !readableForPlayback(row)) continue;
             int candidate = (requestedQuality ? 4 : actualQuality ? 2 : 0) + ("download".equals(row.optString("kind")) ? 1 : 0);
+            if (anyQuality && "cache".equals(row.optString("kind"))) candidate += 8;
             if (candidate > rank) { best = row; rank = candidate; }
         }
         if (best == null) return new JSONObject();
@@ -922,7 +942,7 @@ final class NativeOfflineAudio {
 
     private static JSONObject publicRow(JSONObject row) throws JSONException {
         return new JSONObject(row, new String[] {
-                "id", "kind", "trackId", "name", "artist", "durationMs", "quality", "level", "mime",
+                "id", "kind", "trackId", "name", "artist", "durationMs", "quality", "level", "rendition", "mime",
                 "bytes", "writtenBytes", "status", "error", "createdAt", "lastUsedAt", "verifiedAt", "unmeteredOnly"
         });
     }

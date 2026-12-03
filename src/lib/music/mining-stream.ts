@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -42,28 +43,27 @@ export async function renderStream(input: Response, frames: number, signal: Abor
     "-map_metadata", "-1", "-compression_level", "3", "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"]);
   const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);
   let inputBytes = 0;
+  const inputDigest = createHash("md5");
   const tasks = [decoder.closed, stage.closed, encoder.closed,
     pipeline(source, async function* (chunks) {
       for await (const chunk of chunks) {
         inputBytes += chunk.length;
         if (inputBytes > MAX_INPUT) throw Error("Recording too large");
+        inputDigest.update(chunk);
         yield chunk;
       }
     }, decoder.child.stdin, { signal: stop }),
     pipeline(decoder.child.stdout, async function* (chunks) {
-      let processed = 0, next = 0;
-      let release: (() => void) | undefined;
-      try {
-        for await (const chunk of chunks) {
-          if (processed >= next) {
-            release?.(); release = undefined;
-            release = await acquire(processed / 8);
-            next = processed + 48000 * 8 * (processed ? 5 : 1);
-          }
+      let processed = 0;
+      for await (const chunk of chunks) {
+        // Schedule ready input only. Network stalls cannot occupy a slot, and an
+        // arriving listener competes at the next pipe block even on a long render.
+        const release = await acquire(processed / 8);
+        try {
           yield chunk;
           processed += chunk.length;
-        }
-      } finally { release?.(); }
+        } finally { release(); }
+      }
     }, stage.child.stdin, { signal: stop }),
     pipeline(stage.child.stdout, encoder.child.stdin, { signal: stop }),
     (async () => {
@@ -81,7 +81,7 @@ export async function renderStream(input: Response, frames: number, signal: Abor
         headerWritten = true;
       }
     })()];
-  try { await Promise.all(tasks); }
+  try { await Promise.all(tasks); return inputDigest.digest("hex"); }
   finally { controller.abort(); await Promise.allSettled(tasks); }
 }
 

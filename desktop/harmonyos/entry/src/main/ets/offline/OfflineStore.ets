@@ -16,6 +16,7 @@ interface AudioInfo {
   trackId: string;
   name: string;
   artist: string;
+  rendition?: string;
   quality: string;
   level: string;
   mime: string;
@@ -53,6 +54,7 @@ interface CacheSettings {
 
 export interface OfflineCapabilities extends CacheSettings {
   processedAssetDownload: boolean;
+  renderedPlaybackCache: boolean;
 }
 
 export interface OfflineLibrary extends OfflineCapabilities {
@@ -95,7 +97,7 @@ function validAudio(info: AudioInfo): boolean {
 function snapshot(entry: OfflineEntry): OfflineEntry {
   return {
     id: entry.id, kind: entry.kind, trackId: entry.trackId, name: entry.name, artist: entry.artist,
-    quality: entry.quality, level: entry.level, mime: entry.mime, bytes: entry.bytes, durationMs: entry.durationMs,
+    rendition: entry.rendition, quality: entry.quality, level: entry.level, mime: entry.mime, bytes: entry.bytes, durationMs: entry.durationMs,
     status: entry.status, writtenBytes: entry.writtenBytes, createdAt: entry.createdAt,
     lastUsedAt: entry.lastUsedAt, error: entry.error
   };
@@ -289,14 +291,14 @@ export class OfflineStore {
 
   capabilities(): OfflineCapabilities {
     return {
-      version: 1, cacheEnabled: this.index.cacheEnabled, maxCacheBytes: this.index.maxCacheBytes, processedAssetDownload: false
+      version: 1, cacheEnabled: this.index.cacheEnabled, maxCacheBytes: this.index.maxCacheBytes, renderedPlaybackCache: true, processedAssetDownload: false
     };
   }
 
   list(): OfflineLibrary {
     this.updateRows(this.index.rows.filter(expired));
     return {
-      version: 1, cacheEnabled: this.index.cacheEnabled, maxCacheBytes: this.index.maxCacheBytes, processedAssetDownload: false,
+      version: 1, cacheEnabled: this.index.cacheEnabled, maxCacheBytes: this.index.maxCacheBytes, renderedPlaybackCache: true, processedAssetDownload: false,
       entries: this.index.rows.map((row: Stored) => snapshot(row.entry)).sort((a: OfflineEntry, b: OfflineEntry) => b.createdAt - a.createdAt)
     };
   }
@@ -514,7 +516,7 @@ export class OfflineStore {
     const entry: OfflineEntry = {
       id: util.generateRandomUUID(true).toLowerCase(), kind: spec.kind, trackId: spec.trackId,
       name: spec.name.slice(0, 180), artist: spec.artist.slice(0, 180), quality: spec.quality,
-      level: spec.level, mime: spec.mime, bytes: spec.bytes, durationMs: spec.durationMs,
+      rendition: spec.rendition, level: spec.level, mime: spec.mime, bytes: spec.bytes, durationMs: spec.durationMs,
       createdAt: now, lastUsedAt: now, status: 'queued', writtenBytes: 0
     };
     const stored: Stored = { entry: entry, md5: spec.md5, verifiedAt: 0, fileMtime: 0 };
@@ -637,12 +639,12 @@ export class OfflineStore {
       if (entry.trackId !== trackId || (id && id !== entry.id)) continue;
       const requested = quality === entry.quality;
       const actual = quality === entry.level;
-      if (expired(row) || (md5 && md5 !== row.md5 && requested && entry.kind === 'cache')) {
+      if (expired(row) || (md5 && md5 !== row.md5 && requested && entry.kind === 'cache' && !entry.rendition)) {
         discard.push(row);
         continue;
       }
       if ((!requested && !actual && !anyQuality) || (md5 && md5 !== row.md5) || entry.status !== 'ready') continue;
-      const score = (requested ? 4 : actual ? 2 : 0) + (entry.kind === 'download' ? 1 : 0);
+      const score = (anyQuality && entry.kind === 'cache' ? 8 : 0) + (requested ? 4 : actual ? 2 : 0) + (entry.kind === 'download' ? 1 : 0);
       if (score > rank) { rank = score; best = row; }
     }
     this.updateRows(discard);

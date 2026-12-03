@@ -86,7 +86,7 @@ function OfflineRow({ entry, number, generation }: { entry: OfflineEntry; number
           <span className="t">{name}</span>
           <span className="sub">{entry.artist} · {formatTime(entry.durationMs)}</span>
           <span className="sub">
-            实际 <QualityMark option={qualityOf(entry.level)} withLabel />
+            实际 {entry.rendition === 'mining' ? 'Mining 声场' : <QualityMark option={qualityOf(entry.level)} withLabel />}
             {entry.quality !== entry.level && ' · 所选 ' + qualityOf(entry.quality).label}
           </span>
           <span className="sub" title={status === 'failed' && entry.error ? offlineAudioError(entry.error) : undefined}>

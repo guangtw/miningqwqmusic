@@ -12,7 +12,7 @@ import { bindPlayback, playerStore, seek } from './saved-playback';
 type Entry = {
   id: string; trackId: string; name: string; artist: string;
   kind: 'download' | 'cache'; status: 'queued' | 'transferring' | 'ready' | 'failed';
-  quality: string; level: string; bytes: number; writtenBytes: number; durationMs: number; error?: string;
+  rendition?: string; quality: string; level: string; bytes: number; writtenBytes: number; durationMs: number; error?: string;
 };
 type Settings = { version: number; cacheEnabled: boolean; maxCacheBytes: number };
 type Library = Settings & { entries: Entry[] };
@@ -211,7 +211,7 @@ function SavedPlayer() {
         {visible.length === 0 ? <Empty title={tab === 'download' ? '还没有下载' : '还没有播放缓存'} /> :
           <div className="form">{visible.map(row => <article className="field" key={row.id}>
             <div><strong>{row.name}</strong><p className="small muted">{row.artist}</p></div><div>
-              <p className="small">{getPlayQualityLabel(row.level) || '待确认'} · 所选 {getPlayQualityLabel(row.quality)} · {formatTime(row.durationMs)}</p>
+              <p className="small">{row.rendition === 'mining' ? 'Mining 声场' : getPlayQualityLabel(row.level) || '待确认'} · 所选 {getPlayQualityLabel(row.quality)} · {formatTime(row.durationMs)}</p>
               <p className="help">{{ queued: '排队中', transferring: '传输或校验中', ready: '可离线播放', failed: '失败' }[row.status]}
                 {' · '}{size(row.writtenBytes)} / {size(row.bytes)}{row.status === 'failed' && ' · ' + describe(row.error)}</p>
               {active(row) && <progress aria-label={row.name + '传输进度'} value={row.writtenBytes} max={row.bytes || 1} />}

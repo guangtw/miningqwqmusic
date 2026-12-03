@@ -671,7 +671,7 @@ for (const shell of ['Harmony', 'Android']) {
     await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(5);
     if (shell === 'Harmony') {
       await expect.poll(() => waveRequests).toBeGreaterThan(0);
-      await expect.poll(async () => (await mediaState(page))?.url).toContain(url);
+      await expect.poll(async () => (await mediaState(page))?.url).toContain(wave);
     } else expect((await mediaState(page))?.url).toContain(url);
     expect((await graphEvidence(page)).contexts).toBe(0);
     expect(log.localDSP).toEqual([]);

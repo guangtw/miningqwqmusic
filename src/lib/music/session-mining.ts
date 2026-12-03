@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
 import { open, unlink, statfs, type FileHandle } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { once, EventEmitter } from "node:events";
@@ -60,7 +59,7 @@ async function session(request: Request) {
 }
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode;
-  controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
+  cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 class Job {
   readonly controller = new AbortController();
   readonly events = new EventEmitter().setMaxListeners(64);
@@ -74,10 +73,13 @@ class Job {
   firstRead = 0;
   playClock = 0;
   waveReaders = 0;
-  lengthRequested = false;
   audioStart = Infinity;
   done = false;
-  constructor(readonly identity: string, readonly frames: number) {}
+  inputMd5 = "";
+  outputMd5 = "";
+  cacheKey = "";
+  cacheUntil = 0;
+  constructor(readonly identity: string, readonly frames: number, readonly track: string) {}
 }
 type Pool = { jobs: Map<string, Job>; tickets: Map<string, Ticket>; scheduler: MiningScheduler };
 const shared = globalThis as typeof globalThis & { __miningStreams?: Pool };
@@ -89,7 +91,14 @@ function drop(ticket: Ticket) {
   const job = ticket.job;
   if (!job) return;
   job.tickets.delete(ticket);
-  if (!job.tickets.size) dispose(job);
+  if (!job.tickets.size && job.cacheUntil <= Date.now()) dispose(job);
+}
+function retire(ticket: Ticket) {
+  if (ticket.cacheRequestedUntil && ticket.cacheRequestedUntil > Date.now()) {
+    // A confirmed audible version may still be filling the listener's cache after a track change.
+    ticket.retired = true;
+    ticket.until = Math.min(ticket.until, ticket.cacheRequestedUntil);
+  } else drop(ticket);
 }
 function dispose(job: Job) {
   if (job.controller.signal.aborted) return;
@@ -120,7 +129,9 @@ async function render(job: Job, url: string, maxBytes: number) {
   await reserve(job, maxBytes);
   const response = await fetchRecording(url, signal);
   let prefix: Buffer = Buffer.alloc(0);
-  await renderStream(response, job.frames, signal, async bytes => {
+  const outputDigest = createHash("md5");
+  job.inputMd5 = await renderStream(response, job.frames, signal, async bytes => {
+    outputDigest.update(bytes);
     signal.throwIfAborted();
     if (job.written + bytes.length > maxBytes) throw unavailable();
     await job.file!.writeFile(bytes);
@@ -138,14 +149,10 @@ async function render(job: Job, url: string, maxBytes: number) {
     job.events.emit("progress");
   }, async processed => {
     const lead = () => processed / 48000 - (job.playClock ? (Date.now() - job.playClock) / 1000 : 0);
-    // Leave CPU for a new listener once concurrent streams have enough audio in reserve.
-    // Length-dependent seeks can finish at spare capacity without deferring a cold start.
-    while (!job.lengthRequested && lead() > 25 && [...pool.jobs.values()].filter(j => !j.done).length >= 3) {
-      await delay(250, undefined, { signal });
-    }
     return pool.scheduler.acquire(lead, signal);
   });
   if (job.written <= job.audioStart) throw unavailable();
+  job.outputMd5 = outputDigest.digest("hex");
   job.done = true;
   job.reserved = job.written;
   job.events.emit("progress");
@@ -174,14 +181,14 @@ async function resolveRecording(ticket: Ticket) {
   let job = pool.jobs.get(identity);
   if (!job) {
     if (pool.jobs.size >= 15) throw unavailable();
-    job = new Job(identity, frames);
+    job = new Job(identity, frames, ticket.id);
     pool.jobs.set(identity, job);
     const worker = job;
     const timer = setInterval(() => {
       const now = Date.now();
       for (const t of worker.tickets) if (t.until <= now) drop(t);
       if (now - worker.created > MAX_AGE || (!worker.done && now - worker.created > worker.frames / 48 + 120_000) ||
-          (!worker.readers && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 60_000)) dispose(worker);
+          (worker.cacheUntil <= now && !worker.readers && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 60_000)) dispose(worker);
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
@@ -197,10 +204,10 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
   const grant = await session(request);
   const player = request.headers.get("x-mining-player") ?? "default";
   if (!/^(default|[a-f0-9-]{36})$/.test(player)) throw unavailable();
-  const owned = [...pool.tickets.values()].filter(t => t.owner === grant.owner && t.player === player);
+  const owned = [...pool.tickets.values()].filter(t => !t.retired && t.owner === grant.owner && t.player === player);
   let ticket = owned.find(t => t.id === id && t.mode === mode && t.version === grant.version && t.until > Date.now());
   if (!ticket) {
-    for (const previous of owned) drop(previous);
+    for (const previous of owned) retire(previous);
     if (pool.tickets.size >= 32) throw unavailable();
     const current: Ticket = { ...grant, id, mode, player, until: Math.min(grant.until, Date.now() + MAX_AGE),
       key: randomBytes(32).toString("hex"), waiters: 0, controller: new AbortController(),
@@ -232,7 +239,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
 
 export async function openSessionMining(request: Request, id: string, key: string, wave = false) {
   const ticket = pool.tickets.get(key);
-  if (!ticket?.job || ticket.id !== id) throw unavailable();
+  if (!ticket?.job || ticket.retired || ticket.id !== id) throw unavailable();
   const grant = await session(request);
   const job = ticket.job;
   if (ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.until <= Date.now() ||
@@ -266,7 +273,6 @@ export async function openSessionMining(request: Request, id: string, key: strin
   if (pcm) job.waveReaders++;
   return { size: pcm?.size ?? (job.done ? job.written : undefined),
     async complete() {
-      job.lengthRequested = true;
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;
     },
@@ -280,5 +286,44 @@ export async function openSessionMining(request: Request, id: string, key: strin
 
 export async function releaseSessionMining(request: Request, id: string, key: string) {
   const ticket = pool.tickets.get(key);
-  if (ticket?.id === id && (await session(request)).owner === ticket.owner) drop(ticket);
+  if (ticket?.id === id && (await session(request)).owner === ticket.owner) retire(ticket);
+}
+
+// Only the exact input bytes approved by the ordinary offline resolver may be saved.
+// The media capability expires quickly and conveys no account or general streaming credential.
+export async function miningCacheManifest(request: Request, id: string, key: string) {
+  const ticket = pool.tickets.get(key);
+  const grant = await session(request);
+  if (!ticket?.job || ticket.id !== id || ticket.owner !== grant.owner || ticket.version !== grant.version ||
+      ticket.until <= Date.now()) throw unavailable();
+  const job = ticket.job;
+  const signal = AbortSignal.any([request.signal, ticket.controller.signal, job.controller.signal, AbortSignal.timeout(120000)]);
+  ticket.cacheRequestedUntil ??= Math.min(ticket.until, Date.now() + 120000);
+  if (!ticket.cacheApproved) {
+    const source = await runMusicRequest(new Request(request.url, { signal }), () =>
+      getPlaySource(id, { level: "hires", unblockMode: ticket.mode, forOffline: true }), ticket.owner.slice(0, 16));
+    const offline = source.offline;
+    if (source.trackId !== id || source.access !== "free" || source.preview !== false || source.restrictionReason ||
+        !offline || !officialAudioHttpsUrl(offline.url)) throw unavailable();
+    while (!job.done) await once(job.events, "progress", { signal });
+    if (job.inputMd5 !== offline.md5 || job.written > 256 * 1024 ** 2) throw unavailable();
+    ticket.cacheApproved = true;
+  }
+  signal.throwIfAborted();
+  if (ticket.until <= Date.now()) throw unavailable();
+  job.cacheKey ||= randomBytes(32).toString("hex");
+  job.cacheUntil = Math.min(Date.now() + 120000, ticket.until, grant.until);
+  const url = "https://echo.miningqwq.cn/api/music/track/" + id + "/mining/cache-" + job.cacheKey + ".flac";
+  return { trackId: id, preview: false, access: "free", rendition: "mining", sourceMd5: job.inputMd5, url, offline: {
+    url, mime: "audio/flac", level: "hires", durationMs: Math.round(job.frames / 48), bytes: job.written, md5: job.outputMd5
+  } };
+}
+
+export function openMiningCache(id: string, key: string) {
+  const job = [...pool.jobs.values()].find(item => item.cacheKey === key && item.track === id);
+  if (!job?.done || !job.file || job.cacheUntil <= Date.now() || job.readers >= 32) throw unavailable();
+  job.readers++;
+  job.lastUsed = Date.now();
+  return { size: job.written, file: job.file, retentionSignal: job.controller.signal, deadline: () => job.cacheUntil,
+    async release() { job.readers--; job.lastUsed = Date.now(); } };
 }

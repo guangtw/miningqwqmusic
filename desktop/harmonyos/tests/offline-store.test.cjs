@@ -153,7 +153,7 @@ test('cold playback rejects same-size corruption even with the original modifica
 test('cache budget bounds and disabled processed-asset capability survive restart', t => {
   const { store, reopen } = fixture(t);
   const mib = 1024 * 1024;
-  const expected = { version: 1, cacheEnabled: false, maxCacheBytes: 512 * mib, processedAssetDownload: false };
+  const expected = { version: 1, cacheEnabled: false, maxCacheBytes: 512 * mib, processedAssetDownload: false, renderedPlaybackCache: true };
   assert.deepEqual(store.capabilities(), expected);
   for (const invalid of [64 * mib - 1, 1024 * mib + 1, NaN]) {
     assert.throws(() => store.setCache(true, invalid), /invalid_request/);

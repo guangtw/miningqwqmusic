@@ -25,6 +25,7 @@ export interface OfflinePayload {
   source?: OfflineSource;
   unmeteredOnly?: boolean;
   unblockMode?: string;
+  miningSession?: string;
 }
 
 export function publicError(error: Error): string {
@@ -48,6 +49,7 @@ interface TransferJob {
   mode: string;
   unmetered: boolean;
   running: boolean;
+  miningSession?: string;
 }
 
 // Shared by the online and packaged documents, so returning to the site preserves queued downloads.
@@ -77,9 +79,9 @@ export class OfflineService {
   }
 
   private addJob(id: string, kind: string, trackId: string, quality: string, expected: OfflineIdentity,
-    unmetered: boolean, mode: string, cacheSource?: OfflineSource): void {
+    unmetered: boolean, mode: string, cacheSource?: OfflineSource, miningSession?: string): void {
     const job: TransferJob = { id: id, transfer: new OfflineTransfer(this.site), expected: expected,
-      cacheSource: cacheSource, kind: kind, trackId: trackId, quality: quality, mode: mode,
+      cacheSource: cacheSource, miningSession: miningSession, kind: kind, trackId: trackId, quality: quality, mode: mode,
       unmetered: unmetered, running: false };
     this.jobs.set(id, job);
   }
@@ -102,6 +104,7 @@ export class OfflineService {
     try {
       const source = job.kind === 'download'
         ? await job.transfer.resolveDownloadIdentity(job.trackId, job.quality, job.expected)
+        : job.miningSession && job.cacheSource ? await job.transfer.resolveRendered(job.trackId, job.miningSession, job.cacheSource)
         : await job.transfer.resolve('cache', job.trackId, job.quality, job.cacheSource, job.mode);
       if (this.jobs.get(job.id) !== job || this.closed) return;
       attempt = this.store.begin(job.id);
@@ -144,9 +147,7 @@ export class OfflineService {
   }
 
   private async start(data: OfflinePayload, cold: boolean): Promise<Object> {
-    // v1 accepts the ordinary full-source selection only. A future processed asset needs
-    // its own explicit entitlement and transport contract before it can enter this queue.
-    const fields: string[] = ['kind', 'track', 'quality', 'source', 'unmeteredOnly', 'unblockMode'];
+    const fields: string[] = ['kind', 'track', 'quality', 'source', 'unmeteredOnly', 'unblockMode', 'miningSession'];
     if (Object.keys(data).some((key: string): boolean => !fields.includes(key))) throw new Error('unsupported_source');
     const track = data.track;
     const quality = data.quality ?? '';
@@ -165,16 +166,18 @@ export class OfflineService {
       if (kind !== 'download') throw new Error('unsupported_source');
       source = await this.retrySource(track.id, quality, unmetered);
     }
-    validateOfflineSource(source);
+    const rendered = data.miningSession !== undefined;
+    if (rendered && (cold || kind !== 'cache' || quality !== 'hires' || !/^[a-f0-9]{64}$/.test(data.miningSession ?? ''))) throw new Error('unsupported_source');
+    validateOfflineSource(source, rendered ? track.id : undefined);
     if (this.closed) throw new Error('interrupted');
     if (kind === 'cache' && (!this.store.capabilities().cacheEnabled || !networkAllowed(true))) return new OfflineAck();
     const spec: OfflineSpec = { kind: kind, trackId: track.id, quality: quality,
-      name: track.name.slice(0, 256), artist: track.artist.slice(0, 256), mime: source.mime,
+      rendition: rendered ? 'mining' : undefined, name: track.name.slice(0, 256), artist: track.artist.slice(0, 256), mime: source.mime,
       bytes: source.bytes, durationMs: source.durationMs, level: source.level, md5: source.md5 };
     const row = this.store.enqueue(spec, unmetered);
     if (!row) return new OfflineAck();
     if (row.status === 'queued' && !this.jobs.has(row.id)) {
-      this.addJob(row.id, kind, track.id, quality, spec, unmetered, mode, kind === 'cache' ? source : undefined);
+      this.addJob(row.id, kind, track.id, quality, spec, unmetered, mode, kind === 'cache' ? source : undefined, data.miningSession);
       this.drain();
     }
     return row;

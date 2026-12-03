@@ -2,6 +2,7 @@ import type { OfflineAudioSource, PlayQualityLevel, PlayUnblockMode, Track } fro
 import { isPlayQualityLevel } from '@/src/lib/play-quality';
 import { music } from '../api/music';
 import { authStore } from './account';
+import { readJSON, writeJSON } from './storage';
 import { artistNames } from './format';
 
 type OfflineCommand = 'capabilities' | 'list' | 'start' | 'find' | 'remove' | 'set-cache' | 'clear-cache' | 'invalidate';
@@ -13,6 +14,7 @@ type OfflineBridge = {
 export type OfflineEntry = {
   id: string;
   kind: 'download' | 'cache';
+  rendition?: 'mining';
   trackId: string;
   name: string;
   artist: string;
@@ -29,7 +31,7 @@ export type OfflineEntry = {
 };
 
 // Reserved for an explicitly licensed, already-rendered asset from the server.
-export type OfflineCapabilities = { version: 1; cacheEnabled: boolean; maxCacheBytes: number; processedAssetDownload: false };
+export type OfflineCapabilities = { version: 1; cacheEnabled: boolean; maxCacheBytes: number; processedAssetDownload: false; renderedPlaybackCache?: boolean };
 export type OfflineLibrary = OfflineCapabilities & { entries: OfflineEntry[] };
 export type OfflinePlayback = OfflineEntry & { url: string };
 
@@ -47,7 +49,8 @@ function bridge() {
 function capabilities(value: unknown): OfflineCapabilities {
   if (!object(value) || value.version !== 1 || typeof value.cacheEnabled !== 'boolean' ||
     !integer(value.maxCacheBytes, 64 * MiB, 1024 * MiB)) throw new Error('unsupported_client');
-  return { version: 1, cacheEnabled: value.cacheEnabled, maxCacheBytes: value.maxCacheBytes, processedAssetDownload: false };
+  return { version: 1, cacheEnabled: value.cacheEnabled, maxCacheBytes: value.maxCacheBytes, processedAssetDownload: false,
+    ...(value.renderedPlaybackCache === true ? { renderedPlaybackCache: true } : {}) };
 }
 
 let confirmed: OfflineBridge | undefined;
@@ -124,6 +127,7 @@ function entry(v: unknown): OfflineEntry {
     throw new Error('invalid_record');
   }
   return {
+    ...(v.kind === 'cache' && v.rendition === 'mining' ? { rendition: 'mining' as const } : {}),
     id: v.id, kind: v.kind, trackId: v.trackId, name: v.name, artist: v.artist, durationMs: v.durationMs,
     quality: v.quality, level: v.level, mime: v.mime, bytes: v.bytes, writtenBytes: v.writtenBytes,
     status: v.status, error: typeof v.error === 'string' && /^[a-z_]{1,64}$/.test(v.error) ? v.error : undefined,
@@ -172,10 +176,10 @@ export async function findOfflineAudio(trackId: string, requested: PlayQualityLe
   return { ...row, url };
 }
 
-function start(track: Track, requested: PlayQualityLevel, source: OfflineAudioSource, kind: OfflineEntry['kind'], unmeteredOnly: boolean, unblockMode?: PlayUnblockMode) {
+function start(track: Track, requested: PlayQualityLevel, source: OfflineAudioSource, kind: OfflineEntry['kind'], unmeteredOnly: boolean, unblockMode?: PlayUnblockMode, miningSession?: string) {
   const { url, mime, bytes, level, md5, durationMs } = source;
   return request('start', {
-    kind, quality: requested, source: { url, mime, bytes, level, md5, durationMs }, unmeteredOnly, ...(unblockMode ? { unblockMode } : {}),
+    kind, quality: requested, ...(miningSession ? { miningSession } : {}), source: { url, mime, bytes, level, md5, durationMs }, unmeteredOnly, ...(unblockMode ? { unblockMode } : {}),
     track: { id: track.id, name: track.name, artist: artistNames(track.artists) },
   });
 }
@@ -201,11 +205,44 @@ export async function cachePlayedAudio(track: Track, requested: PlayQualityLevel
 // Enqueue at the output event, before any asynchronous bridge/authorization work.
 // Web Locks orders tabs sharing this origin; native stores own file publication.
 const audibleWrites = new Map<string, Promise<void>>();
+async function orderCacheWrite(trackId: string, update: () => Promise<void>) {
+  if (navigator.locks) return navigator.locks.request('mining-audio-cache-' + trackId, update);
+  const previous = audibleWrites.get(trackId) ?? Promise.resolve();
+  const pending = previous.catch(() => {}).then(update).finally(() => {
+    if (audibleWrites.get(trackId) === pending) audibleWrites.delete(trackId);
+  });
+  audibleWrites.set(trackId, pending);
+  return pending;
+}
+
+// Native owns the bytes. Keep only enough identity to validate a ready file against the
+// current online grant before sending the recording to the render queue again.
+const miningCopiesKey = 'mining.completed-cache.v1';
+type Copy = { id: string; track: string; input: string; output: string; until: number };
+const miningCopies = (): Copy[] => {
+  const items = readJSON<Copy[]>(miningCopiesKey, []);
+  return Array.isArray(items) ? items.filter(item => item && item.until > Date.now()) : [];
+};
+export async function findRenderedCopy(track: string, mode: PlayUnblockMode, signal: AbortSignal) {
+  if (!bridge()) return;
+  const copy = miningCopies().find(item => item.track === track);
+  if (!copy) return;
+  const local = await findOfflineAudio(track, 'hires', { id: copy.id, md5: copy.output });
+  if (local?.rendition !== 'mining') return;
+  const source = await music.playUrl(track, 'hires', authStore.get().token, signal, mode, 'v1');
+  signal.throwIfAborted();
+  if (source.trackId === track && source.preview === false && source.access === 'free' && source.offline?.md5 === copy.input) return local;
+}
+
 export async function recordAudibleCache(track: Track, local?: OfflinePlayback,
-  eligible?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode }): Promise<void> {
+  eligible?: { source: OfflineAudioSource; quality: PlayQualityLevel; mode: PlayUnblockMode }, renderedUrl?: string): Promise<void> {
   if (!bridge()) return;
   const account = offlineAccountGeneration();
-  const update = async () => {
+  const stampKey = 'mining-cache-writer-' + track.id;
+  const stamp = crypto.randomUUID();
+  let sessionKey: string | undefined;
+  await orderCacheWrite(track.id, async () => {
+    localStorage.setItem(stampKey, stamp);
     checkGeneration(account);
     if (local?.kind === 'cache') {
       const library = await listOfflineAudio();
@@ -220,17 +257,34 @@ export async function recordAudibleCache(track: Track, local?: OfflinePlayback,
     await invalidateTrackCache(track.id);
     checkGeneration(account);
     if (eligible) await cachePlayedAudio(track, eligible.quality, eligible.source, eligible.mode);
-  };
-  if (navigator.locks) {
-    await navigator.locks.request('mining-audio-cache-' + track.id, update);
-    return;
-  }
-  const previous = audibleWrites.get(track.id) ?? Promise.resolve();
-  const pending = previous.catch(() => {}).then(update).finally(() => {
-    if (audibleWrites.get(track.id) === pending) audibleWrites.delete(track.id);
+    if (renderedUrl) {
+      const caps = await offlineCapabilities();
+      const match = /^\/api\/music\/track\/(\d+)\/mining\/session-([a-f0-9]{64})\.flac$/.exec(renderedUrl);
+      if (caps.renderedPlaybackCache && caps.cacheEnabled && match?.[1] === track.id) sessionKey = match[2];
+    }
   });
-  audibleWrites.set(track.id, pending);
-  return pending;
+  try {
+    if (!sessionKey || !renderedUrl) return;
+    // Wait outside the write lock. A later audible quality can invalidate this selection immediately.
+    const response = await fetch(renderedUrl + '?cache=manifest', { credentials: 'same-origin', cache: 'no-store',
+      signal: AbortSignal.timeout(125000) });
+    if (!response.ok) return;
+    const { data } = await response.json();
+    if (data?.trackId !== track.id || data.rendition !== 'mining' || !data.offline || !/^[a-f0-9]{32}$/.test(data.sourceMd5)) return;
+    await orderCacheWrite(track.id, async () => {
+      checkGeneration(account);
+      if (localStorage.getItem(stampKey) !== stamp) return;
+      const row = await start(track, 'hires', data.offline, 'cache', true, undefined, sessionKey);
+      if (object(row) && typeof row.id === 'string') {
+        const copies = miningCopies().filter(item => item.track !== track.id).slice(-255);
+        copies.push({ id: row.id, track: track.id, input: data.sourceMd5, output: data.offline.md5, until: Date.now() + 7 * 86400000 });
+        writeJSON(miningCopiesKey, copies);
+      }
+      changed();
+    });
+  } finally {
+    if (localStorage.getItem(stampKey) === stamp) localStorage.removeItem(stampKey);
+  }
 }
 
 export function offlineEntryTrack(row: OfflineEntry): Track {

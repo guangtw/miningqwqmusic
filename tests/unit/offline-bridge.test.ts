@@ -254,3 +254,24 @@ describe('song menu download', () => {
     expect(request.mock.calls.map(([command]) => command)).not.toContain('start');
   });
 });
+
+it('stores the rendered bytes after output and ignores a late render if the listener switched back', async () => {
+  const key = 'a'.repeat(64);
+  const url = '/api/music/track/' + track.id + '/mining/session-' + key + '.flac';
+  const rendered = { ...source.offline!, url: 'https://echo.miningqwq.cn/api/music/track/' + track.id + '/mining/cache-' + key + '.flac' };
+  const calls = install(command => command === 'capabilities' ? { ...caps, renderedPlaybackCache: true, cacheEnabled: true } : { id: row.id });
+  const manifest = () => Response.json({ code: 0, data: { trackId: track.id, rendition: 'mining', sourceMd5: source.offline!.md5, offline: rendered } });
+  const fetcher = vi.fn().mockResolvedValueOnce(manifest());
+  vi.stubGlobal('fetch', fetcher);
+  await recordAudibleCache(track, undefined, undefined, url);
+  expect(calls).toHaveBeenCalledWith('start', expect.objectContaining({ kind: 'cache', miningSession: key, source: rendered }));
+  const late = deferred<Response>();
+  fetcher.mockReturnValueOnce(late.promise);
+  const filling = recordAudibleCache(track, undefined, undefined, url);
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  await recordAudibleCache(track, undefined, { source: source.offline!, quality: 'exhigh', mode: 'auto' });
+  late.resolve(manifest());
+  await filling;
+  expect(calls.mock.calls.filter(([name]) => name === 'start')).toHaveLength(2);
+  expect(calls.mock.calls.filter(([name]) => name === 'start').at(-1)?.[1]).toMatchObject({ source: source.offline });
+});

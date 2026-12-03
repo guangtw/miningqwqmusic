@@ -18,7 +18,7 @@ Android 1.0.6（versionCode 7）使用系统 DownloadManager 传输音频，把�
 
 | 命令 | 请求数据及结果 |
 |---|---|
-| `capabilities` | 返回 `version`、`cacheEnabled`、`maxCacheBytes`。预留 `processedAssetDownload: false`，当前不接受处理后的 Mining 资产。 |
+| `capabilities` | 返回 `version`、`cacheEnabled`、`maxCacheBytes`。1.0.10 提供 `renderedPlaybackCache: true`，可缓存已播放的 Mining 成品。 |
 | `list` | 返回配置与 `entries`。每条记录有 `id`、`kind`、`trackId`、歌名/艺人、`quality`、`level`、`mime`、`durationMs`、`bytes`、`writtenBytes`、`status`、创建及最近使用时间，失败时有 `error`。 |
 | `start` | 传 `{kind, track: {id, name, artist}, quality, source, unmeteredOnly}`。`source` 取当前站点 API 返回的原始六个 v1 字段 `url, mime, bytes, md5, durationMs, level`。返回任务或被缓存策略跳过时的空对象。 |
 | `find` | 传 `{trackId, quality, id?, md5?, anyQuality?}`。命中并通过首次播放回读校验才返回可播记录与同源本地媒体 URL。未命中返回空对象。联网先核实当前源，再用其 MD5 匹配。校验值变化会失效对应的播放缓存。选择已保存的条目时传精确 `id`。 |
@@ -36,7 +36,7 @@ WebView 的请求加载器读取流的完整大小后会按 Range 再做一次�
 - 手动下载使用 `GET /api/music/track/:id/download-url?level=<所选音质>&offline=android` 返回的 `data.offline`，重试也要重新解析。服务端用独立官方下载接口、目录元数据和账号权限判断可下载性。没有完整可核验的文件时，客户端保留失败状态。
 - 播放缓存使用 `GET /api/music/track/:id/play-url?level=<所选音质>&unblockMode=<现有模式>&offline=android` 的 `data.offline`。按 PR #27 的合同，服务端须验证免费、完整、官方 CDN、歌曲 ID 和实际音质、大小、时长、MD5。没有该描述、属于付费/试听或未经验证的来源时继续原线上行为。原生只接受 HTTPS 的官方 `.music.126.net` 子域、受支持的质量和格式。
 - 原生入队前按曲目、请求音质及现有选源模式向同源固定 API（`offline=v1`）再做一次权限与内容核实。元数据请求不接收跳转，有超时和体积上限，仅对固定站点使用当前会话所需的 Cookie。不把账户 Cookie 发给 CDN。只采用这次服务端返回的 CDN 地址，且实际音质、格式、字节数、时长和 MD5 都要与网站的候选一致。账号变化、取消、关闭或清空缓存、页面进入后台时，尚在授权中的对应任务不会再加入系统队列。
-- 本地离线层不改变站点会员、来源切换、一起听或音效策略，不在设备渲染 Mining 声场。将来如有明确授权的已处理可下载资产，需要独立传输约定和能力握手。
+- 本地离线层不改变站点会员、来源切换、一起听或音效策略，不在设备渲染 Mining 声场。Android 1.0.10 和鸿蒙 0.1.15 支持 Mining 播放缓存。终端从当前会话核实成品，服务器比对渲染输入与允许离线的完整文件摘要。终端校验并保存同一录音的 FLAC，断网唱片架显示 Mining 声场。随后切回普通音质并实际播放会更新该曲缓存。
 - 加入队列后由系统负责网络等待。停止或销毁 Activity 不取消系统任务。前台启动或重新进入会对账，存在待办时才定时检查。系统任务已排入而进程未记下 ID 时，按该记录的私有暂存目标恢复。若系统任务和文件都已丢失，记录变为可重试。已验证文件已落盘而系统临时文件尚未移除时，下次对账会完成清理。
 
 ## 冷启动与返回站点

@@ -34,6 +34,7 @@ interface ResolverData {
   resolvedVia?: string;
   restrictionReason?: string;
   offline?: OfflineSource;
+  rendition?: string;
 }
 
 interface ResolverReply {
@@ -61,9 +62,12 @@ function validateIdentity(source: OfflineIdentity): void {
   }
 }
 
-export function validateOfflineSource(source: OfflineSource): void {
+export function validateOfflineSource(source: OfflineSource, renderedTrack?: string): void {
   validateIdentity(source);
-  validateMediaAddress(source.url);
+  if (renderedTrack !== undefined) {
+    const prefix = OFFLINE_ORIGIN + '/api/music/track/' + renderedTrack + '/mining/cache-';
+    if (!source.url.startsWith(prefix) || !/^[a-f0-9]{64}\.flac$/.test(source.url.slice(prefix.length))) throw new Error('unsupported_source');
+  } else validateMediaAddress(source.url);
 }
 
 function validateMediaAddress(address: string): void {
@@ -128,6 +132,7 @@ export class OfflineTransfer {
   private cancelled: boolean = false;
   private active?: rcp.Session;
   private authorized?: OfflineSource;
+  private renderedTrack?: string;
 
   constructor(site: string) {
     if (site !== OFFLINE_ORIGIN) throw new Error('unsupported_client');
@@ -197,6 +202,22 @@ export class OfflineTransfer {
     this.authorized = undefined;
     if (source) validateOfflineSource(source);
     return this.resolveAuthorized(kind, trackId, quality, unblockMode, source);
+  }
+
+  async resolveRendered(trackId: string, key: string, proposed: OfflineSource): Promise<OfflineSource> {
+    if (!/^[1-9][0-9]{0,19}$/.test(trackId) || !/^[a-f0-9]{64}$/.test(key)) throw new Error('unsupported_source');
+    validateOfflineSource(proposed, trackId);
+    const address = OFFLINE_ORIGIN + '/api/music/track/' + trackId + '/mining/session-' + key + '.flac?cache=manifest';
+    const reply = JSON.parse(await this.metadata(address)) as ResolverReply;
+    const data = reply.data;
+    const source = data?.offline;
+    if (reply.code !== 0 || !source || data?.rendition !== 'mining' || data.trackId !== trackId ||
+      data.preview !== false || data.access !== 'free' || data.url !== source.url || !sameFile(source, proposed)) throw new Error('unsupported_source');
+    validateOfflineSource(source, trackId);
+    this.checkActive();
+    this.renderedTrack = trackId;
+    this.authorized = source;
+    return source;
   }
 
   async resolveDownloadIdentity(trackId: string, quality: string, expected: OfflineIdentity): Promise<OfflineSource> {
@@ -304,7 +325,7 @@ export class OfflineTransfer {
     this.checkActive();
     if (!this.authorized || this.authorized !== source) throw new Error('unsupported_source');
     this.authorized = undefined;
-    validateOfflineSource(source);
+    validateOfflineSource(source, this.renderedTrack);
     if (!networkAllowed(unmeteredOnly)) throw new Error('interrupted');
     const headers: rcp.RequestHeaders = { 'accept-encoding': 'identity' };
     await this.receive(source.url, headers, source.bytes, (chunk: ArrayBuffer): void => {

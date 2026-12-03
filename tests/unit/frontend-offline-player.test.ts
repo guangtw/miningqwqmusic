@@ -18,7 +18,7 @@ vi.mock('@/src/frontend/lib/account', () => ({
 vi.mock('@/src/frontend/lib/offlineAudio', () => ({
   recordAudibleCache: (track: { id: string }, local: unknown, eligible?: { quality: string; source: unknown; mode: string }) =>
     eligible ? f.start(track, eligible.quality, eligible.source, eligible.mode) : local ? Promise.resolve() : f.invalidate(track.id),
-  findOfflineAudio: f.find, cachePlayedAudio: f.start, removeOfflineAudio: f.remove, invalidateTrackCache: f.invalidate,
+  findRenderedCopy: async () => undefined, findOfflineAudio: f.find, cachePlayedAudio: f.start, removeOfflineAudio: f.remove, invalidateTrackCache: f.invalidate,
   hasOfflineAudio: () => f.ready, supportsOfflineAudio: f.handshake,
   offlineEntryTrack: (e: OfflinePlayback) => ({ id: e.trackId, name: e.name, artists: [], durationMs: e.durationMs }),
 }));

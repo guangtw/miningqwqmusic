@@ -1,4 +1,4 @@
-import { openSessionMining, prepareSessionMining } from "./session-mining";
+import { miningCacheManifest, openMiningCache, openSessionMining, prepareSessionMining } from "./session-mining";
 import { toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
@@ -229,11 +229,17 @@ export async function miningAudio(request: Request, id: string, name: string) {
     release();
   }
   try {
-    const match = /^([01]|session)-([0-9a-f]{64})\.(wav|flac)$/.exec(name);
+    const match = /^([01]|session|cache)-([0-9a-f]{64})\.(wav|flac)$/.exec(name);
     if (!match) throw unavailable();
     const sessionAudio = match[1] === "session";
-    if (!sessionAudio && match[3] !== "wav") throw unavailable();
-    const asset = sessionAudio ? await openSessionMining(request, id, match[2], match[3] === "wav") : await openAudio(request, id, match[1] === "1", match[2]);
+    const cached = match[1] === "cache";
+    if (cached ? match[3] !== "flac" : !sessionAudio && match[3] !== "wav") throw unavailable();
+    if (new URL(request.url).searchParams.get("cache") === "manifest") {
+      if (!sessionAudio || match[3] !== "flac") throw unavailable();
+      const data = await miningCacheManifest(request, id, match[2]);
+      return Response.json({ code: 0, data }, { headers });
+    }
+    const asset = cached ? openMiningCache(id, match[2]) : sessionAudio ? await openSessionMining(request, id, match[2], match[3] === "wav") : await openAudio(request, id, match[1] === "1", match[2]);
     closeAsset = asset.release;
     retentionSignal = asset.retentionSignal;
     retentionSignal?.throwIfAborted();

@@ -242,3 +242,69 @@ it.each(['public', 'playback-authorized'] as const)('respects a prepared %s asse
   }
   expect(sources.original).toHaveBeenCalledTimes(audience === 'public' ? 0 : 1);
 });
+
+it('never commits a cold decoder which reports the opening after a nonzero seek', async () => {
+  const player = await start('original', true);
+  const original = audio();
+  original.currentTime = 34;
+  const create = globalThis.Audio;
+  class ColdDecoder extends FakeAudio {
+    constructor() {
+      super();
+      Object.defineProperty(this, 'currentTime', { get: () => 0, set() {}, configurable: true });
+    }
+  }
+  vi.stubGlobal('Audio', ColdDecoder);
+  player.setSound('mining');
+  await vi.advanceTimersByTimeAsync(0);
+  vi.stubGlobal('Audio', create);
+  const candidate = FakeAudio.all.at(-1)!;
+  // Native seek completion can report zero even after accepting the target.
+  candidate.dispatchEvent(new Event('seeked'));
+  await settle();
+  expect(player.audioTime()).toBeGreaterThanOrEqual(34000);
+  expect(original.paused || candidate.muted || candidate.paused).toBe(true);
+});
+
+it('recovers the last playing cursor if a cold media error resets its clock before renewal', async () => {
+  const player = await start('mining', true);
+  audio().currentTime = 37;
+  audio().dispatchEvent(new Event('timeupdate'));
+  audio().currentTime = 0;
+  audio().dispatchEvent(new Event('error'));
+  await settle();
+  expect(player.audioTime()).toBe(37000);
+  expect(player.playerStore.get().playing).toBe(true);
+});
+
+it('a premature end at 25 seconds in a cold single-track loop resumes the current track once', async () => {
+  const player = await start('mining', true);
+  player.setMode('one');
+  audio().currentTime = 25.2;
+  audio().dispatchEvent(new Event('timeupdate'));
+  audio().currentTime = 0;
+  audio().dispatchEvent(new Event('ended'));
+  await settle();
+  expect(player.audioTime()).toBe(25200);
+  expect(sources.mining).toHaveBeenCalledTimes(2);
+  audio().dispatchEvent(new Event('ended'));
+  await settle();
+  expect(player.audioTime()).toBe(25200);
+  expect(sources.mining).toHaveBeenCalledTimes(2);
+  expect(sources.original).toHaveBeenCalledTimes(1);
+});
+
+it('restores a suspended app at its last audible cursor, but honors an explicit restart', async () => {
+  const player = await start('original', true);
+  audio().currentTime = 39;
+  audio().dispatchEvent(new Event('timeupdate'));
+  window.dispatchEvent(new Event('pagehide'));
+  vi.resetModules();
+  const restored = await import('@/src/frontend/player/player');
+  expect(restored.playerStore.get().position).toBe(39000);
+  restored.toggle();
+  await settle();
+  expect(restored.audioTime()).toBe(39000);
+  restored.seek(0);
+  expect(restored.audioTime()).toBe(0);
+});

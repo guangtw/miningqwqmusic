@@ -37,6 +37,7 @@ const loginRuntime = [...runtime, 'prisma/schema.prisma', 'prisma/migrations', '
 const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.config.ts'];
 const musicTestFixtures = [
   '.gitignore', 'docs/mining-spatial/sha256.json', 'docs/mining-spatial/frozen',
+  'desktop/android/app/src/main/assets/android-shell.js',
   'desktop/harmonyos/entry/src/main/ets/player/SiteControls.ets',
   // Keep the legacy public-grant fixture for compatibility tests.
   'ops/scripts/publish-mining-asset.mjs',

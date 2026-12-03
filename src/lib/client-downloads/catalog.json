@@ -21,16 +21,16 @@
     {
       "platform": "android",
       "name": "Android",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "architecture": "universal",
-      "releaseTag": "android-v1.0.7",
-      "publishedAt": "2026-12-02T08:44:37Z",
+      "releaseTag": "android-v1.0.8",
+      "publishedAt": "2026-12-03T00:41:02Z",
       "artifacts": [
         {
           "variant": "apk",
-          "fileName": "MiningQwQMusic-android-v1.0.7.apk",
-          "size": 1440470,
-          "sha256": "1e5884ae9f78d98206c9d2df416e7420de9faf4e6e64497f62e13eaac1db2991",
+          "fileName": "MiningQwQMusic-android-v1.0.8.apk",
+          "size": 1452658,
+          "sha256": "e57fb12fe7af0f360aa20051f7f7aa35b2445ec77c0acae4bae2a0997a984d31",
           "contentType": "application/vnd.android.package-archive"
         }
       ]

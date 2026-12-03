@@ -156,6 +156,21 @@ describe('Mining resolver metadata', () => {
       expect(transport).toHaveBeenCalledTimes(1);
     });
 
+    it.each([true, false])('retries one temporary service failure after its delay (recovers=%s)', async recovers => {
+      const { music } = await import('@/src/frontend/api/music');
+      vi.useFakeTimers();
+      const temporary = () => Response.json({ code: 3107, retryable: true, message: 'Temporary', retryAfterSeconds: 2 }, { status: 503 });
+      const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(temporary())
+        .mockResolvedValueOnce(recovers ? Response.json({ code: 0, data }) : temporary());
+      const source = music.miningSource(data.trackId, false, new AbortController().signal);
+      const outcome = recovers ? expect(source).resolves.toEqual(data) : expect(source).rejects.toMatchObject({ status: 503 });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await outcome;
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
     it('surfaces an unavailable response on the first request', async () => {
       const { music } = await import('@/src/frontend/api/music');
       vi.useFakeTimers();

@@ -1,3 +1,4 @@
+import { AppError } from "@/src/lib/errors";
 import { miningCacheManifest, openMiningCache, openSessionMining, prepareSessionMining } from "./session-mining";
 import { toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { createHash } from "node:crypto";
@@ -167,8 +168,13 @@ export async function miningSource(request: Request, id: string, eqParam: string
     }, traceId);
     response.headers.set("Cache-Control", "private, no-store");
     return response;
-  } catch {
-    const response = failure({ code: 3107, message: "这首歌的 Mining 云端音频暂不可用。", status: 503, traceId });
+  } catch (error) {
+    const temporary = error instanceof AppError ? error.retryable :
+      error instanceof Error && (error.name === "TimeoutError" || error.message === "fetch failed");
+    // Source lookup failures may be cached for five seconds by the provider.
+    const delay = error instanceof AppError ? Math.max(error.code === 3107 ? 1 : 5, error.retryAfterSeconds ?? 1) : 1;
+    const response = failure({ code: 3107, message: "这首歌的 Mining 云端音频暂不可用。", status: 503, traceId,
+      ...(temporary && !request.signal.aborted ? { retryable: true, retryAfterSeconds: delay } : {}) });
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   } finally {

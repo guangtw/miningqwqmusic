@@ -150,3 +150,21 @@ it("publishes a verified recording once, retaining the existing track/EQ binding
   expect(publish).toThrow();
   expect((await resolve()).status).toBe(503);
 });
+
+it.each([[503, true], [403, false]] as const)("distinguishes temporary session service failure %i from a denied grant", async (status, retryable) => {
+  vi.stubEnv("MINING_MASTER_DIR", "");
+  vi.stubEnv("MINING_RENDER_DIR", "");
+  vi.stubEnv("ACCOUNT_SERVICE_BASE_URL", "https://account.invalid");
+  const upstream = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status, headers: { "Retry-After": "2" } }));
+  try {
+    const request = new Request("https://echo.invalid/api/music/track/42/mining?eq=1", { headers: { cookie: "mqm_refresh_token=qa" } });
+    const response = await source(request, { params: Promise.resolve({ id: "42" }) });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 3107, retryable });
+    expect(response.headers.get("retry-after")).toBe(retryable ? "2" : null);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  } finally {
+    upstream.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});

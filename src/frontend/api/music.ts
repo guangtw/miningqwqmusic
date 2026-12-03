@@ -64,11 +64,21 @@ async function miningSource(id: string, eq: boolean, signal: AbortSignal, unbloc
   const timer = setTimeout(cancel, timeoutMs);
   try {
     miningPlayer ??= globalThis.crypto?.randomUUID?.();
+    let retried = false;
     while (!controller.signal.aborted) {
       if (Date.now() >= deadline) { cancel(); break; }
-      const { status, data: src } = await requestResponse<MiningSource | { state: 'preparing'; retryAfterMs: number }>(
+      const response = await requestResponse<MiningSource | { state: 'preparing'; retryAfterMs: number }>(
         endpoint, { query: { eq: Number(eq), ...(unblockMode === 'auto' ? {} : { unblockMode }) }, signal: controller.signal, sameOrigin: true, miningPlayer, nativeWave: harmonyMedia() },
-      );
+      ).catch(async error => {
+        if (retried || !(error instanceof ApiError) || error.status !== 503 || !error.retryable) throw error;
+        const delay = (error.retryAfterSeconds ?? 1) * 1000;
+        if (delay > 6000 || Date.now() + delay >= deadline) throw error;
+        retried = true;
+        await waitToPoll(delay, controller.signal);
+        return null;
+      });
+      if (!response) continue;
+      const { status, data: src } = response;
       if (controller.signal.aborted) break;
       if (!src || typeof src !== 'object') throw new Error('本曲的 Mining 音频信息不完整。');
       if (status === 202 && 'state' in src && src.state === 'preparing'

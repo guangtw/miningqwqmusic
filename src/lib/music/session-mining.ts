@@ -3,6 +3,8 @@ import { open, unlink, statfs, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { once, EventEmitter } from "node:events";
+import { AppError } from "@/src/lib/errors";
+import { retryAfterMs } from "@/src/lib/http";
 import { accountServiceUrl } from "@/src/lib/account-service";
 import type { PlayUnblockMode } from "@/src/types/music";
 import { officialAudioHttpsUrl } from "./offline-audio";
@@ -29,10 +31,20 @@ function mediaAddress(value: string) {
   return url.href;
 }
 
+async function fetchService(url: string | URL, init: RequestInit) {
+  const response = await fetch(url, init);
+  if (![408, 429, 500, 502, 503, 504].includes(response.status)) return response;
+  await response.body?.cancel();
+  const delayMs = retryAfterMs(response.headers.get("retry-after")) ?? (response.status === 429 ? 5000 : 1000);
+  throw new AppError("Mining service temporarily unavailable", {
+    code: 3107, status: 503, retryable: true, retryAfterSeconds: Math.max(1, Math.ceil(delayMs / 1000))
+  });
+}
+
 async function fetchRecording(initial: string, signal: AbortSignal) {
   let address = initial;
   for (let hop = 0; hop < 4; hop++) {
-    const response = await fetch(address, { redirect: "manual", cache: "no-store", signal });
+    const response = await fetchService(address, { redirect: "manual", cache: "no-store", signal });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     await response.body?.cancel();
     const location = response.headers.get("location");
@@ -46,7 +58,7 @@ async function fetchRecording(initial: string, signal: AbortSignal) {
 async function session(request: Request) {
   const cookie = miningSessionCookie(request);
   if (!cookie) throw unavailable();
-  const response = await fetch(accountServiceUrl(["auth", "session"]), {
+  const response = await fetchService(accountServiceUrl(["auth", "session"]), {
     headers: { cookie }, redirect: "error", cache: "no-store",
     signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)])
   });
@@ -102,9 +114,9 @@ function retire(ticket: Ticket) {
     ticket.until = Math.min(ticket.until, ticket.cacheRequestedUntil);
   } else drop(ticket);
 }
-function dispose(job: Job) {
+function dispose(job: Job, reason?: unknown) {
   if (job.controller.signal.aborted) return;
-  job.controller.abort();
+  job.controller.abort(reason);
   pool.jobs.delete(job.identity);
   for (const ticket of job.tickets) { pool.tickets.delete(ticket.key); ticket.controller.abort(); }
   job.tickets.clear();
@@ -215,7 +227,7 @@ async function resolveRecording(ticket: Ticket) {
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-    void render(job, url, maxBytes, ticket.nativeWave).catch(() => dispose(worker));
+    void render(job, url, maxBytes, ticket.nativeWave).catch(error => dispose(worker, error));
   }
   ticket.job = job;
   job.tickets.add(ticket);
@@ -252,8 +264,9 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
       sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, renderVersion: "mining-session-flac-v1",
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
   } catch (error) {
+    const cause = current.job?.controller.signal.reason ?? error;
     if (!current.job || current.waiters === 1 && !current.job.firstRead) drop(current);
-    throw error;
+    throw cause;
   } finally {
     current.waiters--;
     signal.removeEventListener("abort", stop);

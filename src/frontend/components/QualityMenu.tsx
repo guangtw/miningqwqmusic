@@ -107,9 +107,8 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   const actual = !!audioSource();
   const miningChosen = choice === 'mining';
   const unconfirmed = activeMiningEq === null && actual && !!track && !loading && !level;
-  const waitingLabel = mining === 'unavailable' ? 'Mining 暂不可用' : mining === 'resolving' ? '获取 Mining 音频中' : '已选 Mining';
-  const shown = activeMiningEq !== null ? miningOption
-    : miningChosen && !actual ? { key: 'mining', label: waitingLabel, mark: undefined }
+  // 选了 Mining 就只显示 Mining 的标：准备中 / 暂不可用这些过程状态放在面板里的状态行，不往按钮上堆字
+  const shown = activeMiningEq !== null || (miningChosen && !actual) ? miningOption
     : unconfirmed ? { key: chosen, label: '源档未确认', mark: undefined } : optionOf(level ?? chosen);
   const actualLabel = shown.label;
   const forTrack = avail && track && avail.trackId === track.id ? avail : null;

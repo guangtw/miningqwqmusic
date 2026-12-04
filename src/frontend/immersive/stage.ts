@@ -282,6 +282,47 @@ export class ImmersiveStage {
     cancelAnimationFrame(this.raf);
   }
 
+  /**
+   * 不开表先画一帧：所有着色器（沙、天空、字、卡片、泛光、SMAA）在这一下编译完。
+   * 放在过渡开始之前做，过渡里的第一帧就不会卡住几百毫秒
+   */
+  prewarm() {
+    if (this.disposed || this.running) return;
+    this.frame(0);
+  }
+
+  /**
+   * 每次进入（打开面板、从普通切过来）都重演一段入场：沙从深处聚拢、镜头从远处推近、空间从暗里亮起来。
+   * from 是入场从哪儿开始（0 = 从头，越大越短）；正在入场的不往回倒
+   */
+  enter(from = 0) {
+    if (this.opts.reducedMotion) return;
+    this.intro = Math.min(this.intro, from);
+  }
+
+  /** 沙雕停稳时在屏幕上占的矩形（CSS 像素，相对画布）：小唱片从播放台飞进来就落在这里 */
+  coverRect(): { x: number; y: number; w: number; h: number } | null {
+    const L = this.layout;
+    const w = this.host.clientWidth;
+    const h = this.host.clientHeight;
+    if (!L || !w || !h) return null;
+    const cam = this.camera.clone();
+    const pitch = 0.1;
+    cam.position.set(L.target.x, L.target.y + Math.sin(pitch) * L.dist, L.target.z + Math.cos(pitch) * L.dist);
+    cam.lookAt(L.target);
+    cam.updateMatrixWorld();
+    this.field.mesh.updateMatrixWorld();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [cx, cy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const v = new THREE.Vector3(cx, cy, 0).applyMatrix4(this.field.mesh.matrixWorld).project(cam);
+      const px = (v.x * 0.5 + 0.5) * w;
+      const py = (0.5 - v.y * 0.5) * h;
+      x0 = Math.min(x0, px); x1 = Math.max(x1, px);
+      y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
   dispose() {
     this.stop();
     this.disposed = true;
@@ -774,7 +815,8 @@ export class ImmersiveStage {
     this.backdrop.tint(this.tintTarget, 1 - Math.exp(-dt * 1.4));
     const su = this.backdrop.skyUniforms;
     su.uLevel.value = p.level;
-    su.uFade.value = this.easeIntro();
+    // 空间比沙先亮起来：入场走到三成多时背景已经全亮，从普通唱机交叉淡化过来时不会先沉到一片黑里
+    su.uFade.value = Math.min(1, this.easeIntro() * 1.6);
     su.uTime.value = this.real;
 
     // 歌词：整组略微转向镜头，转视角时能看到它的立体感又不至于读不了

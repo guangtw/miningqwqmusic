@@ -94,7 +94,8 @@ test('immersive header follows the HarmonyOS window safe area', async ({ page, i
   await expect(header).toHaveCSS('top', '62px');
   if (!isMobile) await expect(panel.locator('.im-title')).toHaveCSS('top', '120px');
 
-  await panel.getByRole('button', { name: '全屏', exact: true }).click();
+  // 顶栏不再放全屏键：双击场景或 F 键进全屏
+  await page.keyboard.press('f');
   const exit = header.getByRole('button', { name: '退出全屏' });
   await expect(exit).toBeInViewport();
   await expect(header).toHaveCSS('top', '62px');
@@ -111,9 +112,9 @@ test('immersive header follows the HarmonyOS window safe area', async ({ page, i
 test('Escape and the on-screen exit close fullscreen before now playing', async ({ page }) => {
   await page.goto('/#/playlist/p1');
   const panel = await openImmersive(page);
-  const fullscreen = panel.getByRole('button', { name: '全屏', exact: true });
+  const fullscreen = panel.getByRole('button', { name: '收起' });
   const exit = panel.getByRole('button', { name: '退出全屏' });
-  await fullscreen.click();
+  await page.keyboard.press('f');
   await expect(exit).toBeInViewport();
   await expect(panel.getByRole('slider')).toBeHidden();
   await exit.click();

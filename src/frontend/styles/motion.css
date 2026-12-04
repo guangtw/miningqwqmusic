@@ -34,18 +34,56 @@ html[data-vt='theme']::view-transition-new(root) {
   animation: fade-in 0.45s var(--ease-soft) both;
 }
 
-/* 沉浸 ⇄ 普通：同一块面板换个样子，平级——不滑不推，旧的稍微放大、失焦淡出，新的从微微缩着的地方清晰起来 */
+/* 沉浸 ⇄ 普通：同一块面板换个样子，平级——不滑不推，旧的稍稍放大淡出，新的从微微缩着的地方浮出来。
+   只动 opacity / transform：全屏两张快照再加模糊，手机上每帧都要重新模糊两张整屏大图，正是卡顿的来源。
+   切到沉浸时新快照是「活」的，舞台自己的入场（空间亮起、沙聚拢、镜头推近）就在这段淡入里演 */
 html[data-vt='np-mode']::view-transition-old(np-panel) {
-  animation: vt-mode-out 0.42s var(--ease-soft) both;
+  animation: vt-mode-out 0.38s var(--ease-soft) both;
 }
 html[data-vt='np-mode']::view-transition-new(np-panel) {
-  animation: vt-mode-in 0.62s var(--ease-out) 0.04s both;
+  animation: vt-mode-in 0.56s var(--ease-out) 0.04s both;
 }
 @keyframes vt-mode-out {
-  to { opacity: 0; transform: scale(1.025); filter: blur(6px); }
+  to { opacity: 0; transform: scale(1.018); }
 }
 @keyframes vt-mode-in {
-  from { opacity: 0; transform: scale(0.985); filter: blur(4px); }
+  from { opacity: 0; transform: scale(0.988); }
+}
+/* 换样子时唱片不飞：唱机上的唱片和舞台上的落点都不单独成层，跟着各自的面板一起淡 */
+html[data-vt='np-mode'] .nowplaying .deck-vinyl,
+html[data-vt='np-mode'] .im-disc,
+html[data-vt='page'] .im-disc {
+  view-transition-name: none !important;
+}
+
+/* 开合沉浸舞台（data-vt-stage，PlayerBar 的 stageMark）：
+   打开时小唱片从播放台飞到沙雕中间，一路放大一路化开，落进正在聚拢的沙里；收起时从沙里凝出来、缩回播放台 */
+html[data-vt='np-open'][data-vt-stage]::view-transition-old(np-disc) {
+  animation: vt-disc-dissolve 0.7s var(--ease-soft) both;
+}
+html[data-vt='np-close'][data-vt-stage]::view-transition-new(np-disc) {
+  animation: vt-disc-condense 0.62s var(--ease-out) both;
+}
+html[data-vt='np-open'][data-vt-stage]::view-transition-new(np-disc),
+html[data-vt='np-close'][data-vt-stage]::view-transition-old(np-disc) {
+  animation: none;
+  opacity: 0;
+}
+@keyframes vt-disc-dissolve {
+  0%, 30% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes vt-disc-condense {
+  0% { opacity: 0; }
+  60%, 100% { opacity: 1; }
+}
+/* 舞台有自己的走带键，播放台在它上面是隐藏的。收起时等舞台那排键随面板沉下去了，播放台再浮出来，两排键不叠在一起；
+   打开时播放台先淡掉，让给升起来的舞台 */
+html[data-vt='np-close'][data-vt-stage]::view-transition-new(deck) {
+  animation: fade-in 0.34s var(--ease-out) 0.14s both;
+}
+html[data-vt='np-open'][data-vt-stage]::view-transition-old(deck) {
+  animation: vt-fade-out 0.24s var(--ease-soft) both;
 }
 
 /* 换页：旧页轻轻上浮淡出，新页从下方浮上来 */

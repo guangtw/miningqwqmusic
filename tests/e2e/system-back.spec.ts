@@ -74,10 +74,11 @@ test('Back closes what is on top first: queue, fullscreen, now playing, then the
   await expect(queue).toHaveCount(0);
   await expect(panel).toBeVisible();
 
-  await panel.getByRole('button', { name: '全屏', exact: true }).click();
+  await page.keyboard.press('f');
   await expect(panel.getByRole('button', { name: '退出全屏' })).toBeVisible();
   expect(await back(page)).toBe('handled');
-  await expect(panel.getByRole('button', { name: '全屏', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '退出全屏' })).toBeHidden();
+  await expect(panel.getByRole('button', { name: '收起' })).toBeVisible();
   await expect(panel.getByRole('heading', { name: '夜间列车' })).toBeVisible();
   await expect(panel.getByRole('button', { name: '暂停' })).toBeVisible();
   await expect.poll(elapsed).toBeGreaterThan(before);
@@ -98,7 +99,7 @@ test('immersive and classic are peers: switching never adds a Back step, and the
   await home(page, '#/playlist/p1');
   const panel = await openImmersive(page);
   // 沉浸页里进出一次全屏，再切到普通：切换本身不占返回记录
-  await panel.getByRole('button', { name: '全屏', exact: true }).click();
+  await page.keyboard.press('f');
   await expect(panel.getByRole('button', { name: '退出全屏' })).toBeVisible();
   await page.keyboard.press('Escape');
   await panel.getByRole('button', { name: '普通', exact: true }).click();
@@ -126,7 +127,8 @@ test('plain browser Back leaves fullscreen before closing now playing', async ({
   await page.keyboard.press('f');
   await expect(panel.getByRole('button', { name: '退出全屏' })).toBeVisible();
   await page.goBack();
-  await expect(panel.getByRole('button', { name: '全屏', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '退出全屏' })).toBeHidden();
+  await expect(panel.getByRole('button', { name: '收起' })).toBeVisible();
   await page.goBack();
   await expect(panel).toBeHidden();
   await expect.poll(() => hash(page)).toBe('#/playlist/p1');

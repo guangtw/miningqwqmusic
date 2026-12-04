@@ -168,6 +168,7 @@
     let track;
     let timeline = [];
     let lastLine = '';
+    let publishedPosition = 0;
     function lineAtPosition() {
       let lo = 0, hi = timeline.length;
       while (lo < hi) {
@@ -177,7 +178,10 @@
       }
       return timeline[lo - 1]?.text.trim().slice(0, 512) || '';
     }
-    const syncLine = () => { if (lastLine !== lineAtPosition()) publish(); };
+    const syncPosition = () => {
+      const position = Math.round(active.currentTime * 1000);
+      if (lastLine !== lineAtPosition() || Math.abs(position - publishedPosition) >= 4000) publish();
+    };
     function loadTrack() {
       track = null;
       timeline = [];
@@ -194,13 +198,17 @@
       request.then(lines => {
         if (sequence !== token) return;
         timeline = lines;
-        syncLine();
+        syncPosition();
       });
     }
     const publishCover = (url, id) => {
       if (!url) return;
       const cover = new Image();
       cover.crossOrigin = 'anonymous';
+      const unavailable = () => {
+        if (sequence === id && url === lastCover) send({ type: 'playback-art', id });
+      };
+      cover.onerror = unavailable;
       cover.onload = () => {
         if (sequence !== id || url !== lastCover) return;
         const canvas = document.createElement('canvas');
@@ -208,7 +216,7 @@
         try {
           canvas.getContext('2d').drawImage(cover, 0, 0, 256, 256);
           send({ type: 'playback-art', id, jpeg: canvas.toDataURL('image/jpeg', 0.8).split(',')[1] });
-        } catch { /* Some providers do not permit pixel access. */ }
+        } catch { unavailable(); }
       };
       const thumbnail = resolve(url);
       if (thumbnail?.protocol === 'https:' && /^p\d+\.music\.126\.net$/i.test(thumbnail.hostname)) {
@@ -221,6 +229,7 @@
         source = lastCover = undefined;
         timeline = [];
         lastLine = '';
+        publishedPosition = 0;
         sequence++;
         send({ type: 'playback' });
         return;
@@ -236,13 +245,17 @@
       const status = active.paused || active.ended ? 'paused'
         : active.readyState < HTMLMediaElement.HAVE_FUTURE_DATA ? 'buffering' : 'playing';
       lastLine = lineAtPosition();
+      publishedPosition = Math.round(active.currentTime * 1000);
+      const catalogDuration = track?.durationMs;
+      const duration = Number.isFinite(active.duration) && active.duration > 0
+        ? Math.round(active.duration * 1000)
+        : (Number.isFinite(catalogDuration) && catalogDuration > 0 ? Math.round(catalogDuration) : 0);
       const url = secureResourceUrl(track ? track.coverUrl || track.album?.coverUrl : meta?.artwork?.[0]?.src);
       send({ type: 'playback', id: sequence, title: track?.name || meta?.title || '音乐播放',
         artist: (track ? track.artists?.map(artist => artist.name).join(' / ') : meta?.artist) || '',
         album: (track ? track.album?.name : meta?.album) || '', lyric: lastLine,
         cover: url?.startsWith('https://') ? url : '', status,
-        duration: Number.isFinite(active.duration) ? Math.round(active.duration * 1000) : 0,
-        position: Math.round(active.currentTime * 1000) });
+        duration, position: publishedPosition, seeked: event?.type === 'seeked' });
       if (url !== lastCover) {
         lastCover = url;
         publishCover(url, sequence);
@@ -253,11 +266,11 @@
       if (element === active) return;
       if (active) {
         for (const name of events) active.removeEventListener(name, publish);
-        active.removeEventListener('timeupdate', syncLine);
+        active.removeEventListener('timeupdate', syncPosition);
       }
       active = element;
       source = undefined;
-      active.addEventListener('timeupdate', syncLine);
+      active.addEventListener('timeupdate', syncPosition);
       for (const name of events) active.addEventListener(name, publish);
     }
     addEventListener('mining-transport-owner', ({ detail }) => {

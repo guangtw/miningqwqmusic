@@ -1,4 +1,6 @@
+import { runInNewContext } from 'node:vm';
 import { expect, test } from '@playwright/test';
+import { buildSync } from 'esbuild';
 import { openImmersive, stubPlayback } from './playback-fixture';
 
 test.beforeEach(async ({ page }) => {
@@ -46,11 +48,64 @@ test('switching to the classic record player persists and preserves playback', a
   await expect.poll(() => slider.getAttribute('aria-valuenow').then(Number)).toBeGreaterThan(before);
 
   await panel.getByRole('button', { name: '普通' }).click();
+  await expect(panel).toBeHidden();
   await page.reload();
   await page.getByRole('button', { name: '放上唱机' }).first().click();
   await page.getByRole('button', { name: '打开正在播放' }).first().click();
   await expect(nowPlaying.getByRole('button', { name: '沉浸' })).toBeVisible();
   await expect(panel).toBeHidden();
+});
+
+test('immersive header follows the HarmonyOS window safe area', async ({ page, isMobile }) => {
+  const [layout] = buildSync({
+    entryPoints: ['desktop/harmonyos/entry/src/main/ets/pages/WebLayout.ets'],
+    loader: { '.ets': 'ts' },
+    resolveExtensions: ['.ets'],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    globalName: 'harmonyLayout',
+  }).outputFiles;
+  const initializeShell = () => {
+    const shell = window as Window & {
+      recordStoreBars?: { getInsets: () => string; setDarkTheme: () => void };
+      recordStoreSyncLayout?: () => void;
+    };
+    const updateInsets = (top: number, right: number, left: number) => {
+      shell.recordStoreBars = {
+        getInsets: () => JSON.stringify([top, right, 0, left].map(value => value * devicePixelRatio)),
+        setDarkTheme: () => undefined,
+      };
+      shell.recordStoreSyncLayout?.();
+    };
+    updateInsets(48, 0, 0);
+    window.addEventListener('resize', () => {
+      if (innerWidth > innerHeight) updateInsets(32, 36, 40);
+    });
+    // Exercise the in-page fullscreen used when ArkWeb declines browser fullscreen.
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error('Fullscreen unavailable'));
+  };
+  const installLayout: string = runInNewContext(layout.text + '\nharmonyLayout.INSTALL_LAYOUT');
+  await page.addInitScript({ content: `(${initializeShell})();\n${installLayout}` });
+  await page.goto('/#/playlist/p1');
+  const panel = await openImmersive(page);
+  await panel.getByRole('button', { name: '暂停' }).click();
+  const header = panel.locator('.im-head');
+  await expect(header).toHaveCSS('top', '62px');
+  if (!isMobile) await expect(panel.locator('.im-title')).toHaveCSS('top', '120px');
+
+  await panel.getByRole('button', { name: '全屏', exact: true }).click();
+  const exit = header.getByRole('button', { name: '退出全屏' });
+  await expect(exit).toBeInViewport();
+  await expect(header).toHaveCSS('top', '62px');
+  await exit.click();
+
+  await page.setViewportSize({ width: 920, height: 480 });
+  await expect(header).toHaveCSS('top', '46px');
+  await expect(header).toHaveCSS('left', '40px');
+  await expect(header).toHaveCSS('right', '36px');
+  await expect(panel.locator('.im-title')).toHaveCSS('top', '104px');
+  await expect(header.getByRole('button', { name: '收起' })).toBeInViewport();
 });
 
 test('Escape and the on-screen exit close fullscreen before now playing', async ({ page }) => {

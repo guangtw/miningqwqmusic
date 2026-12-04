@@ -39,6 +39,9 @@ const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.
 const musicTestFixtures = [
   '.gitignore', 'docs/mining-spatial/sha256.json', 'docs/mining-spatial/frozen',
   'desktop/android/app/src/main/assets/android-shell.js',
+  'desktop/harmonyos/entry/src/main/ets/pages/WebLayout.ets',
+  'desktop/harmonyos/entry/src/main/ets/pages/PlayerBack.ets',
+  'desktop/harmonyos/entry/src/main/ets/pages/PlayerMotion.ets',
   'desktop/harmonyos/entry/src/main/ets/player/SiteControls.ets',
   // Keep the legacy public-grant fixture for compatibility tests.
   'ops/scripts/publish-mining-asset.mjs',

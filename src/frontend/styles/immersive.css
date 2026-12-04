@@ -20,7 +20,9 @@ html[data-immersive] .dock {
   --accent: hsl(var(--accent-h) var(--accent-s) 66%);
   --im-glass: rgba(20, 15, 13, 0.46);
   --im-edge: rgba(255, 228, 200, 0.14);
-  --im-pad: max(16px, env(safe-area-inset-left));
+  /* ArkWeb 由壳层提供安全区，顶部保留和普通唱机一致的 14px 间距。 */
+  --im-head-top: max(calc(14px + var(--harmony-safe-top, 0px)), env(safe-area-inset-top, 0px));
+  --im-pad: max(16px, var(--harmony-safe-left, env(safe-area-inset-left, 0px)));
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -67,9 +69,9 @@ html[data-immersive] .dock {
 
 .im-head {
   position: absolute;
-  top: max(14px, env(safe-area-inset-top));
+  top: var(--im-head-top);
   left: var(--im-pad);
-  right: max(16px, env(safe-area-inset-right));
+  right: max(16px, var(--harmony-safe-right, env(safe-area-inset-right, 0px)));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -123,7 +125,7 @@ html[data-immersive] .dock {
 /* 标题：杂志式的落款，左上 */
 .im-title {
   position: absolute;
-  top: calc(max(14px, env(safe-area-inset-top)) + 58px);
+  top: calc(var(--im-head-top) + 58px);
   left: var(--im-pad);
   max-width: min(36vw, 420px);
   pointer-events: none;

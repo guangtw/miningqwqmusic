@@ -21,6 +21,8 @@ export interface TrackMenu {
 /** 浮层开关：正在播放页、队列抽屉、登录框、歌单对话框、导入框、曲目菜单、一起听、分享 */
 export const uiStore = createStore({
   nowPlaying: false,
+  /** 正在从普通切到沉浸：舞台先在唱机后面搭好（看不见），搭好了再交叉淡化过去 */
+  npPrep: false,
   queue: false,
   login: false,
   playlist: null as PlaylistDialog | null,

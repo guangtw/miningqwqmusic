@@ -74,7 +74,7 @@ html[data-immersive] .dock {
   right: max(16px, var(--harmony-safe-right, env(safe-area-inset-right, 0px)));
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
 }
 .immersive.idle .im-head {
@@ -83,10 +83,6 @@ html[data-immersive] .dock {
 .im-tools {
   display: flex;
   gap: 8px;
-}
-.im-tools .quality {
-  display: grid;
-  align-items: center;
 }
 .im-btn {
   display: inline-flex;
@@ -197,8 +193,31 @@ html[data-immersive] .dock {
   gap: 6px;
   margin-top: 4px;
 }
-.im-transport .heart {
-  margin-right: auto;
+/* 走带键居中；左边音质、右边收藏和队列，各占一侧等宽的位置，中间三颗键始终对正 */
+.im-side {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.im-side.end {
+  justify-content: flex-end;
+}
+.im-quality {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+}
+.im-quality .q-chip {
+  min-width: 0;
+  max-width: 100%;
+}
+.im-quality .q-chip .qm-plain {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .im-key {
   display: grid;
@@ -228,9 +247,6 @@ html[data-immersive] .dock {
 }
 .im-key.play:hover {
   background: radial-gradient(circle at 35% 30%, #fff, #f6e4cf 70%);
-}
-.im-transport .im-key:last-child {
-  margin-left: auto;
 }
 
 .im-hint {
@@ -341,4 +357,35 @@ html[data-immersive] .dock {
   .im-dock {
     padding: 8px 12px 10px;
   }
+  /* 窄屏上走带键和音质标签各收一点，左边放得下一整枚「源档未确认」 */
+  .im-key {
+    width: 40px;
+    height: 40px;
+  }
+  .im-key.play {
+    margin: 0 4px;
+  }
+  .im-quality .q-chip {
+    padding: 0;
+  }
+  .im-quality .q-chip .qm-plain {
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+}
+
+/* 从普通切过来时，舞台先在唱机后面看不见地搭好、画出第一帧，再交叉淡化过去 */
+.immersive.preparing {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 小唱片飞进来的落点：本身是空的，只给视图过渡当位置用（见 Immersive 的 discRef） */
+.im-disc {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  border-radius: 50%;
+  pointer-events: none;
 }

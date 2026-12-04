@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { getSettings, subscribeSettings } from '../lib/settings';
+import { useStore } from '../lib/store';
+import { uiStore } from '../player/ui';
 import { Icon } from './Icon';
 import { setNowPlayingMode } from './PlayerBar';
 
@@ -8,7 +10,10 @@ import { setNowPlayingMode } from './PlayerBar';
  * 一块滑块停在当前那一边。「沉浸」前面的小圆是这首歌的封面，用细点阵画出来——就是舞台上那片细沙的样子。
  */
 export function ModeSwitch({ cover, className = '' }: { cover?: string; className?: string }) {
-  const mode = useSyncExternalStore(subscribeSettings, () => getSettings().npMode, () => 'classic' as const);
+  const saved = useSyncExternalStore(subscribeSettings, () => getSettings().npMode, () => 'classic' as const);
+  // 舞台还在后面搭的时候滑块先滑过去：点下去立刻有回应，不等那几百毫秒
+  const prep = useStore(uiStore, (s) => s.npPrep);
+  const mode = prep ? 'immersive' : saved;
   return (
     <div className={`mode-switch ${className}`} role="group" aria-label="正在播放页样式" data-mode={mode}>
       <span className="ms-thumb" aria-hidden="true" />

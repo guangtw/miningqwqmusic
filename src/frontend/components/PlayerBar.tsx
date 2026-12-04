@@ -3,7 +3,7 @@ import { libraryStore, toggleFavorite } from '../lib/account';
 import { artistNames } from '../lib/format';
 import { dropLayer, hasLayer, popAbove, popLayer, pushLayer } from '../lib/backstack';
 import { isIPhone } from '../lib/device';
-import { snap, transition } from '../lib/motion';
+import { snap, transition, transitionSettled } from '../lib/motion';
 import { getSettings, motionEnabled, updateSettings, type Settings } from '../lib/settings';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
@@ -28,7 +28,7 @@ let npLayer = 0;
 export function toggleNowPlaying(open = !uiStore.get().nowPlaying, then?: () => void) {
   if (open) {
     if (!currentTrack() || uiStore.get().nowPlaying) return;
-    transition(() => uiStore.set({ nowPlaying: true, queue: false, listen: false }), 'np-open');
+    stageMark(() => transition(() => uiStore.set({ nowPlaying: true, queue: false, listen: false }), 'np-open'));
     npLayer = pushLayer(closeNowPlaying);
   } else if (hasLayer(npLayer)) popLayer(npLayer, then);
   else {
@@ -41,14 +41,55 @@ export function toggleNowPlaying(open = !uiStore.get().nowPlaying, then?: () => 
  * 沉浸 / 普通是正在播放页的两种样子，平级：切换只换样子、记住偏好，不占历史记录。
  * 各自压过的浮层（舞台全屏、手机上的全屏歌词）先按返回栈退掉再换，
  * 这样换完以后系统返回只剩「收起正在播放页」这一步，不会退回到另一种样子或一层看不见的浮层上。
+ *
+ * 切到沉浸时舞台得现搭（three.js、着色器编译要几百毫秒）。先把它挂在唱机后面、看不见地搭好，
+ * 第一帧画完再交叉淡化过去——卡的那一下落在动画开始之前（开关上的滑块已经先滑过去了），不落在动画中间
  */
+let prepTimer: ReturnType<typeof setTimeout> | null = null;
+let prepDone: (() => void) | null = null;
+const PREP_MAX_MS = 1800;
+
+function cancelPrep() {
+  if (prepTimer) clearTimeout(prepTimer);
+  prepTimer = null;
+  prepDone = null;
+  if (uiStore.get().npPrep) uiStore.set({ npPrep: false });
+}
+
+/** 舞台搭好了（或者没法搭：没有 WebGL），可以切过去了。由 Immersive 调 */
+export function immersiveReady() {
+  const done = prepDone;
+  if (!done) return;
+  prepDone = null;
+  if (prepTimer) clearTimeout(prepTimer);
+  prepTimer = null;
+  // 等这一帧画上屏再开始拍快照
+  requestAnimationFrame(() => done());
+}
+
 export function setNowPlayingMode(mode: Settings['npMode']) {
+  // 正在搭舞台时再点「沉浸」不重来；点回「普通」就作罢
+  if (prepDone) {
+    if (mode === 'immersive') return;
+    cancelPrep();
+  }
   if (getSettings().npMode === mode) return;
   const apply = () => {
-    const update = () => updateSettings({ npMode: mode });
-    // iPhone 上 WebKit 给整块面板拍快照要卡两百多毫秒：直接换（两边各自有入场）
-    if (isIPhone() || !uiStore.get().nowPlaying) update();
-    else transition(update, 'np-mode');
+    const update = () => {
+      updateSettings({ npMode: mode });
+      uiStore.set({ npPrep: false });
+    };
+    if (!uiStore.get().nowPlaying) return update();
+    // iPhone 上 WebKit 给整块面板拍快照要卡两百多毫秒：直接换（舞台照样先搭好，换过去时已经在动了）
+    const swap = () => (isIPhone() ? update() : transition(update, 'np-mode'));
+    if (mode !== 'immersive') return swap();
+    prepDone = () => {
+      prepDone = null;
+      if (uiStore.get().nowPlaying) swap();
+      else update();
+    };
+    prepTimer = setTimeout(() => prepDone?.(), PREP_MAX_MS);
+    uiStore.set({ npPrep: true });
   };
   if (uiStore.get().nowPlaying && hasLayer(npLayer)) popAbove(npLayer, apply);
   else apply();
@@ -56,6 +97,7 @@ export function setNowPlayingMode(mode: Settings['npMode']) {
 
 function closeNowPlaying(instant: boolean) {
   if (!uiStore.get().nowPlaying) return;
+  cancelPrep();
   const update = () => uiStore.set({ nowPlaying: false });
   if (instant) return snap(update);
   // 收起过渡里唱臂单独一层跟着面板往下沉，沉到播放台上沿就被裁掉，看起来是钻到了播放台后面
@@ -67,7 +109,21 @@ function closeNowPlaying(instant: boolean) {
     root.setProperty('--arm-clip', `${Math.round(bar.top - arm.top)}px`);
     root.setProperty('--np-h', `${window.innerHeight}px`);
   }
-  transition(update, 'np-close');
+  stageMark(() => transition(update, 'np-close'));
+}
+
+/**
+ * 开合的是沉浸舞台时在根元素上做个记号（motion.css 里 data-vt-stage），过渡这零点几秒里：
+ * 播放台等面板让开了再浮出来，不和舞台底部那排走带键叠在一起
+ */
+function stageMark(run: () => void) {
+  const root = document.documentElement;
+  if (!document.querySelector('.nowplaying .immersive:not(.preparing)')) return run();
+  root.dataset.vtStage = '';
+  run();
+  const settled = transitionSettled();
+  if (settled) void settled.then(() => delete root.dataset.vtStage);
+  else delete root.dataset.vtStage;
 }
 
 // 换页等别的途径关掉了面板：那条历史记录不再代表它。

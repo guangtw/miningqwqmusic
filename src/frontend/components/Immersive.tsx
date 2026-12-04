@@ -15,7 +15,7 @@ import { HeartButton } from './HeartButton';
 import { HeartNote } from './HeartNote';
 import { Icon } from './Icon';
 import { LyricText, paintLyricProgress } from './LyricText';
-import { toggleNowPlaying } from './PlayerBar';
+import { immersiveReady, toggleNowPlaying } from './PlayerBar';
 import { ModeSwitch } from './ModeSwitch';
 import { QualityMenu } from './QualityMenu';
 import { SeekBar } from './SeekBar';
@@ -29,7 +29,7 @@ const NO_LINES: DisplayLine[] = [];
  * 远处是点阵地形和发光的地平线。控件在不动的时候淡出，一动就回来，功能一样不少。
  * 场景（three.js）按需加载，不进主包；设备没有 WebGL 时退回纯文字歌词。
  */
-export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: DisplayLine[]; hasLyric: boolean }) {
+export function Immersive({ open, lines, hasLyric, preparing = false }: { open: boolean; lines: DisplayLine[]; hasLyric: boolean; preparing?: boolean }) {
   const track = useStore(playerStore, currentTrack);
   const playing = useStore(playerStore, (s) => s.playing);
   const liked = useStore(libraryStore, (s) => !!track && track.id in s.favorites);
@@ -143,6 +143,7 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
       if (disposed) return;
       if (!mod.webglAvailable()) {
         setGl('off');
+        immersiveReady();
         return;
       }
       const read = (): StageInput => {
@@ -170,13 +171,20 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
         });
       } catch {
         setGl('off');
+        immersiveReady();
         return;
       }
       stageRef.current = stage;
+      // 先画一帧把着色器都编译掉，再告诉外面可以开始过渡了：编译那几百毫秒落在过渡之前，不卡在动画里
+      stage.prewarm();
       setGl('on');
+      immersiveReady();
       ro = new ResizeObserver(() => stage?.resize());
       ro.observe(host);
-    }).catch(() => setGl('off'));
+    }).catch(() => {
+      setGl('off');
+      immersiveReady();
+    });
     return () => {
       disposed = true;
       ro?.disconnect();
@@ -185,7 +193,14 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
     };
   }, []);
 
-  // 面板收起、页面切到后台时停表
+  // 面板收起、页面切到后台时停表。每次从收着到打开，场景重演一段短的入场（沙聚拢、镜头推近），
+  // 和面板升起同时发生，不是一张停住的旧画面滑上来
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    const opened = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (opened) stageRef.current?.enter(0.3);
+  }, [open]);
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -197,6 +212,34 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
     document.addEventListener('visibilitychange', sync);
     return () => document.removeEventListener('visibilitychange', sync);
   }, [open, gl]);
+
+  // 小唱片的落点：开合面板时播放台上的小唱片飞到沙雕中间一块唱片大小的地方（收起时从这里飞回去），
+  // 这块本身是空的，唱片一路放大一路淡掉，像是化进了正在聚拢的沙里。只在面板开着时挂名字，
+  // 免得和播放台上的小唱片同名
+  const discRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = discRef.current;
+    if (!el) return;
+    const place = () => {
+      const r = open && !preparing ? stageRef.current?.coverRect() : null;
+      if (!r) {
+        el.style.viewTransitionName = '';
+        return;
+      }
+      const d = Math.min(r.w, r.h) * 0.42;
+      Object.assign(el.style, {
+        left: `${r.x + r.w / 2 - d / 2}px`,
+        top: `${r.y + r.h / 2 - d / 2}px`,
+        width: `${d}px`,
+        height: `${d}px`,
+        viewTransitionName: 'np-disc',
+      });
+    };
+    place();
+    if (!open) return;
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open, gl, preparing]);
 
   // 换歌：封面换形、标题行重建
   const cover = track ? sized(coverOf(track), 512) : undefined;
@@ -224,7 +267,8 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
   return (
     <section
       ref={sectionRef}
-      className={`immersive ${fullscreen ? 'bare' : ''} ${idle ? 'idle' : ''} gl-${gl}`}
+      className={`immersive ${fullscreen ? 'bare' : ''} ${idle ? 'idle' : ''} ${preparing ? 'preparing' : ''} gl-${gl}`}
+      aria-hidden={preparing || undefined}
       aria-label="沉浸播放"
       onPointerMove={(e) => { if (e.pointerType === 'mouse') wake(); }}
       onPointerDownCapture={(e) => {
@@ -241,6 +285,7 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
       onFocus={wake}
     >
       <div className="im-stage" ref={hostRef} />
+      <div className="im-disc" ref={discRef} aria-hidden="true" />
 
       <section className={`im-lyrics${unsynced ? ' im-plain' : ''}`} aria-label="歌词" aria-live="off" tabIndex={unsynced ? 0 : undefined}>
         {lines.length === 0 ? (
@@ -267,11 +312,8 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
             </button>
           ) : (
             <>
-              {/* 和普通唱机页同一个结构：右边是「普通 / 沉浸」和「收起」，两种样子换来换去，手的位置不变 */}
-              <div className="im-tools">
-                <QualityMenu />
-                <button className="im-btn icon" onClick={enterFullscreen} aria-label="全屏" title="全屏（F，或双击场景）"><Icon name="expand" /></button>
-              </div>
+              {/* 顶栏只放两样：「普通 / 沉浸」和「收起」，和普通唱机页同一个位置，两种样子换来换去，手的位置不变。
+                  全屏靠双击场景或 F 键；音质挪到底部走带键左边（右边是收藏和队列），和播放有关的都在一处 */}
               <div className="im-tools">
                 <ModeSwitch className="dark" cover={track ? sized(coverOf(track), 96) : undefined} />
                 <button className="im-btn" onClick={() => toggleNowPlaying(false)}>收起 <Icon name="down" /></button>
@@ -293,11 +335,16 @@ export function Immersive({ open, lines, hasLyric }: { open: boolean; lines: Dis
             <HeartNote id={track.id} />
             <SeekBar />
             <div className="im-transport">
-              <HeartButton liked={liked} onToggle={() => toggleFavorite(track)} />
+              <div className="im-side">
+                <QualityMenu className="im-quality" />
+              </div>
               <button className="im-key" onClick={prev} aria-label="上一首"><Icon name="prev" /></button>
               <button className="im-key play" onClick={toggle} aria-label={playing ? '暂停' : '播放'}><Icon name={playing ? 'pause' : 'play'} size={22} /></button>
               <button className="im-key" onClick={() => next()} aria-label="下一首"><Icon name="next" /></button>
-              <button className="im-key" onClick={() => uiStore.set({ queue: true, listen: false })} aria-label="播放队列"><Icon name="queue" /></button>
+              <div className="im-side end">
+                <HeartButton liked={liked} onToggle={() => toggleFavorite(track)} />
+                <button className="im-key" onClick={() => uiStore.set({ queue: true, listen: false })} aria-label="播放队列"><Icon name="queue" /></button>
+              </div>
             </div>
           </footer>
         )}

@@ -67,6 +67,7 @@ export function NowPlaying() {
   }, [glows]);
   // 未设置模式时使用普通唱机；切换后沿用已保存的模式
   const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode === 'immersive', () => false);
+  const prep = useStore(uiStore, (s) => !localOnly && s.npPrep);
   useEffect(() => {
     const root = document.documentElement;
     if (open && immersive && track) root.dataset.immersive = '';
@@ -251,7 +252,8 @@ export function NowPlaying() {
       ref={panelRef}
     >
       {/* 沉浸播放与普通唱机共用此面板的入口及返回记录。 */}
-      {immersive && track && <Immersive open={open} lines={lines} hasLyric={!!lyric} />}
+      {/* 从普通切过来时舞台先在唱机后面看不见地搭好（preparing），搭好了才交叉淡化过去 */}
+      {(immersive || prep) && track && <Immersive open={open && immersive} preparing={!immersive} lines={lines} hasLyric={!!lyric} />}
       {/* 整页铺一层放大、虚化的封面，颜色比光斑更饱满；封面只取小图，反正要糊掉 */}
       {!immersive && track && artUrl && (
         <div

@@ -3665,6 +3665,67 @@ mark.hl {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
+
+/* 详情页按钮分两层（DetailHeader 的 actions / tools）：
+   上面两个主按钮：放上唱机（实心）+ 心动模式（主色淡底，脉搏线图标）；
+   下面一排次要操作：收藏、随机、加到歌单、分享、编辑……图标旁边一直带字，不靠认图标。
+   爱心只表示收藏，心动模式一律用脉搏线 */
+.btn.beat {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+.btn.beat:hover:not(:disabled) {
+  border-color: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.4);
+}
+.btn.beat.on {
+  border-color: var(--accent);
+}
+.detail-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  margin: 12px 0 0 -12px;
+}
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.2s, color 0.2s, transform 0.25s var(--ease-spring);
+}
+.tool-btn svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+.tool-btn:hover:not(:disabled) {
+  color: var(--ink);
+  background: rgba(127, 127, 127, 0.1);
+}
+.tool-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.tool-btn:disabled {
+  opacity: 0.4;
+}
+.tool-btn.on {
+  color: var(--accent);
+}
+.tool-btn.danger,
+.tool-btn.danger:hover {
+  color: #fff;
+  background: #d64545;
+}
 .np-actions {
   display: flex;
   flex-wrap: wrap;

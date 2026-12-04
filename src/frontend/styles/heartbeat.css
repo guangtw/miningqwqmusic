@@ -185,30 +185,25 @@
 
 /* ---- 开着的时候 ---- */
 
-/* 模式键换成心形，安静地跳：每 2.4 秒咚咚一下 */
+/* 模式键换成心动的脉搏线（扫线动画见下面「开着的时候」） */
 .t-heart.on {
   color: var(--accent);
 }
-.t-heart .swap-icon svg {
-  transform-origin: 50% 55%;
-  animation: hb-idle 2.4s ease-in-out 0.9s infinite;
-}
-.np-chip.np-heart.on svg {
-  transform-origin: 50% 55%;
-  animation: hb-idle 2.4s ease-in-out infinite;
-}
-@keyframes hb-idle {
-  0%, 30%, 100% { transform: scale(1); }
-  8% { transform: scale(1.16); }
-  15% { transform: scale(0.96); }
-  22% { transform: scale(1.1); }
-}
 
-/* 唱片架、歌单页的「心动」按钮开着时点亮 */
-.btn.shelf-heart.on {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-soft);
+/* 开着的时候，模式键、唱机里的心动键、队列顶上的心动条、详情页和唱片架的心动按钮：
+   脉搏线像心电监护一样从左往右扫过去，底下留一道淡的轨迹（Icon.tsx 的 pulse 是两层） */
+:is(.btn.beat.on, .t-heart, .np-chip.np-heart.on, .hb-bar) .pulse-base {
+  opacity: 0.28;
+}
+:is(.btn.beat.on, .t-heart, .np-chip.np-heart.on, .hb-bar) .pulse-trace {
+  stroke-dasharray: 1 1;
+  animation: hb-trace 2.4s cubic-bezier(0.45, 0, 0.3, 1) infinite;
+}
+@keyframes hb-trace {
+  0% { stroke-dashoffset: 1; }
+  42% { stroke-dashoffset: 0; }
+  70% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -1; }
 }
 
 /* 来历标注：因为你听了《…》/ 已收藏 */
@@ -271,8 +266,6 @@
 .hb-bar > svg {
   flex: none;
   color: var(--accent);
-  transform-origin: 50% 55%;
-  animation: hb-idle 2.4s ease-in-out infinite;
 }
 .hb-bar-t {
   flex: 1;
@@ -293,10 +286,11 @@
   .hb-layer {
     display: none;
   }
-  .t-heart .swap-icon svg,
-  .np-chip.np-heart.on svg,
-  .hb-bar > svg {
-    animation: none;
+  .pulse-trace {
+    animation: none !important;
+  }
+  .pulse-base {
+    opacity: 1 !important;
   }
 }
 html[data-motion='reduced'] .hb-layer {

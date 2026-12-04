@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 export function originText(o: HeartOrigin | undefined): string | null {
   if (!o) return null;
   if (o.kind === 'start') return '心动起点';
-  if (o.kind === 'favorite') return '已收藏';
+  if (o.kind === 'favorite') return '来自收藏';
   return o.seedName ? `和《${o.seedName}》相似` : '心动推荐';
 }
 
@@ -16,7 +16,8 @@ export function HeartNote({ id, className = '' }: { id: string; className?: stri
   if (!text) return null;
   return (
     <span className={`heart-note ${origin?.kind === 'discovery' ? 'is-new' : ''} ${className}`} key={id}>
-      <Icon name={origin?.kind === 'discovery' ? 'heart' : 'heartFill'} size={12} />
+      {/* 只有「来自收藏」用爱心（那首确实是收藏）；起点和新发现用心动的脉搏线 */}
+      <Icon name={origin?.kind === 'favorite' ? 'heartFill' : 'pulse'} size={12} />
       <span className="heart-note-t">{text}</span>
     </span>
   );

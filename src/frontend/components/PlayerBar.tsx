@@ -165,10 +165,10 @@ export function PlayerBar() {
               {listeners > 0 && <span className="badge mono">{listeners}</span>}
             </button>}
             {heart ? (
-              // 心动模式接管了播放顺序：模式键换成心形，点一下退出、接回原来的队列
+              // 心动模式接管了播放顺序：模式键换成心动的脉搏线，点一下退出、接回原来的队列
               <button className="icon-btn t-mode t-heart on" onClick={() => stopHeartbeat()} aria-label="心动模式（点一下退出）" title="心动模式 · 点一下退出">
                 <span className="swap-icon" key="heart">
-                  <Icon name="heartFill" />
+                  <Icon name="pulse" />
                 </span>
               </button>
             ) : (

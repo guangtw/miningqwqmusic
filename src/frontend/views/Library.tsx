@@ -205,11 +205,11 @@ export function Library() {
               </button>
               {!localOnly && (
                 <button
-                  className={`btn shelf-heart ${heart ? 'on' : ''}`}
+                  className={`btn beat shelf-heart ${heart ? 'on' : ''}`}
                   onClick={() => startHeartbeat({ context: list })}
                   title="从正在听的或第一首收藏出发，在熟歌之间穿插相似的新歌"
                 >
-                  <Icon name={heart ? 'heartFill' : 'heart'} size={16} />
+                  <Icon name="pulse" size={16} />
                   <span>心动模式</span>
                 </button>
               )}

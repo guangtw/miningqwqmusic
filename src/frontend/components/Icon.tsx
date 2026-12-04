@@ -74,7 +74,13 @@ const paths = {
   download: <path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14" />,
   notes: <path d="M6 4h9l3 3v13H6zM9 9h6M9 12.5h6M9 16h3" />,
   chorus: <path d="M4 12h2l2-5 3 10 3-8 2 5 2-2h2" />,
-  pulse: <path d="M3 12h4l2-6 4 12 2-6h6" />,
+  // 心动模式专用（爱心只表示收藏）。两层同一条线：开着时底下那层变淡，上面那层像心电监护一样一段段扫过去（heartbeat.css）
+  pulse: (
+    <g>
+      <path className="pulse-base" d="M3 12h4l2-6 4 12 2-6h6" />
+      <path className="pulse-trace" d="M3 12h4l2-6 4 12 2-6h6" pathLength={1} />
+    </g>
+  ),
   people: <path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.8c2 .7 3.2 2.5 3.5 5.2" />,
   copy: <path d="M8 8h11v12H8zM5 16V4h11" />,
   userAdd: <path d="M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3.5 20c.6-3.4 3.2-5.5 6.5-5.5 1.3 0 2.5.3 3.5.9M18 14v6M15 17h6" />,

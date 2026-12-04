@@ -114,7 +114,7 @@ export function TrackMenu() {
                 close();
               }}
             >
-              <Icon name="heart" /> 从这首开启心动模式
+              <Icon name="pulse" /> 从这首开启心动模式
             </button>
           )}
           {single && (

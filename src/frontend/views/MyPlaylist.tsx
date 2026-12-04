@@ -11,7 +11,7 @@ import { href, navigate } from '../lib/router';
 import { useStore } from '../lib/store';
 import { toast } from '../lib/toast';
 import { uiStore } from '../player/ui';
-import { PlayActions, ShareButton, totalTime } from './Collection';
+import { PlayActions, ShareTool, ShuffleTool, Tool, totalTime } from './Collection';
 
 const updatedLabel = (ts: number) => {
   const d = new Date(ts);
@@ -76,21 +76,22 @@ export function MyPlaylistView({ id }: { id: string }) {
         coverUrl={playlistCover(arranging ? { ...pl, tracks: arranging } : pl)}
         description={pl.description}
         meta={[`${pl.tracks.length} 首`, pl.tracks.length > 0 && totalTime(pl.tracks), updatedLabel(pl.updatedAt), sync]}
-        actions={
+        actions={<PlayActions tracks={pl.tracks} />}
+        tools={
           <>
-            <PlayActions tracks={pl.tracks} />
-            <button className="btn" onClick={() => uiStore.set({ playlist: { mode: 'edit', id } })}>
-              <Icon name="edit" /> 编辑
-            </button>
-            {pl.tracks.length > 0 && status === 'authenticated' && <ShareButton target={{ kind: 'mine', id }} />}
-            {pl.tracks.length > 1 && !draft && (
-              <button className="btn" onClick={() => setDraft(pl.tracks)}>
-                <Icon name="sort" /> 整理顺序
-              </button>
+            <ShuffleTool tracks={pl.tracks} />
+            <Tool icon="edit" label="编辑" onClick={() => uiStore.set({ playlist: { mode: 'edit', id } })} />
+            {pl.tracks.length > 1 && (
+              <Tool
+                icon="sort"
+                label="整理顺序"
+                className={draft ? 'on' : ''}
+                aria-pressed={!!draft}
+                onClick={() => (draft ? setDraft(null) : setDraft(pl.tracks))}
+              />
             )}
-            <button className={`btn ${confirming ? 'danger' : 'ghost'}`} onClick={remove} aria-live="polite">
-              <Icon name="trash" /> {confirming ? '再点一次删除' : '删除'}
-            </button>
+            {pl.tracks.length > 0 && status === 'authenticated' && <ShareTool target={{ kind: 'mine', id }} />}
+            <Tool icon="trash" label={confirming ? '确认删除' : '删除'} className={confirming ? 'danger' : ''} onClick={remove} aria-live="polite" />
           </>
         }
       />

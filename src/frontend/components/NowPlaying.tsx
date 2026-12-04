@@ -350,7 +350,7 @@ export function NowPlaying() {
                   onClick={() => (heart ? stopHeartbeat() : startHeartbeat({ track }))}
                   title={heart ? '退出心动模式，接回原来的队列' : '从这首出发，在收藏和相似的新歌之间穿插着听'}
                 >
-                  <Icon name={heart ? 'heartFill' : 'heart'} size={16} />
+                  <Icon name="pulse" size={16} />
                   <span>
                     心动<span className="chip-long">模式</span>
                   </span>

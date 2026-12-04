@@ -717,7 +717,7 @@ html[data-device='iphone'] .np-art {
 /* ============ 3. 手机上的详情页（歌单、榜单、专辑、艺人） ============
    原来封套占满第一屏、四五个按钮折成三行，歌曲要翻到第二屏才看得见。
    现在封套缩到左边，标题、作者排在它右边；简介和按钮在下面占满一行：
-   「放上唱机」是唯一带字的按钮，其余收成一排圆形图标钮（读屏照样念出按钮上的字） */
+   「放上唱机」是唯一带字的按钮，其余用圆形图标钮，排不下时沿用 .actions 的换行 */
 @media (max-width: 860px) {
   .detail-head {
     grid-template-columns: 138px minmax(0, 1fr);
@@ -768,7 +768,6 @@ html[data-device='iphone'] .np-art {
     font-size: 13.5px;
   }
   .detail-head .actions {
-    flex-wrap: nowrap;
     gap: 8px;
     margin-top: 18px;
   }

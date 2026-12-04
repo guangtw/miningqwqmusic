@@ -28,6 +28,25 @@ async function listener(id) {
   return { id, cookie: 'mqm_refresh_token=' + token };
 }
 
+async function coldSeek(url, headers, durationMs) {
+  const second = Math.floor(durationMs * .65 / 1000);
+  const frame = Math.min(Math.round(durationMs * 48), (second + 1) * 48000);
+  const start = performance.now();
+  let response;
+  do {
+    response = await fetch(url + '?seekFrame=' + frame, { method: 'HEAD', headers, signal: limit });
+  } while (response.status === 202);
+  if (response.status !== 204) throw Error('Cold seek preparation failed');
+  const pos = 44 + second * 288000;
+  const audio = await fetch(url.replace(/\.flac$/, '.wav'), {
+    headers: { ...headers, range: 'bytes=' + pos + '-' + (pos + 287999) }, signal: limit
+  });
+  const pcm = Buffer.from(await audio.arrayBuffer());
+  if (audio.status !== 206 || pcm.length !== 288000 ||
+      !audio.headers.get('content-range')?.startsWith('bytes ' + pos + '-')) throw Error('Missing cold seek range');
+  return { second, seekMs: Math.round(performance.now() - start) };
+}
+
 async function listen({ id, cookie }, start) {
   const headers = { cookie };
   const descriptor = await fetch(origin + '/api/music/track/' + id + '/mining?eq=1', { headers, signal: limit });
@@ -46,7 +65,7 @@ async function listen({ id, cookie }, start) {
   const feeding = pipeline(Readable.fromWeb(media.body), decoder.stdin).catch(() => {});
   const cancel = () => decoder.kill();
   limit.addEventListener('abort', cancel, { once: true });
-  let audibleMs = null, bytes = 0;
+  let audibleMs = null, bytes = 0, seek;
   const probeAt = seekSecond * 288000;
   const probe = Buffer.alloc(9600);
   try {
@@ -58,11 +77,17 @@ async function listen({ id, cookie }, start) {
       for (let i = 0; audibleMs === null && i + 2 < pcm.length; i += 3) {
         if (Math.abs(pcm.readIntLE(i, 3)) >= 2048) audibleMs = Math.round(performance.now() - start);
       }
+      if (audibleMs !== null && !seek) {
+        seek = coldSeek(url, headers, data.durationMs);
+        void seek.catch(() => {});
+      }
     }
     await finished;
   } finally { stop.abort(); decoder.kill(); await feeding; limit.removeEventListener('abort', cancel); }
   if (audibleMs === null || bytes !== 30 * 288000) throw Error('Missing thirty decoded seconds for ' + id);
-  return { id, readyMs, audibleMs, decoded30Ms: Math.round(performance.now() - start), decodedSeconds: bytes / 288000, probe, url, cookie };
+  const deep = await seek;
+  if (!deep) throw Error("Cold seek was not exercised");
+  return { id, ...deep, readyMs, audibleMs, decoded30Ms: Math.round(performance.now() - start), decodedSeconds: bytes / 288000, probe, url, cookie };
 }
 
 (async () => {
@@ -73,8 +98,8 @@ async function listen({ id, cookie }, start) {
     const results = await Promise.allSettled(group.map(user => listen(user, start)));
     for (const result of results) {
       if (result.status === 'fulfilled') {
-        const { id, readyMs, audibleMs, decoded30Ms, decodedSeconds } = result.value;
-        console.log('MINING_FIRST_AUDIO', JSON.stringify({ id, readyMs, audibleMs, decoded30Ms, decodedSeconds }));
+        const { id, readyMs, audibleMs, decoded30Ms, decodedSeconds, second, seekMs } = result.value;
+        console.log('MINING_FIRST_AUDIO', JSON.stringify({ id, readyMs, audibleMs, decoded30Ms, decodedSeconds, second, seekMs }));
       }
     }
     for (const result of results) if (result.status === 'rejected') throw result.reason;

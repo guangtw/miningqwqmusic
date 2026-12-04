@@ -16,8 +16,41 @@ export function streamGeometry(durationMs: number) {
   return { frames, maxBytes: frames * 6 + 1024 * 1024 };
 }
 
+type Acquire = (renderedFrames: number) => Promise<() => void>;
+type PcmSource = (signal: AbortSignal) => AsyncIterable<Buffer>;
+
+function launch(bin: string, args: string[], signal: AbortSignal) {
+  const child = spawn(bin, args, { signal, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    env: { NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
+  const closed = new Promise<void>((resolve, reject) => {
+    child.on("error", reject);
+    child.once("close", code => code === 0 ? resolve() : reject(Error("Audio worker failed")));
+  });
+  return { child, closed };
+}
+
+export async function renderSeekPcm(source: PcmSource, frames: number, signal: AbortSignal, acquire: Acquire,
+  save: (bytes: Buffer) => Promise<void>) {
+  const controller = new AbortController();
+  const stop = AbortSignal.any([signal, controller.signal]);
+  const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)], stop);
+  let rendered = 0;
+  const tasks = [stage.closed, pipeline(Readable.from(source(stop)), async function* (chunks) {
+    for await (const chunk of chunks) {
+      const release = await acquire(Math.floor(rendered / 6));
+      try { yield chunk; } finally { release(); }
+    }
+  }, stage.child.stdin, { signal: stop }), (async () => {
+    for await (const bytes of stage.child.stdout) { await save(bytes); rendered += bytes.length; }
+  })()];
+  try { await Promise.all(tasks); }
+  finally { controller.abort(); await Promise.allSettled(tasks); }
+}
+
+export type DecodedSpool = { write(bytes: Buffer): Promise<void>; finish(): void; read: PcmSource };
+
 export async function renderStream(input: Response, frames: number, signal: AbortSignal, append: (bytes: Buffer) => Promise<void>,
-  acquire: (renderedFrames: number) => Promise<() => void>, savePcm?: (bytes: Buffer) => Promise<void>) {
+  acquire: Acquire, savePcm?: (bytes: Buffer) => Promise<void>, decoded?: DecodedSpool) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
   stop.throwIfAborted();
@@ -25,31 +58,22 @@ export async function renderStream(input: Response, frames: number, signal: Abor
     await input.body?.cancel();
     throw Error("Recording unavailable");
   }
-  // No URL, cookies or authorization headers reach any codec. Only audio demuxers can read stdin.
-  const launch = (bin: string, args: string[]) => {
-    const child = spawn(bin, args, { signal: stop, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-      env: { NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
-    const closed = new Promise<void>((resolve, reject) => {
-      child.on("error", reject);
-      child.once("close", code => code === 0 ? resolve() : reject(Error("Audio worker failed")));
-    });
-    return { child, closed };
-  };
+  // The codec only sees the response body from the authorized resolver.
   const opts = ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1"];
   const decoder = launch(ffmpeg, [...opts, "-protocol_whitelist", "pipe", "-format_whitelist", "mp3,flac,wav,mov,aac,ogg",
-    "-probesize", "131072", "-analyzeduration", "100000", "-i", "pipe:0", "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]);
-  const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)]);
+    "-probesize", "131072", "-analyzeduration", "100000", "-i", "pipe:0", "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"], stop);
   // The stage always emits stereo PCM24 at 48 kHz. Limit input probing so the
   // first FLAC frame can leave while subsequent PCM is still being rendered.
   const encoder = launch(ffmpeg, [...opts, "-f", "s24le", "-ar", "48000", "-ac", "2",
     "-probesize", "32", "-analyzeduration", "1", "-i", "pipe:0",
     "-map_metadata", "-1", "-threads", "1", "-compression_level", "8", "-max_prediction_order", "12", "-lpc_type", "cholesky", "-lpc_passes", "1",
-    "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"]);
+    "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"], stop);
+  encoder.child.stdin.on("error", () => {}); // The child completion and pending writes report codec failures.
   const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);
   let inputBytes = 0;
-  let renderedBytes = 0;
+
   const inputDigest = createHash("md5");
-  const tasks = [decoder.closed, stage.closed, encoder.closed,
+  const tasks = [decoder.closed, encoder.closed,
     pipeline(source, async function* (chunks) {
       for await (const chunk of chunks) {
         inputBytes += chunk.length;
@@ -58,23 +82,15 @@ export async function renderStream(input: Response, frames: number, signal: Abor
         yield chunk;
       }
     }, decoder.child.stdin, { signal: stop }),
-    pipeline(decoder.child.stdout, async function* (chunks) {
-      for await (const chunk of chunks) {
-        // Schedule ready input only. Network stalls cannot occupy a slot, and an
-        // arriving listener competes at the next pipe block even on a long render.
-        const release = await acquire(Math.floor(renderedBytes / 6));
-        try {
-          yield chunk;
-        } finally { release(); }
-      }
-    }, stage.child.stdin, { signal: stop }),
-    pipeline(stage.child.stdout, async function* (chunks) {
-      for await (const chunk of chunks) {
-        if (savePcm) await savePcm(chunk);
-        renderedBytes += chunk.length;
-        yield chunk;
-      }
-    }, encoder.child.stdin, { signal: stop }),
+    ...(decoded ? [(async () => {
+      for await (const chunk of decoder.child.stdout) await decoded.write(chunk);
+      decoded.finish();
+    })()] : []),
+    renderSeekPcm(decoded ? decoded.read : () => decoder.child.stdout, frames, stop, acquire, async bytes => {
+      if (savePcm) await savePcm(bytes);
+      await new Promise<void>((resolve, reject) =>
+        encoder.child.stdin.write(bytes, error => error ? reject(error) : resolve()));
+    }).then(() => { encoder.child.stdin.end(); }),
     (async () => {
       let prefix = Buffer.alloc(0);
       let headerWritten = false;

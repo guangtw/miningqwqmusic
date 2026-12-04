@@ -11,7 +11,7 @@ import { officialAudioHttpsUrl } from "./offline-audio";
 import { miningSessionCookie, miningSessionOwner, recentSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
-import { renderStream, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
+import { renderStream, renderSeekPcm, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
 import { MiningPlaybackDemand, MiningScheduler, renderPriority } from "./mining-scheduler";
 
 const MAX_BYTES = 1200 * 1024 ** 2;
@@ -72,7 +72,17 @@ async function session(request: Request) {
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode; demand: MiningPlaybackDemand;
   recording?: Pick<PlaySource, "resolvedVia" | "catalogFileMatch">;
-  cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; nativeWave: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
+  seekWindow?: SeekWindow; cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
+// Retain the decoded source only for this authorized job. Each seek reads the same
+// resampled frames as normal playback, including codec delay and gapless trimming.
+type SeekWindow = {
+  first: number; last: number; file?: FileHandle; controller: AbortController; reserved: number; readers: number;
+};
+const RATE = 48000;
+// Common boundary of the 19200-frame width, 1056-frame spectral and 128-frame contour updates.
+const PHASE = 211200;
+const PREROLL = 24 * RATE;
+
 class Job {
   readonly controller = new AbortController();
   readonly events = new EventEmitter().setMaxListeners(64);
@@ -80,6 +90,10 @@ class Job {
   readonly tickets = new Set<Ticket>();
   file?: FileHandle;
   written = 0;
+  decodedFile?: FileHandle;
+  decodedBytes = 0;
+  decodedDone = false;
+  readonly seekWindows = new Set<SeekWindow>();
   waveFile?: FileHandle;
   waveWritten = 0;
   pcmBytes = 0;
@@ -108,12 +122,14 @@ function drop(ticket: Ticket) {
   const job = ticket.job;
   if (!job) return;
   job.tickets.delete(ticket);
+  detachWindow(job, ticket);
   if (!job.tickets.size && job.cacheUntil <= Date.now()) dispose(job);
 }
 function retire(ticket: Ticket) {
   if (ticket.cacheRequestedUntil && ticket.cacheRequestedUntil > Date.now()) {
     // A confirmed audible version may still be filling the listener's cache after a track change.
     ticket.retired = true;
+    if (ticket.job) detachWindow(ticket.job, ticket);
     ticket.until = Math.min(ticket.until, ticket.cacheRequestedUntil);
   } else drop(ticket);
 }
@@ -124,14 +140,19 @@ function dispose(job: Job, reason?: unknown) {
   for (const ticket of job.tickets) { pool.tickets.delete(ticket.key); ticket.controller.abort(); }
   job.tickets.clear();
   job.events.emit("progress");
+  for (const window of job.seekWindows) closeWindow(job, window);
+  void job.decodedFile?.close().catch(() => {});
   void job.waveFile?.close().catch(() => {});
   void job.file?.close().catch(() => {});
 }
-async function reserve(job: Job, bytes: number) {
+async function reserve(job: Job, bytes: number, optional = false) {
   const disk = await statfs(tmpdir());
   job.controller.signal.throwIfAborted();
   const used = [...pool.jobs.values()].reduce((sum, item) => sum + item.reserved, 0);
-  if (used + bytes > MAX_BYTES || disk.bavail * disk.bsize < MAX_BYTES + 512 * 1024 ** 2) throw unavailable();
+  // Optional seek files must leave room for three simultaneous ordinary render jobs.
+  const live = [...pool.jobs.values()].filter(item => item.reserved > 0).length;
+  const headroom = optional ? Math.max(0, 3 - live) * (job.frames * 6 + 1024 * 1024) : 0;
+  if (used + bytes + headroom > MAX_BYTES || disk.bavail * disk.bsize < MAX_BYTES + 512 * 1024 ** 2) throw unavailable();
   job.reserved += bytes;
   let file: FileHandle | undefined;
   try {
@@ -146,19 +167,93 @@ async function reserve(job: Job, bytes: number) {
     throw error;
   }
 }
-async function render(job: Job, url: string, maxBytes: number, nativeWave: boolean) {
+async function* decodedFrames(job: Job, first: number, signal: AbortSignal) {
+  let pos = first * 8;
+  while (true) {
+    signal.throwIfAborted();
+    while (!job.decodedDone && pos >= job.decodedBytes) await once(job.events, "decoded", { signal });
+    if (pos >= job.decodedBytes) return;
+    const block = Buffer.allocUnsafe(Math.min(65536, job.decodedBytes - pos));
+    const { bytesRead } = await job.decodedFile!.read(block, 0, block.length, pos);
+    if (!bytesRead) throw unavailable();
+    pos += bytesRead;
+    yield block.subarray(0, bytesRead);
+  }
+}
+
+function closeWindow(job: Job, window: SeekWindow) {
+  if (!job.seekWindows.delete(window)) return;
+  window.controller.abort();
+  for (const t of job.tickets) if (t.seekWindow === window) t.seekWindow = undefined;
+  job.reserved -= window.reserved;
+  window.reserved = 0;
+  void window.file?.close().catch(() => {});
+  job.events.emit("progress");
+}
+
+function detachWindow(job: Job, ticket: Ticket) {
+  const old = ticket.seekWindow;
+  ticket.seekWindow = undefined;
+  if (old) job.events.emit("progress");
+  if (old && !old.readers && ![...job.tickets].some(t => t.seekWindow === old)) closeWindow(job, old);
+}
+
+function seekWindow(job: Job, ticket: Ticket, frame: number) {
+  // The readiness probe includes one second of read-ahead. Keep four more
+  // seconds before it for decoders which round their initial byte request down.
+  const first = Math.max(0, frame - 5 * RATE);
+  const shared = [...job.seekWindows].find(w => w.first <= first && first <= w.last + 5 * RATE);
+  if (shared && ticket.seekWindow === shared) return shared;
+  detachWindow(job, ticket);
+  if (shared) { ticket.seekWindow = shared; return shared; }
+  if (!job.decodedFile || first < Math.floor(job.pcmBytes / 6) + PREROLL) return;
+  if (job.seekWindows.size >= 3) return;
+  const window: SeekWindow = { first, last: first, reserved: 0, readers: 0, controller: new AbortController() };
+  job.seekWindows.add(window);
+  ticket.seekWindow = window;
+  const signal = AbortSignal.any([job.controller.signal, window.controller.signal]);
+  const start = Math.max(0, Math.floor((first - PREROLL) / PHASE) * PHASE);
+  const bytes = (job.frames - first) * 6;
+  void (async () => {
+    const file = await reserve(job, bytes, true);
+    if (signal.aborted) { job.reserved -= bytes; await file.close(); return; }
+    window.file = file;
+    window.reserved = bytes;
+    let skipped = (first - start) * 6, written = 0;
+    await renderSeekPcm(active => decodedFrames(job, start, active), job.frames - start, signal,
+      rendered => pool.scheduler.acquire(() => {
+        let cursor = frame / RATE;
+        for (const t of job.tickets) if (t.seekWindow === window && t.demand.startedAt)
+          cursor = Math.max(cursor, (Date.now() - t.demand.startedAt) / 1000);
+        return renderPriority(rendered + start, cursor);
+      }, signal),
+      async chunk => {
+        const skip = Math.min(skipped, chunk.length);
+        skipped -= skip;
+        if (skip === chunk.length) return;
+        const data = chunk.subarray(skip);
+        if (written + data.length > bytes) throw unavailable();
+        await file.writeFile(data);
+        written += data.length;
+        window.last = first + Math.floor(written / 6);
+        job.events.emit("progress");
+      });
+    if (written !== bytes) throw unavailable();
+  })().catch(() => closeWindow(job, window));
+  return window;
+}
+
+async function render(job: Job, url: string, maxBytes: number) {
   const { signal } = job.controller;
   job.file = await reserve(job, maxBytes);
   const waveSize = 44 + job.frames * 6;
-  if (nativeWave) {
-    // A finite native stream shares the exact samples passed to the FLAC encoder.
-    // If there is only space for FLAC, the existing lossless range decoder can still serve it.
-    job.waveFile = await reserve(job, waveSize).catch(() => undefined);
-    if (job.waveFile) {
-      await job.waveFile.writeFile(waveHeader(job.frames));
-      job.waveWritten = 44;
-    }
+  job.waveFile = await reserve(job, waveSize, true).catch(() => undefined);
+  if (job.waveFile) {
+    await job.waveFile.writeFile(waveHeader(job.frames));
+    job.waveWritten = 44;
   }
+  const decodedSize = (job.frames + RATE) * 8;
+  job.decodedFile = await reserve(job, decodedSize, true).catch(() => undefined);
   const response = await fetchRecording(url, signal);
   let prefix: Buffer = Buffer.alloc(0);
   const outputDigest = createHash("md5");
@@ -180,11 +275,18 @@ async function render(job: Job, url: string, maxBytes: number, nativeWave: boole
     }
     job.events.emit("progress");
   }, async rendered => {
+    // Let a distant seek fill its first audible buffer before doing more
+    // background FLAC work. Other listeners on this track retain their lane.
+    while (rendered >= RATE && job.seekWindows.size &&
+        [...job.tickets].every(t => t.retired || t.seekWindow) &&
+        [...job.seekWindows].some(w => w.last < Math.min(job.frames, w.first + 8 * RATE))) {
+      await once(job.events, "progress", { signal });
+    }
     const lead = () => {
       let cursor = 0;
       const now = Date.now();
       for (const listener of job.tickets) {
-        if (!listener.retired && listener.demand.startedAt) cursor = Math.max(cursor, (now - listener.demand.startedAt) / 1000);
+        if (!listener.retired && !listener.seekWindow && listener.demand.startedAt) cursor = Math.max(cursor, (now - listener.demand.startedAt) / 1000);
       }
       return renderPriority(rendered, cursor);
     };
@@ -197,11 +299,27 @@ async function render(job: Job, url: string, maxBytes: number, nativeWave: boole
     }
     job.pcmBytes += bytes.length;
     job.events.emit("progress");
-  });
+  }, job.decodedFile ? {
+    async write(bytes) {
+      if (job.decodedBytes + bytes.length > decodedSize) throw unavailable();
+      await job.decodedFile!.writeFile(bytes);
+      job.decodedBytes += bytes.length;
+      job.events.emit("decoded");
+    },
+    finish() { job.decodedDone = true; job.events.emit("decoded"); },
+    read: active => decodedFrames(job, 0, active),
+  } : undefined);
   if (job.written <= job.audioStart || job.pcmBytes !== job.frames * 6) throw unavailable();
   job.outputMd5 = outputDigest.digest("hex");
   job.done = true;
-  job.reserved = job.written + job.waveWritten;
+  // The canonical result now serves future seeks. Active seek readers retain
+  // their own window until they change target or retire the ticket.
+  job.reserved -= maxBytes - job.written;
+  if (!job.seekWindows.size && job.decodedFile) {
+    await job.decodedFile.close();
+    job.decodedFile = undefined;
+    job.reserved -= decodedSize;
+  }
   job.events.emit("progress");
 }
 async function resolveRecording(ticket: Ticket) {
@@ -240,10 +358,11 @@ async function resolveRecording(ticket: Ticket) {
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-    void render(job, url, maxBytes, ticket.nativeWave).catch(error => dispose(worker, error));
+    void render(job, url, maxBytes).catch(error => dispose(worker, error));
   }
   ticket.job = job;
   job.tickets.add(ticket);
+  job.events.emit("progress");
   return job;
 }
 
@@ -257,7 +376,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
   if (!ticket) {
     for (const previous of owned) retire(previous);
     if (pool.tickets.size >= 32) throw unavailable();
-    const current: Ticket = { ...grant, id, mode, player, nativeWave: request.headers.get("x-mining-transport") === "wave", until: Math.min(grant.until, Date.now() + MAX_AGE),
+    const current: Ticket = { ...grant, id, mode, player, until: Math.min(grant.until, Date.now() + MAX_AGE),
       key: randomBytes(32).toString("hex"), waiters: 0, controller: new AbortController(), demand: new MiningPlaybackDemand(),
       prepared: Promise.resolve().then(() => resolveRecording(current)) };
     pool.tickets.set(current.key, current);
@@ -325,21 +444,40 @@ export async function openSessionMining(request: Request, id: string, key: strin
     return spool!.read(buffer, offset, Math.min(length, Math.max(0, job.waveWritten - position)), position);
   }
   if (wave) job.waveReaders++;
-  const mediaFile = spool ? { read: readWave } : pcm?.file ?? { read: readFlac };
+  const base = spool ? { read: readWave } : pcm?.file ?? { read: readFlac };
+  let selectedWindow: SeekWindow | null | undefined;
+  const mediaFile = { async read(buffer: Buffer, offset: number, length: number, position: number) {
+    if (wave && selectedWindow === undefined && position >= 44) {
+      const w = ticket.seekWindow;
+      selectedWindow = w && position >= 44 + w.first * 6 && job.seekWindows.has(w) ? w : null;
+      if (selectedWindow) selectedWindow.readers++;
+    }
+    const window = selectedWindow;
+    if (window && job.seekWindows.has(window)) {
+      while (position >= 44 + window.last * 6 && window.last < job.frames && job.seekWindows.has(window))
+        await once(job.events, "progress", { signal });
+      if (window.file && job.seekWindows.has(window))
+        return window.file.read(buffer, offset, Math.min(length, Math.max(0, 44 + window.last * 6 - position)), position - 44 - window.first * 6);
+    }
+    return base.read(buffer, offset, length, position);
+  } };
   let deliveredEnd = 0;
   return { size: spool ? 44 + job.frames * 6 : pcm?.size ?? (job.done ? job.written : undefined),
     async prepareSeek(frame: number) {
       if (!Number.isSafeInteger(frame) || frame < 1 || frame > job.frames) throw unavailable();
       ticket.demand.openRange(44 + frame * 6, Date.now());
+      const window = !job.done ? seekWindow(job, ticket, frame) : undefined;
+      const ready = () => Math.max(Math.floor(job.pcmBytes / 6),
+        window && job.seekWindows.has(window) && window.last >= frame ? window.last : 0);
       const timeout = AbortSignal.timeout(5000);
       const wait = AbortSignal.any([signal, timeout]);
       try {
-        while (!job.done && job.pcmBytes < frame * 6) await once(job.events, "progress", { signal: wait });
+        while (!job.done && ready() < frame) await once(job.events, "progress", { signal: wait });
       } catch (error) {
         signal.throwIfAborted();
         if (!timeout.aborted) throw error;
       }
-      return Math.min(job.frames, Math.floor(job.pcmBytes / 6));
+      return Math.min(job.frames, ready());
     },
     async complete() {
       while (!job.done) await once(job.events, "progress", { signal });
@@ -350,7 +488,14 @@ export async function openSessionMining(request: Request, id: string, key: strin
       async read(buffer: Buffer, offset: number, length: number, position: number) {
         if (!deliveredEnd) {
           ticket.demand.startedAt ||= Date.now();
-          if (wave && length > 1024) ticket.demand.openRange(position, Date.now());
+          if (wave && length > 1024) {
+            ticket.demand.openRange(position, Date.now());
+            const at = Math.floor((position - 44) / 6);
+            if (!job.done && at > job.pcmBytes / 6 + PREROLL + 5 * RATE &&
+                !(ticket.seekWindow && job.seekWindows.has(ticket.seekWindow) &&
+                  at >= ticket.seekWindow.first && at <= ticket.seekWindow.last + 5 * RATE))
+              seekWindow(job, ticket, Math.min(job.frames, at + RATE));
+          }
         }
         const result = await mediaFile.read(buffer, offset, length, position);
         if (result.bytesRead) {
@@ -369,6 +514,11 @@ export async function openSessionMining(request: Request, id: string, key: strin
         job.bufferedUntil = Math.max(job.bufferedUntil, Math.min(ticket.until, job.lastUsed + ms + 15000));
       }
       if (wave) job.waveReaders--;
+      if (selectedWindow) {
+        selectedWindow.readers--;
+        if (!selectedWindow.readers && ![...job.tickets].some(t => t.seekWindow === selectedWindow))
+          closeWindow(job, selectedWindow);
+      }
       if (pcm) await pcm.close();
     } };
 }

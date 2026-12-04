@@ -19,6 +19,14 @@ public:
     explicit FrozenStage(const Kernels& kernels) : kernels_(kernels) {}
 
     void process(float* stereo, size_t frames, StreamEq* eq = nullptr) {
+        processConvolved(stereo, frames, eq, [&](size_t, const float* mid, const float* side) {
+            return std::array<float, 3>{filter(mid, kernels_.center), filter(mid, kernels_.crossfeed),
+                                        filter(side, kernels_.surround)};
+        });
+    }
+
+    template<class Convolution>
+    void processConvolved(float* stereo, size_t frames, StreamEq* eq, Convolution wet) {
         for (size_t i = 0; i < frames; ++i) {
             if (widthFrames_ == 19200) {
                 updateWidth();
@@ -34,9 +42,9 @@ public:
             previousDry_ = direct;
             reflection_[pos_] = static_cast<float>(low_);
             const double room = .16 * low_ + .069 * delay(.0113 * 48000) - .042 * delay(.0187 * 48000);
-            double center = filter(mid_.data() + pos_, kernels_.center);
-            double side = direct + filter(mid_.data() + pos_, kernels_.crossfeed)
-                              + sideGain_ * filter(side_.data() + pos_, kernels_.surround);
+            const auto filtered = wet(i, mid_.data() + pos_, side_.data() + pos_);
+            double center = filtered[0];
+            double side = direct + filtered[1] + sideGain_ * filtered[2];
             if (eq) eq->apply(center, side, mid_[pos_], side_[pos_]);
             side += roomGain_ * room;
             stereo[2 * i] = static_cast<float>(.70 * (center + side));

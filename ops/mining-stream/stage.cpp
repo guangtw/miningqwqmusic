@@ -1,4 +1,4 @@
-#include "FrozenStage.h"
+#include "StreamConvolution.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -18,10 +18,11 @@ int main(int argc, char** argv) {
     std::fclose(kernels);
     mining::FrozenStage stage(bank);
     mining::StreamEq eq;
+    mining::StreamConvolution convolution(bank);
     std::array<float, 4096 * 2> block{};
     long input = 0, written = 0, skip = mining::FrozenStage::latency;
     auto emit = [&](long frames) {
-        stage.process(block.data(), frames, &eq);
+        convolution.process(stage, eq, block.data(), frames);
         const long offset = std::min(skip, frames);
         skip -= offset;
         const long count = std::min(target - written, frames - offset);

@@ -84,6 +84,7 @@ public class ShellInstrumentedTest {
         assertNotNull("Media session token missing", token);
         android.media.session.MediaController controller = new android.media.session.MediaController(activity, token);
         assertEquals("Media fixture", controller.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_TITLE));
+        assertEquals(60_000, controller.getMetadata().getLong(android.media.MediaMetadata.METADATA_KEY_DURATION));
         instrumentation.runOnMainSync(() -> activity.moveTaskToBack(true));
         awaitJs("document.hidden");
         android.media.session.MediaController.TransportControls transport = controller.getTransportControls();
@@ -127,6 +128,35 @@ public class ShellInstrumentedTest {
         assertNull(controller.getPlaybackState());
     }
 
+    @Test public void streamingTrackKeepsKnownDurationAndLegacyProgress() throws Exception {
+        instrumentation.runOnMainSync(() -> web.loadDataWithBaseURL(NavigationPolicy.HOME,
+                "<!doctype html><title>Progress fixture</title>", "text/html", "utf-8", null));
+        awaitJs("document.title === 'Progress fixture' && !!window.__miningAndroidShell");
+        js("window.savedQueue=localStorage.getItem('cph.player.v2')");
+        try {
+            js("localStorage.setItem('cph.player.v2',JSON.stringify({index:0,queue:["
+                    + "{id:'progress-fixture',name:'Progress fixture',durationMs:60000,artists:[{name:'QA'}]}]}));"
+                    + "window.clip=new Audio('data:audio/wav;base64," + pcmClip() + "');"
+                    + "Object.defineProperty(clip,'duration',{get:()=>Infinity});"
+                    + "navigator.mediaSession.setActionHandler('seekto',e=>clip.currentTime=e.seekTime);"
+                    + "navigator.mediaSession.setActionHandler('play',()=>clip.play());void clip.play();true");
+            awaitJs("clip.currentTime > 0");
+            android.app.NotificationManager manager = activity.getSystemService(android.app.NotificationManager.class);
+            android.app.Notification card = awaitPlaybackCard(manager);
+            android.media.session.MediaController controller = new android.media.session.MediaController(activity,
+                    (android.media.session.MediaSession.Token) card.extras.getParcelable(android.app.Notification.EXTRA_MEDIA_SESSION));
+            assertEquals(60_000, controller.getMetadata().getLong(android.media.MediaMetadata.METADATA_KEY_DURATION));
+            assertNotEquals(0, controller.getPlaybackState().getActions() & android.media.session.PlaybackState.ACTION_SEEK_TO);
+            js("clip.pause();true");
+            waitForState(controller, android.media.session.PlaybackState.STATE_PAUSED);
+            controller.getTransportControls().seekTo(12000);
+            awaitJs("Math.abs(clip.currentTime - 12) < 0.1");
+            if (usesLegacyNotification()) assertLegacyProgress(manager, 200);
+        } finally {
+            js("if(savedQueue===null)localStorage.removeItem('cph.player.v2');else localStorage.setItem('cph.player.v2',savedQueue)");
+        }
+    }
+
     private String pcmClip() {
         // A local PCM clip exercises the WebView decoder without an account or audio CDN.
         int samples = 8000 * 60;
@@ -140,6 +170,11 @@ public class ShellInstrumentedTest {
     @Test public void legacyControlsKeepArtworkAndLyricsWithCurrentTrack() throws Exception {
         instrumentation.runOnMainSync(() -> {
             web.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override public void onPageFinished(WebView view, String url) {
+                    // Keep the production injection fallback on WebViews without document-start scripts.
+                    activity.navigationFinished(url);
+                }
+
                 @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view,
                         android.webkit.WebResourceRequest request) {
                     String path = request.getUrl().getPath();
@@ -196,13 +231,36 @@ public class ShellInstrumentedTest {
                     && subtitle.contentEquals(m.getDescription().getSubtitle())) {
                 android.graphics.Bitmap bitmap = m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART);
                 android.app.Notification card = awaitPlaybackCard(activity.getSystemService(android.app.NotificationManager.class));
-                if (subtitle.equals(card.extras.getString(android.app.Notification.EXTRA_TEXT))
+                String cardText = usesLegacyNotification() ? "歌手" : subtitle;
+                if (cardText.equals(card.extras.getString(android.app.Notification.EXTRA_TEXT))
                         && (bitmap != null) == hasCover
+                        && (m.getDescription().getIconBitmap() != null) == hasCover
                         && (!hasCover || android.graphics.Color.red(bitmap.getPixel(0, 0)) > 240)) return;
             }
             Thread.sleep(100);
         }
         fail("Missing metadata for " + title + " / " + subtitle);
+    }
+
+    private boolean usesLegacyNotification() {
+        return android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.S_V2;
+    }
+
+    private void assertLegacyProgress(android.app.NotificationManager manager, int progress) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            android.widget.RemoteViews expanded = awaitPlaybackCard(manager).bigContentView;
+            assertNotNull("Expanded legacy notification is missing", expanded);
+            AtomicReference<Integer> value = new AtomicReference<>();
+            instrumentation.runOnMainSync(() -> {
+                View view = expanded.apply(activity, new android.widget.FrameLayout(activity));
+                android.widget.ProgressBar bar = view.findViewById(R.id.media_progress);
+                assertNotNull("Legacy notification progress bar is missing", bar);
+                value.set(bar.getProgress());
+            });
+            if (value.get() == progress) return;
+            Thread.sleep(100);
+        }
+        fail("Legacy notification did not reflect the seek position");
     }
 
     private android.app.Notification awaitPlaybackCard(android.app.NotificationManager manager) throws Exception {

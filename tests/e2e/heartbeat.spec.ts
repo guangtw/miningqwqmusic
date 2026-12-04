@@ -96,7 +96,7 @@ test('turns on from the playing song, mixes discoveries and restores the queue o
   const drawer = page.getByRole('complementary', { name: '播放队列' });
   await expect(drawer.locator('.hb-bar')).toContainText('从《夜间列车》出发');
   await expect(drawer.locator('.q-item').nth(1)).toContainText('和《夜间列车》相似');
-  await expect(drawer.locator('.q-item').nth(2)).toContainText('已收藏');
+  await expect(drawer.locator('.q-item').nth(2)).toContainText('来自收藏');
   await expect(drawer.locator('.q-item').nth(3)).toContainText('和《旧日航线》相似');
   await drawer.getByRole('button', { name: '关闭' }).click();
 

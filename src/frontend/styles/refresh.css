@@ -716,8 +716,9 @@ html[data-device='iphone'] .np-art {
 
 /* ============ 3. 手机上的详情页（歌单、榜单、专辑、艺人） ============
    原来封套占满第一屏、四五个按钮折成三行，歌曲要翻到第二屏才看得见。
-   现在封套缩到左边，标题、作者排在它右边；简介和按钮在下面占满一行：
-   「放上唱机」是唯一带字的按钮，其余收成一排圆形图标钮（读屏照样念出按钮上的字） */
+   现在封套缩到左边，标题、作者排在它右边；简介和按钮在下面占满一行。
+   以前除了「放上唱机」都收成一排没字的圆钮：心动和收藏都是爱心分不清，按钮一多还把「放上唱机」挤成竖排（#45）。
+   现在两层：放上唱机 + 心动模式两个主按钮，下面一排带字的小图标 */
 @media (max-width: 860px) {
   .detail-head {
     grid-template-columns: 138px minmax(0, 1fr);
@@ -767,33 +768,60 @@ html[data-device='iphone'] .np-art {
     margin-top: 0;
     font-size: 13.5px;
   }
+  /* 两个主按钮各占一半；次要操作在下面平分一整行，图标在上、字在下（最多五个，360px 宽也放得下） */
   .detail-head .actions {
-    flex-wrap: nowrap;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
     margin-top: 18px;
   }
   .detail-head .actions .btn {
-    flex: none;
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    font-size: 0;
-    gap: 0;
+    height: 46px;
+    min-width: 0;
+    padding: 0 12px;
+    font-size: 15px;
+    white-space: nowrap;
   }
   .detail-head .actions .btn svg {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
   }
-  .detail-head .actions .btn.solid {
-    flex: 1 1 auto;
-    width: auto;
-    padding: 0 18px;
-    font-size: 15px;
-    gap: 8px;
+  .detail-tools {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 4px;
+    margin: 12px -6px 0;
   }
-  .detail-head .actions .btn:not(.solid):not(.kept) {
-    background: color-mix(in srgb, var(--ink) 6%, transparent);
-    border-color: transparent;
+  .detail-tools .tool-btn {
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    height: auto;
+    min-width: 0;
+    padding: 9px 2px 7px;
+    border-radius: 14px;
+    font-size: 11.5px;
+    letter-spacing: 0.02em;
+  }
+  .detail-tools .tool-btn svg {
+    width: 21px;
+    height: 21px;
+  }
+  .detail-tools .tool-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .detail-tools .tool-btn:hover:not(:disabled) {
+    background: transparent;
+  }
+  .detail-tools .tool-btn:active:not(:disabled) {
+    background: rgba(127, 127, 127, 0.12);
+  }
+  .detail-tools .tool-btn.danger {
+    color: #d64545;
+    background: rgba(214, 69, 69, 0.1);
   }
 
   /* 首页封面故事：封套别占满一整屏，下面的标题和按钮在第一屏里就能看到 */

@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { hasId, music, type Playlist, type Track } from '../api';
 import { DetailHeader } from '../components/DetailHeader';
-import { Icon } from '../components/Icon';
+import { Icon, type IconName } from '../components/Icon';
 import { ErrorState, Loading } from '../components/States';
 import { TrackList } from '../components/TrackList';
 import { formatDate, formatTime } from '../lib/format';
@@ -9,7 +9,7 @@ import { getPreview } from '../lib/motion';
 import { href } from '../lib/router';
 import { useAsync } from '../lib/useAsync';
 import { libraryStore } from '../lib/account';
-import { startHeartbeat } from '../lib/heartMode';
+import { heartStore, startHeartbeat } from '../lib/heartMode';
 import { deletePlaylist, kindOf, linkPlaylist } from '../lib/playlists';
 import { openShare, sharedAlbum, sharedPlaylist, type ShareTarget } from '../lib/share';
 import { useStore } from '../lib/store';
@@ -23,48 +23,93 @@ export function totalTime(tracks: Track[]) {
   return min >= 60 ? `${Math.floor(min / 60)} 小时 ${min % 60} 分` : formatTime(ms);
 }
 
-export function PlayActions({ tracks, addable = false }: { tracks: Track[]; addable?: boolean }) {
+/** 这个版本有没有心动模式（鸿蒙本机曲库版没有） */
+export const heartbeatAvailable = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1';
+
+/**
+ * 详情页的两个主按钮：放上唱机 + 心动模式（没有心动模式的版本换成随机）。
+ * 心动模式用脉搏线图标，不再借收藏的爱心——爱心只表示「收藏」。
+ */
+export function PlayActions({ tracks }: { tracks: Track[] }) {
   return (
     <>
       <button className="btn solid" onClick={() => playList(tracks)} disabled={!tracks.length}>
         <Icon name="play" /> 放上唱机
       </button>
-      <button className="btn" onClick={() => playList([...tracks].sort(() => Math.random() - 0.5))} disabled={!tracks.length}>
-        <Icon name="shuffle" /> 随机
-      </button>
-      {process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && tracks.length > 0 && (
-        <button className="btn" onClick={() => startHeartbeat({ context: tracks })} title="从这张里的收藏出发，穿插相似的新歌">
-          <Icon name="heart" /> 心动
-        </button>
-      )}
-      {addable && tracks.length > 0 && (
-        <button className="btn ghost" onClick={(e) => openTrackMenu(e, tracks, { addOnly: true })} aria-haspopup="menu">
-          <Icon name="listAdd" /> 加到歌单
-        </button>
-      )}
+      {heartbeatAvailable ? <HeartbeatButton tracks={tracks} /> : <ShuffleButton tracks={tracks} />}
     </>
   );
 }
 
-/** 分享给好友：卡片上只放展示用的快照，对方打开时按 id 重新取 */
-export function ShareButton({ target }: { target: ShareTarget }) {
+function ShuffleButton({ tracks }: { tracks: Track[] }) {
   return (
-    <button className="btn ghost" onClick={() => openShare(target)}>
-      <Icon name="share" /> 分享
+    <button className="btn" onClick={() => playList(shuffled(tracks))} disabled={!tracks.length}>
+      <Icon name="shuffle" /> 随机播放
     </button>
   );
 }
 
+const shuffled = (tracks: Track[]) => [...tracks].sort(() => Math.random() - 0.5);
+
+/** 心动模式：开着时亮起来，脉搏线一下下走 */
+export function HeartbeatButton({ tracks, label = '心动模式' }: { tracks: Track[]; label?: string }) {
+  const on = useStore(heartStore, (s) => s.phase !== 'off');
+  return (
+    <button
+      className={`btn beat ${on ? 'on' : ''}`}
+      onClick={() => startHeartbeat({ context: tracks })}
+      disabled={!tracks.length}
+      title={on ? '心动模式开着：点一下从这里重新出发' : '从这里的收藏出发，在熟歌之间穿插相似的新歌'}
+    >
+      <Icon name="pulse" /> {label}
+    </button>
+  );
+}
+
+/** 次要操作：一排带字的小图标（手机上图标在上、字在下，桌面上图标在左）。字一直在，不会认错 */
+export function Tool({
+  icon,
+  label,
+  className = '',
+  ...rest
+}: { icon: IconName; label: string } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button className={`tool-btn ${className}`} {...rest}>
+      <Icon name={icon} />
+      <span className="tool-label">{label}</span>
+    </button>
+  );
+}
+
+/** 有心动模式时随机退到次要操作里；没有时它已经是主按钮了 */
+export function ShuffleTool({ tracks }: { tracks: Track[] }) {
+  if (!heartbeatAvailable) return null;
+  return <Tool icon="shuffle" label="随机" onClick={() => playList(shuffled(tracks))} disabled={!tracks.length} />;
+}
+
+export function AddTool({ tracks }: { tracks: Track[] }) {
+  if (!tracks.length) return null;
+  return <Tool icon="listAdd" label="加到歌单" onClick={(e) => openTrackMenu(e, tracks, { addOnly: true })} aria-haspopup="menu" />;
+}
+
+/** 分享给好友：卡片上只放展示用的快照，对方打开时按 id 重新取 */
+export function ShareTool({ target }: { target: ShareTarget }) {
+  return <Tool icon="share" label="分享" onClick={() => openShare(target)} />;
+}
+
 /** 网易云歌单：收进唱片架（只存索引，打开时实时拉） */
-function KeepButton({ p }: { p: Playlist }) {
+function KeepTool({ p }: { p: Playlist }) {
   const kept = useStore(libraryStore, (s) => {
     const x = s.importedPlaylists[p.id];
     return !!x && kindOf(x) === 'linked';
   });
   return (
-    <button
-      className={`btn ${kept ? 'kept' : 'ghost'}`}
+    <Tool
+      icon={kept ? 'heartFill' : 'heart'}
+      label={kept ? '已收藏' : '收藏'}
+      className={kept ? 'on' : ''}
       aria-pressed={kept}
+      aria-label={kept ? '已收藏歌单' : '收藏歌单'}
       onClick={() => {
         if (kept) {
           void deletePlaylist(p.id);
@@ -74,9 +119,7 @@ function KeepButton({ p }: { p: Playlist }) {
           toast(`《${p.name}》收进唱片架了。`);
         }
       }}
-    >
-      <Icon name={kept ? 'heartFill' : 'heart'} /> {kept ? '已收藏' : '收藏歌单'}
-    </button>
+    />
   );
 }
 
@@ -98,13 +141,15 @@ export function PlaylistView({ id, source }: { id: string; source: 'playlist' | 
           coverUrl={p?.coverUrl ?? preview?.coverUrl}
           description={p?.description}
           meta={p && [`${p.tracks.length} 首`, p.tracks.length > 0 && totalTime(p.tracks)]}
-          actions={
+          actions={p && <PlayActions tracks={p.tracks} />}
+          tools={
             p && (
               <>
-                <PlayActions tracks={p.tracks} addable />
-                {source === 'playlist' && <KeepButton p={p} />}
+                {source === 'playlist' && <KeepTool p={p} />}
+                <ShuffleTool tracks={p.tracks} />
+                <AddTool tracks={p.tracks} />
                 {source === 'playlist' && (
-                  <ShareButton target={{ kind: 'playlist', playlist: sharedPlaylist({ ...p, trackCount: p.tracks.length }) }} />
+                  <ShareTool target={{ kind: 'playlist', playlist: sharedPlaylist({ ...p, trackCount: p.tracks.length }) }} />
                 )}
               </>
             )
@@ -139,11 +184,13 @@ export function AlbumView({ id }: { id: string }) {
           ))}
           description={a?.description}
           meta={a && [`${a.tracks.length} 首`, a.tracks.length > 0 && totalTime(a.tracks)]}
-          actions={
+          actions={a && <PlayActions tracks={a.tracks} />}
+          tools={
             a && (
               <>
-                <PlayActions tracks={a.tracks} addable />
-                <ShareButton target={{ kind: 'album', album: sharedAlbum({ ...a, trackCount: a.tracks.length }) }} />
+                <ShuffleTool tracks={a.tracks} />
+                <AddTool tracks={a.tracks} />
+                <ShareTool target={{ kind: 'album', album: sharedAlbum({ ...a, trackCount: a.tracks.length }) }} />
               </>
             )
           }
@@ -171,7 +218,15 @@ export function ArtistView({ id }: { id: string }) {
           coverUrl={a?.coverUrl ?? preview?.coverUrl}
           description={a?.briefDesc}
           meta={a && [`热门 ${a.topTracks.length} 首`]}
-          actions={a && <PlayActions tracks={a.topTracks} addable />}
+          actions={a && <PlayActions tracks={a.topTracks} />}
+          tools={
+            a && (
+              <>
+                <ShuffleTool tracks={a.topTracks} />
+                <AddTool tracks={a.topTracks} />
+              </>
+            )
+          }
           round
           pending={!a}
         />

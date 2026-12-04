@@ -14,7 +14,10 @@ interface Props {
   byline?: React.ReactNode;
   description?: string;
   meta?: (string | false | undefined)[];
+  /** 主按钮：放上唱机、心动模式 */
   actions?: React.ReactNode;
+  /** 次要操作：一排带字的小图标（views/Collection.tsx 的 Tool） */
+  tools?: React.ReactNode;
   round?: boolean;
   /** 数据还没回来：只画封面和标题（来自卡片的预览） */
   pending?: boolean;
@@ -24,7 +27,7 @@ interface Props {
  * 详情页头部：左边封套 + 滑出一半的黑胶，右边大标题。
  * 背景色带取封面主色。封面与上一页的卡片共享 view-transition-name，会「飞」过来。
  */
-export function DetailHeader({ heroKey, kind, title, coverUrl, byline, description, meta, actions, round, pending: loading }: Props) {
+export function DetailHeader({ heroKey, kind, title, coverUrl, byline, description, meta, actions, tools, round, pending: loading }: Props) {
   const hero = useStore(heroStore, (s) => s.key);
   const tint = useTint(coverUrl);
   const [descOpen, setDescOpen] = useState(false);
@@ -101,6 +104,7 @@ export function DetailHeader({ heroKey, kind, title, coverUrl, byline, descripti
               </div>
             )}
             {actions && <div className="actions">{actions}</div>}
+            {tools && <div className="detail-tools">{tools}</div>}
           </div>
         )}
       </div>

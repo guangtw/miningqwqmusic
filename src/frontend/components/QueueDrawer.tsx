@@ -50,7 +50,7 @@ export function QueueDrawer() {
         </div>
         {heart.phase !== 'off' && (
           <div className="hb-bar">
-            <Icon name="heartFill" size={16} />
+            <Icon name="pulse" size={16} />
             <span className="hb-bar-t">
               心动模式 · 从<b>《{heart.startName}》</b>出发{heart.filling ? ' · 正在找歌…' : heart.phase === 'drained' ? ' · 这一轮快听完了' : ''}
             </span>

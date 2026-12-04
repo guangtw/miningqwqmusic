@@ -12,7 +12,7 @@ import { toast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
 import { uiStore } from '../player/ui';
 import { peerName, stampText } from './Chat';
-import { PlayActions, totalTime } from './Collection';
+import { AddTool, PlayActions, ShuffleTool, Tool, totalTime } from './Collection';
 
 /**
  * 私信里别人分享的自建歌单：分享那一刻的快照，原歌单后来怎么改都不影响。
@@ -71,12 +71,12 @@ function Snapshot({ peerId, messageId }: { peerId: string; messageId: string }) 
           }
           description={pl.description}
           meta={[`${tracks.length} 首`, tracks.length > 0 && totalTime(tracks), sentAt && `${stampText(sentAt)} 分享`]}
-          actions={
+          actions={<PlayActions tracks={tracks} />}
+          tools={
             <>
-              <PlayActions tracks={tracks} addable />
-              <button className="btn ghost" onClick={keep} disabled={!tracks.length}>
-                <Icon name="listAdd" /> 存一份到唱片架
-              </button>
+              <ShuffleTool tracks={tracks} />
+              <Tool icon="shelf" label="存到唱片架" onClick={keep} disabled={!tracks.length} />
+              <AddTool tracks={tracks} />
             </>
           }
         />

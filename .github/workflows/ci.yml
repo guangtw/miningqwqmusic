@@ -16,16 +16,31 @@ concurrency:
 jobs:
   check:
     name: Types, tests and build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       NEXT_TELEMETRY_DISABLED: '1'
+      PLAYWRIGHT_PORT: '3047'
+      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:3047'
+      PLAYWRIGHT_ISOLATED: '1'
+      PLAYWRIGHT_PRODUCTION: '1'
+      PLAYWRIGHT_WORKERS: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
+      - name: Choose browser coverage
+        id: browser
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node --test ops/scripts/plan-web-ci.test.mjs
+          node ops/scripts/plan-web-ci.mjs
       - name: Install dependencies
         run: npm ci
       - name: Check types
@@ -34,3 +49,56 @@ jobs:
         run: npm run test:run -- --fileParallelism=false
       - name: Build web application
         run: npm run build
+      - name: Install pinned Chromium
+        if: steps.browser.outputs.coverage != 'none'
+        run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Test the production build in desktop and mobile Chromium
+        if: steps.browser.outputs.coverage != 'none'
+        env:
+          COVERAGE: ${{ steps.browser.outputs.coverage }}
+          SMOKE_PATTERN: ${{ steps.browser.outputs.grep }}
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/echo-web-ci/browser.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/echo-web-ci"
+          args=()
+          case "$COVERAGE" in
+            full) ;;
+            smoke) args+=(--grep "$SMOKE_PATTERN") ;;
+            *) exit 2 ;;
+          esac
+          npm run test:e2e -- --reporter=line,json "${args[@]}"
+      - name: Record successful web QA
+        env:
+          COVERAGE: ${{ steps.browser.outputs.coverage }}
+          RECEIPT_DIR: ${{ runner.temp }}/echo-web-ci
+        run: |
+          mkdir -p "$RECEIPT_DIR"
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const { COVERAGE: browser, RECEIPT_DIR: dir, GITHUB_SHA, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          const rev = ref => execFileSync('git', ['rev-parse', ref], { encoding: 'utf8' }).trim();
+          const commit = rev('HEAD');
+          if (commit !== GITHUB_SHA || !['none', 'smoke', 'full'].includes(browser)) throw Error('Unexpected web QA inputs');
+          const lockfileSha256 = createHash('sha256').update(readFileSync('package-lock.json')).digest('hex');
+          const buildId = readFileSync('.next/BUILD_ID', 'utf8').trim();
+          if (!buildId) throw Error('Missing production build ID');
+          const stats = browser === 'none' ? null : JSON.parse(readFileSync(join(dir, 'browser.json'), 'utf8')).stats;
+          if (browser !== 'none' && (!(stats?.expected > 0) || stats.unexpected !== 0 || stats.flaky !== 0)) throw Error('No clean browser result');
+          writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
+            schema: 1, evidence: 'web-ci-only', commit, tree: rev('HEAD^{tree}'), lockfileSha256, buildId, browser, stats,
+            node: process.version, event: GITHUB_EVENT_NAME, runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT,
+          }, null, 2));
+          JS
+          cat "$RECEIPT_DIR/receipt.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save browser evidence and matching source receipt
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-web-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/echo-web-ci/
+          if-no-files-found: ignore
+          retention-days: 7

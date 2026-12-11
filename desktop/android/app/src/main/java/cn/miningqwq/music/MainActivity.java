@@ -212,6 +212,8 @@ public final class MainActivity extends Activity {
                         }
                         catch (JSONException | IllegalStateException ignored) { /* malformed/untrusted payload */ }
                     });
+        } else {
+            android.widget.Toast.makeText(this, "当前系统 WebView 缺少播放接口。请更新系统 WebView 后使用混播和桌面歌词。", android.widget.Toast.LENGTH_LONG).show();
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(webView, shellScript, Collections.singleton(NavigationPolicy.ORIGIN));

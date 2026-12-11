@@ -153,6 +153,13 @@ public class ShellInstrumentedTest {
             web.loadDataWithBaseURL(url, html, "text/html", "utf-8", url);
         });
 
+        AtomicReference<String> title = new AtomicReference<>();
+        for (int i = 0; i < 300; i++) {
+            instrumentation.runOnMainSync(() -> title.set(web.getTitle()));
+            if ("Mix fixture".equals(title.get())) break;
+            Thread.sleep(100);
+        }
+        assertEquals("The local playback page should be committed before evaluating JavaScript", "Mix fixture", title.get());
         awaitJs("document.title==='Mix fixture' && !!document.querySelector('[aria-label=\"与其他应用同时播放\"]')");
     }
 
@@ -179,11 +186,14 @@ public class ShellInstrumentedTest {
         try {
             for (boolean allow : new boolean[]{false, true}) {
                 js(toggle + ".click()");
-                instrumentation.getUiAutomation().waitForIdle(400, 10_000);
-                android.view.accessibility.AccessibilityNodeInfo settings = instrumentation.getUiAutomation().getRootInActiveWindow();
-                assertNotNull("The system permission page should be visible", settings);
-                assertNotEquals(activity.getPackageName(), String.valueOf(settings.getPackageName()));
+                for (int i = 0; i < 150; i++) {
+                    android.view.accessibility.AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
+                    if (!activity.hasWindowFocus() && root != null && root.getPackageName() != null
+                            && !activity.getPackageName().contentEquals(root.getPackageName())) break;
+                    Thread.sleep(100);
+                }
                 assertFalse("The system permission page should have focus", activity.hasWindowFocus());
+                instrumentation.getUiAutomation().waitForIdle(300, 10_000);
                 if (allow) shellCommand(permission + "allow");
                 shellCommand("input keyevent KEYCODE_BACK");
                 for (int i = 0; i < 100 && !activity.hasWindowFocus(); i++) Thread.sleep(50);

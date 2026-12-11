@@ -109,7 +109,7 @@ public class ShellInstrumentedTest {
         for (int i = 0; i < node.getChildCount(); i++) collectLabels(node.getChild(i), visible);
     }
 
-    private static final String LYRIC = "桌面歌词，点按打开控制";
+    private static final String LYRIC = "Floating fixture，桌面歌词，点按打开控制";
 
     /** The lyric itself is the handle: press anywhere on it and move. */
     private void dragLyric(float distance) throws Exception {
@@ -142,30 +142,26 @@ public class ShellInstrumentedTest {
     private void openMixFixture() throws Exception {
         String url = NavigationPolicy.ORIGIN + "/__test/mobile-playback";
         String html = "<!doctype html><title>Mix fixture</title><div class='form'><div aria-label='动画'></div></div>";
-        CountDownLatch loaded = new CountDownLatch(1);
+
         instrumentation.runOnMainSync(() -> {
             web.stopLoading();
             web.setWebViewClient(new android.webkit.WebViewClient() {
-                @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, android.webkit.WebResourceRequest request) {
-                    if (!url.equals(request.getUrl().toString())) return null;
-                    return new android.webkit.WebResourceResponse("text/html", "utf-8",
-                            new java.io.ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-                }
                 @Override public void onPageFinished(WebView view, String pageUrl) {
                     activity.navigationFinished(pageUrl);
-                    if (url.equals(pageUrl)) loaded.countDown();
                 }
             });
-            web.loadUrl(url);
+            web.loadDataWithBaseURL(url, html, "text/html", "utf-8", url);
         });
-        assertTrue("Local fixture did not load", loaded.await(30, TimeUnit.SECONDS));
+
         awaitJs("document.title==='Mix fixture' && !!document.querySelector('[aria-label=\"与其他应用同时播放\"]')");
     }
 
     private void tapWindowControl(String label) throws Exception {
         awaitWindow(label);
         android.graphics.Rect bounds = new android.graphics.Rect();
-        findInWindows(label).getBoundsInScreen(bounds);
+        android.view.accessibility.AccessibilityNodeInfo target = findInWindows(label);
+        target.getBoundsInScreen(bounds);
+        if (LYRIC.equals(label)) target.getWindow().getBoundsInScreen(bounds);
         long down = android.os.SystemClock.uptimeMillis();
         for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
             android.view.MotionEvent event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
@@ -183,7 +179,10 @@ public class ShellInstrumentedTest {
         try {
             for (boolean allow : new boolean[]{false, true}) {
                 js(toggle + ".click()");
-                for (int i = 0; i < 100 && activity.hasWindowFocus(); i++) Thread.sleep(50);
+                instrumentation.getUiAutomation().waitForIdle(400, 10_000);
+                android.view.accessibility.AccessibilityNodeInfo settings = instrumentation.getUiAutomation().getRootInActiveWindow();
+                assertNotNull("The system permission page should be visible", settings);
+                assertNotEquals(activity.getPackageName(), String.valueOf(settings.getPackageName()));
                 assertFalse("The system permission page should have focus", activity.hasWindowFocus());
                 if (allow) shellCommand(permission + "allow");
                 shellCommand("input keyevent KEYCODE_BACK");
@@ -246,7 +245,7 @@ public class ShellInstrumentedTest {
         try {
             activity.startActivity(other);
             awaitWindow("Other app is playing");
-            awaitWindow("Floating fixture");
+            awaitWindow(LYRIC);
             assertEquals("false", js("clip.paused"));
             String before = js("clip.currentTime");
             Thread.sleep(600);
@@ -273,10 +272,13 @@ public class ShellInstrumentedTest {
             tapWindowControl("撤销");
             for (int i = 0; i < 40 && prefs.getBoolean("locked", true); i++) Thread.sleep(50);
             assertFalse("lock can be undone in place", prefs.getBoolean("locked", true));
+            awaitWindow("锁定歌词");
             tapLyricControl("锁定歌词");
-            awaitJs("document.querySelector('[aria-label=\"锁定歌词位置\"]').getAttribute('aria-checked')==='true'");
+            awaitWindow("撤销");
+            assertTrue("lyric lock persisted", prefs.getBoolean("locked", false));
             activity.startActivity(new Intent(activity, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
             awaitJs("!document.hidden");
+            awaitJs("document.querySelector('[aria-label=\"锁定歌词位置\"]').getAttribute('aria-checked')==='true'");
             js("document.querySelector('[aria-label=\"与其他应用同时播放\"]').click()");
             awaitJs("document.querySelector('[aria-label=\"与其他应用同时播放\"]').getAttribute('aria-checked')==='false'");
             awaitJs("!clip.paused && clip.readyState>=3");

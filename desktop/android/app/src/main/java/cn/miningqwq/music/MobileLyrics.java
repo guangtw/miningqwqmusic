@@ -55,7 +55,7 @@ final class MobileLyrics {
     private boolean dragging, snapped, tapCloses;
     private long panelClosed;
     private final Runnable closePanel = this::closePanel;
-    private final Runnable detachPanel = this::detachPanel;
+    private final Runnable hidePanel = this::hidePanel;
     private final DisplayManager.DisplayListener rotation = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {}
         @Override public void onDisplayRemoved(int id) {}
@@ -200,7 +200,7 @@ final class MobileLyrics {
         if (width == screenWidth && height == screenHeight) return;
         dragging = snapped = false;
         closePanel();
-        detachPanel();
+        hidePanel();
         place();
         lyric.update();
     }
@@ -266,7 +266,7 @@ final class MobileLyrics {
 
     private void openPanel() {
         if (panel == null) return;
-        handler.removeCallbacks(detachPanel);
+        handler.removeCallbacks(hidePanel);
         WindowManager.LayoutParams params = panel.params;
         params.flags = WINDOW_FLAGS | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         params.width = Math.min(dp(PANEL_WIDTH), screenWidth);
@@ -276,6 +276,7 @@ final class MobileLyrics {
         params.y = LyricPlacement.panelY(lyric.params.y, lyric.params.height, params.height, top, bottom);
         if (panel.view.isAttachedToWindow()) panel.update();
         else if (!panel.attach()) return;
+        panel.view.setVisibility(View.VISIBLE);
         open = true;
         keepPanel();
         draw();
@@ -290,11 +291,12 @@ final class MobileLyrics {
         open = intro = false;
         panelClosed = SystemClock.uptimeMillis();
         draw();
-        handler.postDelayed(detachPanel, 170);
+        handler.postDelayed(hidePanel, 170);
     }
-    private void detachPanel() {
-        handler.removeCallbacks(detachPanel);
-        if (panel != null && !open) panel.detach();
+    private void hidePanel() {
+        handler.removeCallbacks(hidePanel);
+        // Reattaching the same WebView can leave Android 12 with a stale accessibility tree.
+        if (panel != null && !open) panel.view.setVisibility(View.GONE);
     }
 
     /** Anywhere on the lyric: a tap opens or closes the card, a drag moves it. Handled natively so it tracks the finger. */
@@ -397,7 +399,7 @@ final class MobileLyrics {
 
     void remove() {
         handler.removeCallbacks(closePanel);
-        handler.removeCallbacks(detachPanel);
+        handler.removeCallbacks(hidePanel);
         open = intro = dragging = false;
         if (lyric == null) return;
         displays.unregisterDisplayListener(rotation);

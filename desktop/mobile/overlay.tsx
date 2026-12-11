@@ -83,7 +83,7 @@ function Lyrics() {
   });
   if (!frame || !shown) return null;
   const { style } = frame;
-  return <div className="lyrics" role="button" aria-label="桌面歌词，点按打开控制" onClick={() => command('toggle')}
+  return <div className="lyrics" role="button" aria-label={`${shown.line.text}，桌面歌词，点按打开控制`} onClick={() => command('toggle')}
     data-ink={style.ink} data-plate={style.plate} data-open={frame.open} data-paused={frame.status === 'paused'}
     style={{ fontSize: SIZES[style.size] }}>
     {leaving.current && <Line key={'out:' + leaving.current.key} shown={leaving.current} two={style.two} leaving playing={false} now={now} />}

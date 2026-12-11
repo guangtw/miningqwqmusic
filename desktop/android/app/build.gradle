@@ -8,7 +8,6 @@ android {
         inputs.dir('../../../src/frontend/components')
         inputs.dir('../../../src/frontend/styles')
         inputs.files('../../../src/frontend/lib/lrc.ts', '../../../src/lib/lyrics.ts')
-        inputs.files('../../../src/frontend/assets/fonts/member-serif-sc-400.woff2', '../../../src/frontend/assets/fonts/OFL.txt')
         outputs.dir(layout.buildDirectory.dir('generated/mobile'))
     }
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/mobile')

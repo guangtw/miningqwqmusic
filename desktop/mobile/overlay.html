@@ -1,9 +1,72 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'"><style>/* shared styles */
-html,body,#root { background:transparent; margin:0; overflow:hidden }
-.panel { background:rgba(23,22,20,var(--opacity,.7)); color:var(--ink); border-radius:var(--r,12px); padding:4px 8px; }
-.panel .lyric-line { display:block; text-align:center; padding:0; font-size:20px; line-height:1.35; overflow:auto; max-height:2.7em; scrollbar-width:none }
-.panel .lyric-line small {display:none}
-.panel .field-inline { justify-content:center; gap:2px; }
-.panel input { width:65px; accent-color:var(--accent); }
+<!doctype html><html lang="zh-CN" data-theme="night"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'"><style>/* shared styles */
+/* 只取站点的色板变量。窗口尺寸由 MobileLyrics.java 按这里的行高计算，改行高或内边距要两边一起改。 */
+:root, :root[data-theme='night'] { color-scheme:normal; }
+* { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
+html, body, #root { height:100%; background:transparent; overflow:hidden; user-select:none; -webkit-user-select:none; }
+body { color:var(--ink); font-family:system-ui, sans-serif; }
+button { border:0; padding:0; background:none; color:inherit; font:inherit; }
+
+/* 歌词：平时只有字。描边垫在字下面，亮桌面和暗视频上都能读 */
+[data-ink='0'] { --sung:#fffdf7; --unsung:#bdb9ae; --edge:rgba(16,15,13,.62); }
+[data-ink='1'] { --sung:#f3cd7c; --unsung:#f6f3ea; --edge:rgba(28,20,6,.62); }
+[data-ink='2'] { --sung:#ff8d76; --unsung:#f8f1ed; --edge:rgba(34,12,8,.62); }
+[data-ink='3'] { --sung:#86dcc6; --unsung:#f0f5f2; --edge:rgba(6,26,21,.62); }
+[data-ink='4'] { --sung:#1d1b18; --unsung:#86827a; --edge:rgba(255,253,247,.82); }
+.lyrics { position:relative; height:100%; border-radius:18px; overflow:hidden; transition:background-color .18s, opacity .25s; }
+.lyrics[data-plate='true'] { background:rgba(20,19,17,.58); }
+.lyrics[data-plate='true'][data-ink='4'] { background:rgba(250,248,242,.78); }
+.lyrics[data-open='true'] { background:rgba(20,19,17,.72); }
+.lyrics[data-open='true'][data-ink='4'] { background:rgba(250,248,242,.9); }
+.lyrics[data-paused='true'][data-open='false'] { opacity:.85; }
+.line { position:absolute; inset:8px 16px; text-align:center; animation:line-in .3s cubic-bezier(.2,.7,.2,1) both; }
+.line.out { animation:line-out .18s ease-in both; }
+.first { display:flex; justify-content:center; height:1.4em; line-height:1.4; font-weight:700; white-space:pre; }
+.first[data-long] { justify-content:flex-start; -webkit-mask-image:linear-gradient(90deg,transparent,#000 14px,#000 calc(100% - 14px),transparent); }
+.track { position:relative; flex:none; padding:0 4px; }
+.under { position:absolute; inset:0 4px; color:var(--edge); -webkit-text-stroke:3px var(--edge); text-shadow:0 1px 5px var(--edge); }
+.over { position:relative; color:var(--sung); }
+.over span { color:transparent; -webkit-background-clip:text; background-clip:text;
+  background-image:linear-gradient(90deg,var(--sung) var(--p,0%),var(--unsung) calc(var(--p,0%) + min(7%,var(--p,0%)))); }
+.second { height:1.4em; line-height:1.4; font-size:.66em; font-weight:600; color:var(--sung); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  text-shadow:0 0 2px var(--edge),0 0 2px var(--edge),0 1px 4px var(--edge); }
+.second.next { color:var(--unsung); }
+@keyframes line-in { from { opacity:0; transform:translateY(.45em); } }
+@keyframes line-out { to { opacity:0; transform:translateY(-.4em); } }
+
+/* 控制卡：两排，每个落点至少 44px */
+.card { position:absolute; inset:6px; display:flex; flex-direction:column; justify-content:center; gap:4px; padding:8px; border-radius:24px;
+  background:#1d1c1a; box-shadow:inset 0 0 0 1px rgba(255,255,255,.09),0 2px 6px rgba(0,0,0,.4); transform-origin:50% 0; }
+.card[data-above='true'] { transform-origin:50% 100%; }
+.card[data-open='true'] { animation:card-in .22s cubic-bezier(.2,.8,.25,1) both; }
+.card[data-open='false'] { animation:card-out .15s ease-in both; pointer-events:none; }
+@keyframes card-in { from { opacity:0; transform:scale(.94); } }
+@keyframes card-out { to { opacity:0; transform:scale(.96); } }
+.row { display:flex; align-items:center; gap:4px; min-height:48px; }
+.keys { justify-content:space-between; padding:0 4px; }
+.tool { display:grid; place-items:center; flex:none; width:48px; height:48px; border-radius:50%; color:var(--ink-2); transition:background-color .12s, transform .12s; }
+.tool:active { background:rgba(255,255,255,.1); transform:scale(.94); }
+.tool:disabled { opacity:.3; }
+.tool.big { width:52px; height:48px; border-radius:24px; color:#1d1c1a; background:var(--ink); }
+.tool.big:active { background:#d6d4cc; }
+.now { flex:1; min-width:0; height:48px; padding:0 10px; border-radius:16px; text-align:left; }
+.now:active { background:rgba(255,255,255,.06); }
+.now b, .now small, .notice b, .notice small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.now b, .notice b { font-size:15px; font-weight:600; line-height:21px; }
+.now small, .notice small { font-size:12px; line-height:17px; color:var(--ink-2); }
+.notice { gap:12px; padding:0 8px 0 12px; }
+.notice > svg { flex:none; color:var(--ink-2); }
+.notice span { flex:1; min-width:0; }
+.inks { flex:1; display:flex; justify-content:space-around; }
+.inks button { display:grid; place-items:center; width:46px; height:48px; }
+.inks i { width:26px; height:26px; border-radius:50%; background:var(--sung); box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.4); transition:transform .15s; }
+.inks button[aria-checked='true'] i { transform:scale(.8); outline:2px solid var(--ink); outline-offset:4px; }
+.sizer { flex:1; display:flex; align-items:center; }
+.sizer span { font-weight:600; line-height:1; }
+.steps { display:flex; gap:3px; align-items:center; }
+.steps i { width:8px; height:3px; border-radius:2px; background:rgba(255,255,255,.16); }
+.steps i.on { background:var(--ink); }
+.pill { flex:none; height:48px; padding:0 13px; border:6px solid transparent; border-width:6px 2px; border-radius:24px; background-clip:padding-box !important; font-size:13px; font-weight:600; color:var(--ink-2); background:rgba(255,255,255,.07); transition:background-color .15s; }
+.pill[aria-checked='true'], .pill.strong { color:#1d1c1a; background:var(--ink); }
+@media (prefers-reduced-motion:reduce) { *, .line, .line.out { animation-duration:.01ms !important; transition:none !important; } }
 </style></head><body><div id="root"></div><script>/* shared player */</script></body></html>

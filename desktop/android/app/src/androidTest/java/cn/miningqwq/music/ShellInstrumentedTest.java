@@ -170,6 +170,29 @@ public class ShellInstrumentedTest {
         }
     }
 
+    @Test public void overlayPermissionReflectsSystemSettingsOnReturn() throws Exception {
+        String permission = "appops set " + activity.getPackageName() + " SYSTEM_ALERT_WINDOW ";
+        String toggle = "document.querySelector('[aria-label=\"桌面歌词\"]')";
+        shellCommand(permission + "default");
+        openMixFixture();
+        try {
+            for (boolean allow : new boolean[]{false, true}) {
+                js(toggle + ".click()");
+                for (int i = 0; i < 100 && activity.hasWindowFocus(); i++) Thread.sleep(50);
+                assertFalse("The system permission page should have focus", activity.hasWindowFocus());
+                if (allow) shellCommand(permission + "allow");
+                shellCommand("input keyevent KEYCODE_BACK");
+                for (int i = 0; i < 100 && !activity.hasWindowFocus(); i++) Thread.sleep(50);
+                assertTrue("The app should regain focus", activity.hasWindowFocus());
+                awaitJs(toggle + ".getAttribute('aria-checked')==='" + allow + "'");
+                if (!allow) awaitJs("document.querySelector('[role=status]')?.textContent.includes('需要允许')");
+            }
+        } finally {
+            shellCommand(permission + "default");
+            activity.getSharedPreferences("mobile-playback", 0).edit().clear().commit();
+        }
+    }
+
     @Test public void mixedPlaybackWithoutOverlayPermission() throws Exception {
         observeInteractiveWindows();
         String pkg = activity.getPackageName();

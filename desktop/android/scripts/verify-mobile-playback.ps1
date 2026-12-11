@@ -16,7 +16,7 @@ try {
             & $adb -s $device install -r -t $apk
             if ($LASTEXITCODE) { throw "Could not install $apk on $device" }
         }
-        foreach ($method in 'mixedPlaybackWithoutOverlayPermission', 'mixedPlaybackAndLyricWindowOverOtherApp') {
+        foreach ($method in 'overlayPermissionReflectsSystemSettingsOnReturn', 'mixedPlaybackWithoutOverlayPermission', 'mixedPlaybackAndLyricWindowOverOtherApp') {
             $result = & $adb -s $device shell am instrument -w -e class "$testClass#$method" $testRunner
             $code = $LASTEXITCODE
             $result | Write-Output

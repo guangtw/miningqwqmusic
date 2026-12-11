@@ -1,5 +1,21 @@
 import type { LyricLine } from "@/src/types/music";
 
+/** Ignore estimated data and a single timestamp that covers a whole phrase. */
+export function sourceWords(line: (LyricLine & { estimated?: boolean }) | undefined) {
+  const words = line?.words;
+  if (!words?.length || line?.estimated) return;
+  if (words.some((word, i) => !Number.isFinite(word.startMs) || !Number.isFinite(word.endMs) ||
+    word.endMs < word.startMs || (i > 0 && word.startMs < words[i - 1].startMs))) return;
+  const sung = words.filter(word => /[\p{L}\p{N}]/u.test(word.text));
+  if (!sung.length) return;
+  if (sung.length === 1) {
+    const text = sung[0].text.replace(/[\p{P}\p{S}]/gu, '').trim();
+    if (/\s/u.test(text)) return;
+    if ([...text].length > 1 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) return;
+  }
+  return words;
+}
+
 const LINE_PATTERN = /\[(\d{2}):(\d{2})(?:\.(\d{1,3}))?](.*)/;
 
 export function parseLyric(raw: string): LyricLine[] {

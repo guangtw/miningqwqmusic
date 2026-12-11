@@ -1,3 +1,4 @@
+import { sourceWords } from '../lyrics';
 import { inflateSync } from 'node:zlib';
 import type { LyricLine, Track, TrackLyric } from '@/src/types/music';
 import { neteaseLyricTimeline } from './netease-lyrics';
@@ -84,7 +85,7 @@ export function mergeWordTimings(original: LyricLine[], timed: LyricLine[]): Lyr
   const uses = new Uint16Array(words.length);
   for (const hits of matches) if (hits.length === 1) for (let i = hits[0].first; i < hits[0].end; i++) uses[i]++;
   return original.map((line, i) => {
-    if (line.words?.length || matches[i].length !== 1) return line;
+    if (sourceWords(line) || matches[i].length !== 1) return line;
     const { first, end } = matches[i][0];
     if (uses.subarray(first, end).some(count => count > 1)) return line;
     const matched = words.slice(first, end);
@@ -126,7 +127,7 @@ async function karaoke(track: Track, signal: AbortSignal) {
 }
 
 export async function supplementLyrics(lyric: TrackLyric, detail: () => Promise<Track>): Promise<TrackLyric> {
-  const need = lyric.lines.filter(line => line.timeMs > 0 && !line.words?.length && !/[:：]/.test(line.text));
+  const need = lyric.lines.filter(line => line.timeMs > 0 && !sourceWords(line) && !/[:：]/.test(line.text));
   if (need.length < 3 || !/^\d{1,20}$/.test(lyric.trackId)) return lyric;
   const rows = await cache.share('lyric:' + lyric.trackId, async () => {
     const timeout = AbortSignal.timeout(4500);

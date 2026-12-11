@@ -1,3 +1,4 @@
+import { sourceWords } from '../../lib/lyrics';
 import { canUseWordTiming } from '../lib/lrc';
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
@@ -796,9 +797,9 @@ function loadLyric(id: string, token: number, signal?: AbortSignal) {
       if (token !== loadToken) return;
       set({ lyric });
       if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1' ||
-          lyric.lines.filter(line => line.timeMs > 0 && !line.words?.length && !/[:：]/.test(line.text)).length < 3) return;
+          lyric.lines.filter(line => line.timeMs > 0 && !sourceWords(line) && !/[:：]/.test(line.text)).length < 3) return;
       const enriched = await music.lyric(id, signal, true).catch(() => null);
-      if (enriched && token === loadToken && enriched.lines.some((line, i) => line.words?.length && !lyric.lines[i]?.words?.length)) {
+      if (enriched && token === loadToken && enriched.lines.some((line, i) => sourceWords(line) && !sourceWords(lyric.lines[i]))) {
         set({ lyric: enriched });
         window.dispatchEvent(new CustomEvent('mining-lyric-timeline', { detail: enriched }));
       }

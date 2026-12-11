@@ -180,7 +180,6 @@
     let sequence = 0;
     let track;
     let timeline = [];
-    let estimatedSource, estimatedTimeline;
     let lastLine = '';
     let lastIndex = -1;
     function indexAtPosition() {
@@ -267,13 +266,9 @@
       const tools = window.miningLyricTools;
       const allowWords = window.miningAllowsLyricWords?.(id) ?? (resolved?.url === active.src &&
         tools?.canUseWordTiming({ ...resolved, duration: Math.round(active.duration * 1000) }, track?.durationMs));
-      if (allowWords && tools && estimatedSource !== timeline) {
-        estimatedSource = timeline;
-        estimatedTimeline = tools.fillUntimedLines(timeline);
-      }
-      const row = (allowWords && estimatedSource === timeline ? estimatedTimeline : timeline)[index];
-      const line = row && { text: lastLine, timeMs: row.timeMs, words: allowWords ? row.words : undefined };
-      send({ type: 'playback', line, nextTime: timeline[index + 1]?.timeMs, id: sequence, title: track?.name || meta?.title || '音乐播放',
+      const row = timeline[index];
+      const line = row && { text: lastLine, timeMs: row.timeMs, words: allowWords ? tools?.sourceWords?.(row) : undefined };
+      send({ type: 'playback', line, id: sequence, title: track?.name || meta?.title || '音乐播放',
         artist: (track ? track.artists?.map(artist => artist.name).join(' / ') : meta?.artist) || '',
         album: (track ? track.album?.name : meta?.album) || '', lyric: lastLine,
         cover: url?.startsWith('https://') ? url : '', status,

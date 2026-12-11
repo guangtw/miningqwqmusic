@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { lineProgress, type DisplayLine } from '../lib/lrc';
+import type { DisplayLine } from '../lib/lrc';
 import { Backdrop } from './backdrop';
 import { UpNextCards, type UpNext } from './cards';
 import { loadCoverArt, type CoverPalette } from './cover';
@@ -513,7 +513,7 @@ export class ImmersiveStage {
   private runsFor(line: DisplayLine): RunSpec[] {
     const L = this.layout!;
     const runs: RunSpec[] = [{ text: line.text, words: line.words, weight: '600', family: this.fonts.display, size: L.lyricSize }];
-    if (line.translation) runs.push({ text: line.translation, weight: '500', family: this.fonts.display, size: L.lyricSize * 0.46 });
+    if (line.translation) runs.push({ text: line.translation, words: line.translationWords, weight: '500', family: this.fonts.display, size: L.lyricSize * 0.46 });
     return runs;
   }
 
@@ -616,9 +616,7 @@ export class ImmersiveStage {
       u.uBlur.value = p.blur;
       if (it.exitAt < 0) {
         const active = it.title || it.slot === 0;
-        const sweep = active && !it.title && !lines[it.index]?.words?.length
-          ? lineProgress(lines, it.index, input.timeMs) : 1;
-        it.line.setLyricTime(input.timeMs, active, sweep);
+        it.line.setLyricTime(input.timeMs, active);
         u.uBeat.value = it.title ? kick * 0.6 : active ? kick : 0;
       }
     }

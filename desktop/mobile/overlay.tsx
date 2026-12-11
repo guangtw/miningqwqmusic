@@ -5,7 +5,7 @@ import { LyricText, paintLyricProgress } from '../../src/frontend/components/Lyr
 import type { DisplayLine } from '../../src/frontend/lib/lrc';
 
 interface Frame {
-  line?: DisplayLine; nextTime?: number; title: string; status: string; position: number; locked: boolean; opacity: number;
+  line?: DisplayLine; title: string; status: string; position: number; locked: boolean; opacity: number;
 }
 declare global { interface Window { lyricWindow: { command(action: string, value: number): void; drag(x: number, y: number, begin: boolean): void }; updateLyric(frame: Frame): void; } }
 const command = (action: string, value = 0) => window.lyricWindow.command(action, value);
@@ -19,13 +19,12 @@ function Overlay() {
     command('ready');
   }, []);
   useLayoutEffect(() => {
-    if (!frame?.line) return;
-    const lines = [frame.line];
-    if (frame.nextTime != null) lines.push({ text: '', timeMs: frame.nextTime });
+    if (!frame?.line?.words?.length) return;
+    const line = frame.line;
     let id = 0;
     const paint = () => {
       const elapsed = frame.status === 'playing' ? performance.now() - clock.current : 0;
-      paintLyricProgress(row.current, lines, 0, frame.position + elapsed);
+      paintLyricProgress(row.current, line, frame.position + elapsed);
       if (frame.status === 'playing') id = requestAnimationFrame(paint);
     };
     paint();

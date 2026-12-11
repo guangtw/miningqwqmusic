@@ -141,7 +141,7 @@ final class MobileLyrics {
         if (!ready || track == null || view == null) return;
         try {
             long elapsed = "playing".equals(track.optString("status")) ? SystemClock.elapsedRealtime() - measured : 0;
-            JSONObject frame = new JSONObject().put("line", track.optJSONObject("line")).put("nextTime", track.opt("nextTime"))
+            JSONObject frame = new JSONObject().put("line", track.optJSONObject("line"))
                     .put("title", track.optString("lyric", "").isEmpty() ? track.optString("title") : track.optString("lyric"))
                     .put("status", track.optString("status")).put("position", track.optLong("position") + elapsed)
                     .put("locked", flag("locked")).put("opacity", prefs.getInt("opacity", 70));

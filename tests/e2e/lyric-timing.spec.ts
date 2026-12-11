@@ -114,8 +114,7 @@ test('classic lyrics hold through rests and follow both seeks on unequal repeate
   const hold = await scrub(slider, 6200);
   await expect.poll(async () => (await percentages(active))[1]).toBeCloseTo((hold - 4200) / 40, 0);
   await expect(active.locator('small')).toHaveText('First verse');
-  await expect.poll(() => active.locator('small span').evaluate(el =>
-    parseFloat(getComputedStyle(el).getPropertyValue('--p')))).toBeCloseTo((1 + (hold - 4200) / 4000) * 100 / 3, 0);
+  await expect(active.locator('small span')).toHaveCount(0);
   const later = await scrub(slider, 13000);
   await expect(active.locator('small')).toHaveText('Reprise');
   await expect.poll(async () => (await percentages(active))[0]).toBeCloseTo((later - 11000) / 40, 0);
@@ -139,14 +138,15 @@ test('classic lyrics hold through rests and follow both seeks on unequal repeate
   await expect(classic.getByRole('heading', { name: '晨光唱片' })).toBeVisible();
   await expect(active).toHaveText('逐行开始');
   await expect(classic.getByText('First verse')).toHaveCount(0);
-  await expect(active.locator(':scope > span')).toHaveText(['逐', '行', '开', '始']);
+  await expect(active.locator(':scope > span')).toHaveCount(0);
   await transport.getByRole('button', { name: '暂停' }).click();
   await expect.poll(() => page.evaluate(() => window.lyricMedia?.paused)).toBe(true);
-  const at = await scrub(slider, 850);
-  // This recording has only line times. Its four estimated syllables each span 375 ms.
-  await expect.poll(async () => (await percentages(active)).slice(0, 2)).toEqual([100, 100]);
-  await expect.poll(async () => (await percentages(active))[2]).toBeCloseTo((at - 750) / 375 * 100, 0);
-  await expect.poll(async () => (await percentages(active))[3]).toBe(0);
+  await scrub(slider, 850);
+  await expect(active).toHaveText('逐行开始');
+  await expect(active.locator('span')).toHaveCount(0);
+  await scrub(slider, 5500);
+  await expect(active).toHaveText('逐行继续');
+  await expect(active.locator('span')).toHaveCount(0);
 });
 
 test('opening mid-song and seeking across verses place the current line on the first frame', async ({ page, isMobile }) => {
@@ -269,15 +269,14 @@ test('a replacement audio source keeps lyrics at line level', async ({ page }) =
   await scrub(transport.getByRole('slider', { name: '播放进度' }), 6200);
   const active = page.locator('.lyric-line.active');
   await expect(active).toContainText('快慢停');
-  await expect(active.locator(':scope > span')).toHaveCount(1);
-  await expect.poll(() => percentages(active)).toEqual([100]);
-  const at = await scrub(transport.getByRole('slider', { name: '播放进度' }), 1700);
-  await expect.poll(async () => (await percentages(active))[0]).toBeCloseTo((at - 1000) / 1370 * 100, 0);
+  await expect(active.locator('span')).toHaveCount(0);
+  await scrub(transport.getByRole('slider', { name: '播放进度' }), 1700);
+  await expect(active.locator('span')).toHaveCount(0);
   await expect(active.locator('small')).toHaveText('First verse');
   await expect(active.locator('.lyric-time')).toHaveCount(0);
   await scrub(transport.getByRole('slider', { name: '播放进度' }), 13000);
   await expect(active.locator('small')).toHaveText('Reprise');
-  await expect.poll(() => percentages(active)).toEqual([100]);
+  await expect(active.locator('span')).toHaveCount(0);
 });
 
 test('immersive text stays readable and seeks to the correct refrain without WebGL', async ({ page }) => {
@@ -303,8 +302,7 @@ test('immersive text stays readable and seeks to the correct refrain without Web
   await scrub(stage.getByRole('slider'), 3000);
   await expect(current.locator('small')).toHaveText('First verse');
   await expect.poll(() => percentages(current)).toEqual([100, 0, 0]);
-  await expect.poll(() => current.locator('small span').evaluate(el =>
-    parseFloat(getComputedStyle(el).getPropertyValue('--p')))).toBeCloseTo(100 / 3, 0);
+  await expect(current.locator('small span')).toHaveCount(0);
   await stage.getByRole('button', { name: '下一首' }).click();
   await expect(current).toHaveText('逐行开始');
 });
@@ -355,6 +353,6 @@ test('the 3D shader receives sung glyph positions from the audio timeline', asyn
     const expected = t < 4200 ? 1 : t < 8200 ? 1 + (ms - 4200) / 4000 : 2 + (ms - 9000) / 800;
     await expect.poll(() => page.evaluate((want) =>
       window.lyricShaderSamples.original.some((v) => Math.abs(v - want) < 0.015) &&
-      window.lyricShaderSamples.translation.some((v) => Math.abs(v - want * 11 / 3) < 0.06), expected)).toBe(true);
+      window.lyricShaderSamples.translation.some((v) => v === 11), expected)).toBe(true);
   }
 });

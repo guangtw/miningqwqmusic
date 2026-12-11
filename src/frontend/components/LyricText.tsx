@@ -1,49 +1,32 @@
 import type { ReactNode } from 'react';
-import { lineProgress, wordProgress, type DisplayLine } from '../lib/lrc';
+import { wordProgress, type DisplayLine } from '../lib/lrc';
+
+function lyricText(text: string, words: DisplayLine['words']) {
+  return words?.length ? words.map((word, i) => <span key={i}>{word.text}</span>) : text;
+}
 
 export function LyricText({ line, children }: { line: DisplayLine; children?: ReactNode }) {
-  const words = line.words;
-  return (
-    <>
-      {words?.length ? words.map((word, i) => <span key={i}>{word.text}</span>) : <span key="line">{line.text}</span>}
-      {children}
-      {line.translation && <small>{words?.length ? <span>{line.translation}</span> : line.translation}</small>}
-    </>
-  );
+  return <>
+    {lyricText(line.text, line.words)}
+    {children}
+    {line.translation && <small>{lyricText(line.translation, line.translationWords)}</small>}
+  </>;
 }
 
-const glyphCounts = new WeakMap<NonNullable<DisplayLine['words']>, number[]>();
-
-function setFill(element: HTMLElement, fraction: number) {
-  const fill = (fraction * 100).toFixed(1) + '%';
-  if (element.style.getPropertyValue('--p') !== fill) element.style.setProperty('--p', fill);
-}
-
-/** 原文按词时间点亮，译文按原文已唱过的字数等比点亮。只改当前行的文字。 */
-export function paintLyricProgress(row: Element | null | undefined, lines: DisplayLine[], index: number, timeMs: number) {
-  const line = lines[index];
-  if (!row || !line) return;
-  const words = line.words;
-  if (!words?.length) {
-    const text = row.firstElementChild as HTMLElement | null;
-    if (text) setFill(text, lineProgress(lines, index, timeMs));
-    return;
-  }
-  let counts = glyphCounts.get(words);
-  if (!counts) {
-    counts = words.map(word => [...word.text].length);
-    glyphCounts.set(words, counts);
-  }
-  let sung = 0;
-  let total = 0;
+function paintWords(row: Element, words: NonNullable<DisplayLine['words']>, timeMs: number) {
   for (let i = 0; i < words.length; i++) {
-    const progress = wordProgress(words[i], timeMs);
     const word = row.children[i] as HTMLElement | undefined;
     if (!word) return;
-    setFill(word, progress);
-    sung += counts[i] * progress;
-    total += counts[i];
+    const fill = (wordProgress(words[i], timeMs) * 100).toFixed(1) + '%';
+    if (word.style.getPropertyValue('--p') !== fill) word.style.setProperty('--p', fill);
   }
-  const translation = line.translation && row.querySelector<HTMLElement>('small > span');
-  if (translation && total) setFill(translation, sung / total);
+}
+
+export function paintLyricProgress(row: Element | null | undefined, line: DisplayLine | undefined, timeMs: number) {
+  if (!row || !line) return;
+  if (line.words?.length) paintWords(row, line.words, timeMs);
+  if (line.translationWords?.length) {
+    const translation = row.querySelector('small');
+    if (translation) paintWords(translation, line.translationWords, timeMs);
+  }
 }

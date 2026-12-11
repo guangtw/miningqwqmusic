@@ -162,12 +162,23 @@ function wrap(chars: string[], widths: number[], maxW: number): number[] {
   return [best, chars.length];
 }
 
+function glyphCues(words: RunSpec['words']) {
+  let firstGlyph = 0;
+  return (words ?? []).map(word => {
+    const glyphCount = splitGraphemes(word.text).length;
+    const cue = { word, firstGlyph, glyphCount };
+    firstGlyph += glyphCount;
+    return cue;
+  });
+}
+
 export class LyricLine3D {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   readonly uniforms: Record<string, THREE.IUniform>;
   private readonly count: number;
   private readonly translationCount: number;
-  private readonly cues: { word: NonNullable<LyricLine['words']>[number]; firstGlyph: number; glyphCount: number }[];
+  private readonly cues: ReturnType<typeof glyphCues>;
+  private readonly translationCues: ReturnType<typeof glyphCues>;
   readonly width: number;
   readonly height: number;
   private readonly texture: THREE.CanvasTexture;
@@ -282,13 +293,8 @@ export class LyricLine3D {
     geo.instanceCount = n;
     this.count = splitGraphemes(runs[0].text).length;
     this.translationCount = splitGraphemes(runs[1]?.text ?? '').length;
-    let firstGlyph = 0;
-    this.cues = (runs[0].words ?? []).map((word) => {
-      const glyphCount = splitGraphemes(word.text).length;
-      const cue = { word, firstGlyph, glyphCount };
-      firstGlyph += glyphCount;
-      return cue;
-    });
+    this.cues = glyphCues(runs[0].words);
+    this.translationCues = glyphCues(runs[1]?.words);
 
     this.uniforms = {
       uMap: { value: this.texture },
@@ -325,20 +331,23 @@ export class LyricLine3D {
     this.mesh.renderOrder = 10;
   }
 
-  setLyricTime(timeMs: number, active: boolean, sweep = 1) {
+  setLyricTime(timeMs: number, active: boolean) {
     const u = this.uniforms;
-    u.uTranslationProgress.value = 0;
-    u.uProgress.value = active ? this.count * sweep : 0;
-    u.uSinging.value = active && sweep > 0 && sweep < 1 ? 1 : 0;
+    u.uProgress.value = active ? this.count : 0;
+    u.uTranslationProgress.value = active ? this.translationCount : 0;
+    u.uSinging.value = 0;
     if (!active) return;
-    // 已结束的词段保留亮色；空隙停在下一段首字，零时长标点到点即亮。
     for (const { word, firstGlyph, glyphCount } of this.cues) {
       if (timeMs >= word.endMs) continue;
       u.uProgress.value = firstGlyph + glyphCount * wordProgress(word, timeMs);
       u.uSinging.value = timeMs >= word.startMs ? 1 : 0;
       break;
     }
-    if (this.count) u.uTranslationProgress.value = this.translationCount * u.uProgress.value / this.count;
+    for (const { word, firstGlyph, glyphCount } of this.translationCues) {
+      if (timeMs >= word.endMs) continue;
+      u.uTranslationProgress.value = firstGlyph + glyphCount * wordProgress(word, timeMs);
+      break;
+    }
   }
 
   dispose() {

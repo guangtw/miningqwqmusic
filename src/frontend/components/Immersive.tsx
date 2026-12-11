@@ -364,7 +364,7 @@ function FallbackLyrics({ lines, open }: { lines: DisplayLine[]; open: boolean }
     const timeMs = pausedAt ?? audioTime();
     const next = activeLineIndex(lines, timeMs);
     if (next !== index) setIndex(next);
-    else paintLyricProgress(row.current, lines, index, timeMs);
+    else paintLyricProgress(row.current, lines[index], timeMs);
   }, [open, pausedAt, lines, index]);
   useFrame(sync, open && pausedAt === null);
   useLayoutEffect(sync, [sync]);

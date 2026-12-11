@@ -1,4 +1,5 @@
-import { canUseWordTiming, fillUntimedLines } from '../../src/frontend/lib/lrc';
+import { sourceWords } from '../../src/lib/lyrics';
+import { canUseWordTiming } from '../../src/frontend/lib/lrc';
 import { createRoot, type Root } from 'react-dom/client';
 import { MobilePlaybackSettings, mobileOption } from '../../src/frontend/components/MobilePlaybackSettings';
 
@@ -11,7 +12,7 @@ declare global {
 // Install the shipped controls on hosted versions predating the native feature.
 if (window === window.top && !window.miningMobileInstalled) {
   window.miningMobileInstalled = true;
-  Object.assign(window, { miningLyricTools: { canUseWordTiming, fillUntimedLines } });
+  Object.assign(window, { miningLyricTools: { canUseWordTiming, sourceWords } });
   window.addEventListener('mining-mobile-option', event => {
     const { action, enabled } = (event as CustomEvent).detail;
     window.recordStoreMobile?.option(action, enabled);

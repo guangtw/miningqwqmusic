@@ -7,7 +7,7 @@ android {
         inputs.dir('../../../desktop/mobile')
         inputs.dir('../../../src/frontend/components')
         inputs.dir('../../../src/frontend/styles')
-        inputs.file('../../../src/frontend/lib/lrc.ts')
+        inputs.files('../../../src/frontend/lib/lrc.ts', '../../../src/lib/lyrics.ts')
         inputs.files('../../../src/frontend/assets/fonts/member-serif-sc-400.woff2', '../../../src/frontend/assets/fonts/OFL.txt')
         outputs.dir(layout.buildDirectory.dir('generated/mobile'))
     }
@@ -35,8 +35,8 @@ android {
         applicationId 'cn.miningqwq.music'
         minSdk 26
         targetSdk 35
-        versionCode 14
-        versionName '1.0.13'
+        versionCode 15
+        versionName '1.0.14'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     signingConfigs {

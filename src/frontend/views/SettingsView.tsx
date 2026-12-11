@@ -1,3 +1,4 @@
+import { MobilePlaybackSettings } from '../components/MobilePlaybackSettings';
 import { deviceLibrary } from '../lib/deviceLibrary';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { music } from '../api';
@@ -108,6 +109,7 @@ export function SettingsPanel() {
           </a>
         </div>}
 
+        <MobilePlaybackSettings />
         <OfflineCacheField />
         {!localOnly && <BackendStatus />}
       </div>

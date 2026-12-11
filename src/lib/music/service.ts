@@ -1,3 +1,4 @@
+import { supplementLyrics } from './supplemental-lyrics';
 import type { ApiPlaySource, ApiPlaySourceRequestOptions, ApiQualityAvailability } from "@/src/lib/music/quality";
 import { AppError } from "@/src/lib/errors";
 import type { ArtistSearchInput } from "@/src/lib/music/adapter";
@@ -125,9 +126,12 @@ export async function hasFullMiningPlayback(trackId: string) {
     !!source.access && (source.resolvedVia === "primary" || source.resolvedVia === "unblock");
 }
 
-export async function getTrackLyric(trackId: string): Promise<TrackLyric> {
+export async function getTrackLyric(trackId: string, enrich = false): Promise<TrackLyric> {
   try {
-    return await getAdapter().getTrackLyric(trackId);
+    const source = getAdapter();
+    const lyric = await source.getTrackLyric(trackId);
+    if (!enrich || envEnabled("MUSIC_SOURCE_MOCK_ENABLED") || !envEnabled("MUSIC_SOURCE_LYRIC_PREFER_NEW", true)) return lyric;
+    return await supplementLyrics(lyric, () => source.getTrackDetail(trackId));
   } catch (error) {
     if (!envEnabled("MUSIC_SOURCE_MOCK_FALLBACK", false)) throw error;
     return createMockMusicAdapter().getTrackLyric(trackId);

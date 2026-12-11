@@ -63,6 +63,13 @@ public final class MainActivity extends Activity {
     private NativeDownloads downloads;
     private NativeOfflineAudio offlineAudio;
     private PlaybackService playback;
+    private MobileLyrics mobile;
+    void mobileTransport(String action) { controls.send(action, 0); }
+    private MixedAudio mixedAudio;
+    private JavaScriptReplyProxy optionsPage;
+    void mobileState(JSONObject state) {
+        if (!destroyed && optionsPage != null) optionsPage.postMessage("{\"type\":\"mobile-options\",\"options\":" + state + "}");
+    }
     private JSONObject lastPlayback, lastArtwork;
     private boolean bound;
     private JavaScriptReplyProxy mediaPage;
@@ -85,7 +92,10 @@ public final class MainActivity extends Activity {
     };
 
     void resetPlayback() {
+        if (mobile != null) mobile.playback(null);
+        if (mixedAudio != null) mixedAudio.clear();
         mediaPage = null;
+        optionsPage = null;
         lastPlayback = lastArtwork = null;
         if (playback != null) playback.clear();
     }
@@ -93,6 +103,8 @@ public final class MainActivity extends Activity {
     @Override @SuppressWarnings("deprecation") public void onCreate(Bundle state) {
         super.onCreate(state);
         updater = new ClientUpdater(this);
+        mobile = new MobileLyrics(this);
+        mixedAudio = new MixedAudio(this);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(243, 242, 238));
         // Set this on BOTH the ancestor and the WebView before the first navigation.
@@ -150,7 +162,7 @@ public final class MainActivity extends Activity {
         webView.setDownloadListener((url, agent, disposition, mime, length) -> downloads.downloadUrl(url, agent, disposition, mime));
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
         try {
-            shellScript = readAsset("android-shell.js");
+            shellScript = readAsset("android-shell.js").replace("/* install mixed decoder */", readAsset("mixed-audio.js")) + "\n;if(window.__miningAndroidShell && window === top && location.origin === \'https://echo.miningqwq.cn\'){" + readAsset("mobile-settings.js") + "}";
         } catch (IOException e) { throw new IllegalStateException("Missing Android shell asset", e); }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, "MiningAndroid", Collections.singleton(NavigationPolicy.ORIGIN),
@@ -158,7 +170,14 @@ public final class MainActivity extends Activity {
                         if (!mainFrame || !NavigationPolicy.isTrusted(origin.toString())) return;
                         try {
                             JSONObject payload = new JSONObject(message.getData());
-                            if (payload.optString("type").equals("client-update")) {
+                            if (payload.optString("type").equals("mixed-audio")) {
+                                if (mobile.usesDecoder() || "release".equals(payload.optString("action")))
+                                    mixedAudio.handle(payload, reply);
+                            } else if (payload.optString("type").equals("mobile-option")) {
+                                optionsPage = reply;
+                                mobile.option(payload.optString("action"), payload.optBoolean("enabled"));
+                                if ("mix".equals(payload.optString("action"))) mixedAudio.policyChanged();
+                            } else if (payload.optString("type").equals("client-update")) {
                                 updater.command(payload, reply);
                             } else if (payload.optString("type").equals("native-playback-capabilities")) {
                                 reply.postMessage(new JSONObject().put("ack", payload.optString("ack"))
@@ -217,6 +236,7 @@ public final class MainActivity extends Activity {
                         message.optString("name"), message.optString("mime", "audio/mpeg"));
                 break;
             case "playback":
+                mobile.playback(message);
                 if (lastPlayback == null || !lastPlayback.optString("id").equals(message.optString("id"))) lastArtwork = null;
                 lastPlayback = message;
                 if (playback != null) playback.update(message);
@@ -357,12 +377,19 @@ public final class MainActivity extends Activity {
         fileCallback = null;
     }
 
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        mobile.layoutChanged();
+    }
+
     @Override protected void onStart() {
         super.onStart();
+        mobile.foreground(true);
         offlineAudio.startObserving();
     }
 
     @Override protected void onStop() {
+        mobile.foreground(false);
         offlineAudio.stopObserving();
         super.onStop();
     }
@@ -401,6 +428,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        mobile.remove();
+        mixedAudio.close();
         updater.close();
         destroyed = true;
         handler.removeCallbacksAndMessages(null);

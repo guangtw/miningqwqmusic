@@ -1,3 +1,4 @@
+import { canUseWordTiming } from '../lib/lrc';
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
@@ -262,6 +263,11 @@ authStore.subscribe(() => {
 });
 
 export const currentTrack = (s: PlayerState = get()) => s.queue[s.index] ?? null;
+if (androidClient) Object.assign(window, { miningAllowsLyricWords(id: string) {
+  const state = get();
+  const track = currentTrack(state);
+  return track?.id === id && canUseWordTiming(state, track.durationMs);
+} });
 
 /** 高精度播放位置（毫秒），给进度条、歌词逐帧读取 */
 function mediaCursor() {
@@ -786,7 +792,17 @@ async function resolveAndPlay(
 function loadLyric(id: string, token: number, signal?: AbortSignal) {
   music
     .lyric(id, signal)
-    .then((lyric) => token === loadToken && set({ lyric }))
+    .then(async lyric => {
+      if (token !== loadToken) return;
+      set({ lyric });
+      if (process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1' ||
+          lyric.lines.filter(line => line.timeMs > 0 && !line.words?.length && !/[:：]/.test(line.text)).length < 3) return;
+      const enriched = await music.lyric(id, signal, true).catch(() => null);
+      if (enriched && token === loadToken && enriched.lines.some((line, i) => line.words?.length && !lyric.lines[i]?.words?.length)) {
+        set({ lyric: enriched });
+        window.dispatchEvent(new CustomEvent('mining-lyric-timeline', { detail: enriched }));
+      }
+    })
     .catch(() => token === loadToken && set({ lyric: { trackId: id, lines: [] } }));
 }
 

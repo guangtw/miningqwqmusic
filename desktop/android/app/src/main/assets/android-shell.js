@@ -4,6 +4,7 @@
   Object.defineProperty(window, '__miningAndroidShell', { value: true });
   const send = data => window.MiningAndroid?.postMessage(JSON.stringify(data));
   if (window.MiningAndroid) {
+    window.recordStoreMobile = { option: (action, enabled) => send({ type: 'mobile-option', action, enabled }) };
     window.MiningClientUpdater = { command: (action, version) => send({ type: 'client-update', action, version }) };
     window.dispatchEvent(new Event('mining-updater-ready'));
   }
@@ -12,6 +13,11 @@
   if (window.MiningAndroid) window.MiningAndroid.onmessage = event => {
     try {
       const reply = JSON.parse(event.data);
+      if (reply.type === 'mixed-audio') { window.dispatchEvent(new CustomEvent('mining-mixed-audio', { detail: reply })); return; }
+      if (reply.type === 'mobile-options') {
+        window.dispatchEvent(new CustomEvent('mining-mobile-options', { detail: reply.options }));
+        return;
+      }
       if (reply.type === 'client-update-state') {
         window.dispatchEvent(new CustomEvent('mining-client-update', { detail: reply }));
         return;
@@ -51,6 +57,7 @@
   // Share the page's lyric response. Keep a small per-song cache so a late
   // response from the previous song cannot replace the current timeline.
   const lyricRequests = new Map();
+  const playbackSources = new Map();
   const lyricPath = /^\/api\/music\/track\/([^/]+)\/lyric\/?$/;
   function readTimeline(response, id) {
     if (!response.ok) return [];
@@ -71,6 +78,12 @@
       if (lyricRequests.size > 4) lyricRequests.delete(lyricRequests.keys().next().value);
     }
     const response = await request;
+    const sourcePath = url && trusted(url) && /^\/api\/music\/track\/(\d+)\/(?:play-url|mining)$/.exec(url.pathname);
+    if (sourcePath && response.ok) response.clone().json().then(({ data }) => {
+      if (!data?.url || String(data.trackId) !== sourcePath[1]) return;
+      playbackSources.set(sourcePath[1], { ...data, url: resolve(secureResourceUrl(data.url))?.href });
+      if (playbackSources.size > 6) playbackSources.delete(playbackSources.keys().next().value);
+    }).catch(() => {});
     if (window.MiningAndroid && response.ok && url && trusted(url)
       && /^\/api\/account\/auth\/(login|register|refresh|logout|logout-all|change-password)\/?$/.test(url.pathname))
       await transfer({ type: 'persist-session' });
@@ -167,17 +180,28 @@
     let sequence = 0;
     let track;
     let timeline = [];
+    let estimatedSource, estimatedTimeline;
     let lastLine = '';
-    function lineAtPosition() {
+    let lastIndex = -1;
+    function indexAtPosition() {
       let lo = 0, hi = timeline.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
         if (timeline[mid].timeMs <= active.currentTime * 1000) lo = mid + 1;
         else hi = mid;
       }
-      return timeline[lo - 1]?.text.trim().slice(0, 512) || '';
+      return lo - 1;
     }
-    const syncLine = () => { if (lastLine !== lineAtPosition()) publish(); };
+    function lineAtPosition() {
+      return timeline[indexAtPosition()]?.text.trim().slice(0, 512) || '';
+    }
+    addEventListener('mining-lyric-timeline', ({ detail }) => {
+      if (!active || !track || String(detail?.trackId) !== String(track.id) || !Array.isArray(detail.lines)) return;
+      timeline = detail.lines.filter(line => Number.isFinite(line.timeMs) && line.text?.trim()).sort((a, b) => a.timeMs - b.timeMs);
+      if (timeline.length > 1 && timeline.every(line => line.timeMs === 0)) timeline = [];
+      publish();
+    });
+    const syncLine = () => { if (lastIndex !== indexAtPosition() || lastLine !== lineAtPosition()) publish(); };
     function loadTrack() {
       track = null;
       timeline = [];
@@ -237,7 +261,19 @@
         : active.readyState < HTMLMediaElement.HAVE_FUTURE_DATA ? 'buffering' : 'playing';
       lastLine = lineAtPosition();
       const url = secureResourceUrl(track ? track.coverUrl || track.album?.coverUrl : meta?.artwork?.[0]?.src);
-      send({ type: 'playback', id: sequence, title: track?.name || meta?.title || '音乐播放',
+      const index = lastIndex = indexAtPosition();
+      const id = String(track?.id);
+      const resolved = playbackSources.get(id);
+      const tools = window.miningLyricTools;
+      const allowWords = window.miningAllowsLyricWords?.(id) ?? (resolved?.url === active.src &&
+        tools?.canUseWordTiming({ ...resolved, duration: Math.round(active.duration * 1000) }, track?.durationMs));
+      if (allowWords && tools && estimatedSource !== timeline) {
+        estimatedSource = timeline;
+        estimatedTimeline = tools.fillUntimedLines(timeline);
+      }
+      const row = (allowWords && estimatedSource === timeline ? estimatedTimeline : timeline)[index];
+      const line = row && { text: lastLine, timeMs: row.timeMs, words: allowWords ? row.words : undefined };
+      send({ type: 'playback', line, nextTime: timeline[index + 1]?.timeMs, id: sequence, title: track?.name || meta?.title || '音乐播放',
         artist: (track ? track.artists?.map(artist => artist.name).join(' / ') : meta?.artist) || '',
         album: (track ? track.album?.name : meta?.album) || '', lyric: lastLine,
         cover: url?.startsWith('https://') ? url : '', status,
@@ -261,7 +297,7 @@
       for (const name of events) active.addEventListener(name, publish);
     }
     addEventListener('mining-transport-owner', ({ detail }) => {
-      if (detail instanceof HTMLAudioElement && detail.miningTransportOwner === true) {
+      if (detail instanceof HTMLAudioElement && (detail.miningTransportOwner === true || location.pathname === '/__android/offline')) {
         follow(detail);
         publish();
       }
@@ -277,6 +313,7 @@
     };
   }
   connectMediaControls();
+  /* install mixed decoder */
 
   // Native callbacks also deny all of these, including requests from subframes.
   window.alert = () => {};

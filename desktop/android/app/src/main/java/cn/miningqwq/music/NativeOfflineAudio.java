@@ -964,15 +964,21 @@ final class NativeOfflineAudio {
         } catch (IllegalArgumentException error) { return false; }
     }
 
+    File readyMediaFile(String path) {
+        if (path == null || !path.startsWith(MEDIA_PATH)) return null;
+        JSONObject row = read(path.substring(MEDIA_PATH.length()));
+        if (row == null || !"ready".equals(row.optString("status")) || expired(row)) return null;
+        File media = file(row.optString("id"));
+        return media.length() > 0 && media.length() == row.optLong("bytes") ? media : null;
+    }
+
     WebResourceResponse serveAudio(WebResourceRequest request) {
         String path = request.getUrl().getPath();
         if (path == null || !path.startsWith(MEDIA_PATH)) return null;
+        File file = readyMediaFile(path);
+        if (request.isForMainFrame() || !"GET".equals(request.getMethod()) || file == null) return empty(404, "Not Found", Collections.emptyMap());
         JSONObject row = read(path.substring(MEDIA_PATH.length()));
-        if (request.isForMainFrame() || !"GET".equals(request.getMethod()) || row == null ||
-                !"ready".equals(row.optString("status")) || expired(row)) {
-            return empty(404, "Not Found", Collections.emptyMap());
-        }
-        File file = file(row.optString("id"));
+        if (row == null) return empty(404, "Not Found", Collections.emptyMap());
         long size = file.length();
         if (size <= 0 || size != row.optLong("bytes")) return empty(404, "Not Found", Collections.emptyMap());
         String range = null;

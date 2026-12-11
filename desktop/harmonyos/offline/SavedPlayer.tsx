@@ -5,6 +5,7 @@ import { Icon } from 'record-store/components/Icon';
 import { SeekBar } from 'record-store/components/SeekBar';
 import { Empty, ErrorState, Loading } from 'record-store/components/States';
 import { useStore } from 'record-store/lib/store';
+import { MobilePlaybackSettings } from 'record-store/components/MobilePlaybackSettings';
 import { formatTime } from 'record-store/lib/format';
 import { getPlayQualityLabel } from '@/src/lib/play-quality';
 import { bindPlayback, playerStore, seek } from './saved-playback';
@@ -187,7 +188,7 @@ function SavedPlayer() {
           {(['download', 'cache'] as const).map(kind => <button key={kind} aria-pressed={tab === kind} className={tab === kind ? 'on' : ''}
             onClick={() => setTab(kind)}>{kind === 'download' ? '下载管理' : '缓存管理'}</button>)}
         </div></div>
-        {tab === 'cache' && <div className="form">
+        {tab === 'cache' && <div className="form"><MobilePlaybackSettings />
           <div className="field"><span className="label">自动缓存</span><div className="field-inline">
             <button role="switch" aria-label="自动缓存" aria-checked={library.cacheEnabled} className={'switch' + (library.cacheEnabled ? ' on' : '')}
               disabled={busy} onClick={() => change('set-cache', { enabled: !library.cacheEnabled, maxBytes: library.maxCacheBytes })}><i /></button>

@@ -4,6 +4,7 @@
 oh_modules/
 build/
 /dist/
+/entry/src/main/resources/rawfile/mobile-settings.js
 /entry/src/main/resources/rawfile/local.html
 /entry/src/main/resources/rawfile/saved.html
 local.properties

@@ -1,3 +1,4 @@
+import type { MobilePlayback } from './MobilePlayback';
 import { PlaybackLog } from './PlaybackLog';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
@@ -20,6 +21,7 @@ interface TrackInfo {
 interface CardLine { at: number; text: string; }
 
 export class SystemSession {
+  mobile?: MobilePlayback;
   private session?: avSession.AVSession;
   private launch?: WantAgent;
   private background: boolean = false;
@@ -153,6 +155,7 @@ export class SystemSession {
     if (last && last.assetId === data.assetId && last.duration === data.duration && last.lyric === data.lyric &&
       last.singleLyricText === data.singleLyricText && last.mediaImage === data.mediaImage) return;
     await this.session.setAVMetadata(data);
+    this.mobile?.attach(this.session);
     this.published = data;
   }
 
@@ -268,6 +271,7 @@ export class SystemSession {
       if (!playing) return;
       if (!buffering) this.clearPreparation();
     }
+    this.mobile?.playback(playing);
     const revision = ++this.playbackRevision;
     const measuredAt = Date.now();
     this.position = Math.max(0, Math.round(position));
@@ -278,7 +282,10 @@ export class SystemSession {
       this.releaseTimer = setTimeout(() => {
         this.releaseTimer = -1;
         this.enqueue(async () => {
-          if (!this.closed && revision === this.playbackRevision) await this.stopBackground();
+          if (!this.closed && revision === this.playbackRevision) {
+            this.mobile?.idle();
+            await this.stopBackground();
+          }
         });
       }, 1000);
     }
@@ -325,6 +332,7 @@ export class SystemSession {
     if (SystemSession.retained.get(this.context) === this) SystemSession.retained.delete(this.context);
     this.controller = undefined;
     this.closed = true;
+    this.mobile?.close();
     if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
     this.generation++;
     this.replaceCover();

@@ -1,3 +1,4 @@
+import { MobilePlayback } from '../player/MobilePlayback';
 import { PlaybackLog } from '../player/PlaybackLog';
 import { preferences } from '@kit.ArkData';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -46,9 +47,10 @@ export default class EntryAbility extends UIAbility {
     SystemSession.releaseAbility(this.context);
   }
 
-  onForeground(): void { PlaybackLog.visibility(false); this.updateInsets(); }
+  onForeground(): void { MobilePlayback.background(false); PlaybackLog.visibility(false); this.updateInsets(); }
 
   onBackground(): void {
+    MobilePlayback.background(true);
     PlaybackLog.visibility(true);
     webview.WebCookieManager.saveCookieAsync().catch(() => console.warn('后台保存网页会话失败'));
   }

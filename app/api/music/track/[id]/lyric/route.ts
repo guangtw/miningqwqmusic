@@ -8,11 +8,11 @@ type Context = {
   params: Promise<{ id: string }>;
 };
 
-async function handleGET(_: Request, context: Context) {
+async function handleGET(request: Request, context: Context) {
   const traceId = createTraceId();
   try {
     const { id } = await context.params;
-    const data = await getTrackLyric(id);
+    const data = await getTrackLyric(id, new URL(request.url).searchParams.get('timing') === 'words');
     return success(data, traceId);
   } catch (error) {
     const appError = toAppError(error);

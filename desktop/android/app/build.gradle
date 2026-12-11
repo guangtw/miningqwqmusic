@@ -1,6 +1,18 @@
 plugins { id 'com.android.application' }
 
 android {
+    def mobileAssets = tasks.register('bundleMobileControls', Exec) {
+        workingDir '../../..'
+        commandLine 'node', 'desktop/mobile/build.cjs', 'android'
+        inputs.dir('../../../desktop/mobile')
+        inputs.dir('../../../src/frontend/components')
+        inputs.dir('../../../src/frontend/styles')
+        inputs.file('../../../src/frontend/lib/lrc.ts')
+        inputs.files('../../../src/frontend/assets/fonts/member-serif-sc-400.woff2', '../../../src/frontend/assets/fonts/OFL.txt')
+        outputs.dir(layout.buildDirectory.dir('generated/mobile'))
+    }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/mobile')
+    tasks.named('preBuild') { dependsOn(mobileAssets) }
     buildFeatures.buildConfig true
 
     namespace 'cn.miningqwq.music'
@@ -23,8 +35,8 @@ android {
         applicationId 'cn.miningqwq.music'
         minSdk 26
         targetSdk 35
-        versionCode 12
-        versionName '1.0.11'
+        versionCode 13
+        versionName '1.0.12'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     signingConfigs {

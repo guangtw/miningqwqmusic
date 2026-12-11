@@ -165,7 +165,7 @@ export const music = {
   miningSource,
   playUrl: (id: string, level: PlayQualityLevel, token?: string | null, signal?: AbortSignal, unblockMode: PlayUnblockMode = 'auto', offline?: 'v1') =>
     authed<PlaySource>(path(p.playUrl, { id }), { query: { level, unblockMode, offline }, token, signal }),
-  lyric: (id: string, signal?: AbortSignal) => request<TrackLyric>(path(p.lyric, { id }), { signal }),
+  lyric: (id: string, signal?: AbortSignal, enrich = false) => request<TrackLyric>(path(p.lyric, { id }), { query: enrich ? { timing: 'words' } : undefined, signal }),
   similar: (id: string, signal?: AbortSignal) => request<SimilarTracks>(path(p.similar, { id }), { signal }),
   qualityOptions: (id: string, token?: string | null) =>
     authed<TrackQualityAvailability>(path(p.qualityOptions, { id }), { token }),

@@ -81,7 +81,7 @@ export class LocalLibrary {
       (playing, position, duration, buffering) => this.session.update(playing, position, duration, buffering),
       () => this.session.update(false, 0, 0));
     this.player.setVolume(this.requestedVolume);
-    this.player.play();
+    this.play();
   }
 
   configure(address: string): void { this.saveAddress(address); }
@@ -90,8 +90,17 @@ export class LocalLibrary {
     this.requestedVolume = Math.max(0, Math.min(1, volume));
     this.player?.setVolume(this.requestedVolume);
   }
-  play(): void { this.player?.play(); }
-  pause(): void { this.player?.pause(); }
+  private playRevision: number = 0;
+  play(): void {
+    const player = this.player;
+    const revision = ++this.playRevision;
+    const mobile = this.session.mobile;
+    if (!mobile) { player?.play(); return; }
+    mobile.prepare().then(() => {
+      if (!this.closed && player === this.player && revision === this.playRevision) player?.play();
+    });
+  }
+  pause(): void { this.playRevision++; this.player?.pause(); }
   seek(seconds: number): void {
     if (Number.isFinite(seconds) && seconds >= 0) this.player?.seek(seconds);
   }

@@ -66,6 +66,120 @@ public class ShellInstrumentedTest {
         } finally { press.recycle(); release.recycle(); }
     }
 
+    private android.view.accessibility.AccessibilityNodeInfo findInWindows(String label) {
+        for (android.view.accessibility.AccessibilityWindowInfo window : instrumentation.getUiAutomation().getWindows()) {
+            android.view.accessibility.AccessibilityNodeInfo root = window.getRoot();
+            if (root == null) continue;
+            android.view.accessibility.AccessibilityNodeInfo match = findLabel(root, label);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private android.view.accessibility.AccessibilityNodeInfo findLabel(android.view.accessibility.AccessibilityNodeInfo node, String label) {
+        if (node == null) return null;
+        if (label.contentEquals(node.getText() == null ? "" : node.getText()) ||
+                label.contentEquals(node.getContentDescription() == null ? "" : node.getContentDescription())) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            android.view.accessibility.AccessibilityNodeInfo match = findLabel(node.getChild(i), label);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private void awaitWindow(String label) throws Exception {
+        for (int i = 0; i < 80; i++) {
+            if (findInWindows(label) != null) return;
+            Thread.sleep(125);
+        }
+        StringBuilder visible = new StringBuilder();
+        for (android.view.accessibility.AccessibilityWindowInfo window : instrumentation.getUiAutomation().getWindows())
+            collectLabels(window.getRoot(), visible);
+        fail("Missing visible window control: " + label + " in " + visible);
+    }
+
+    private void collectLabels(android.view.accessibility.AccessibilityNodeInfo node, StringBuilder visible) {
+        if (node == null || visible.length() > 1200) return;
+        if (node.getText() != null) visible.append(node.getText()).append(' ');
+        if (node.getContentDescription() != null) visible.append(node.getContentDescription()).append(' ');
+        for (int i = 0; i < node.getChildCount(); i++) collectLabels(node.getChild(i), visible);
+    }
+
+    private void dragControl(String label, boolean vertical) throws Exception {
+        awaitWindow(label);
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        findInWindows(label).getBoundsInScreen(bounds);
+        float x = bounds.centerX(), y = bounds.centerY();
+        long start = android.os.SystemClock.uptimeMillis();
+        for (int i = 0; i <= 6; i++) {
+            float dx = vertical ? 0 : -bounds.width() * 0.42f * i / 6;
+            float dy = vertical ? 96f * i / 6 : 0;
+            int action = i == 0 ? android.view.MotionEvent.ACTION_DOWN : i == 6 ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_MOVE;
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x + dx, y + dy, 0);
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            try { instrumentation.getUiAutomation().injectInputEvent(event, true); } finally { event.recycle(); }
+            Thread.sleep(30);
+        }
+    }
+
+    @Test public void mixedPlaybackAndLyricWindowOverOtherApp() throws Exception {
+        android.accessibilityservice.AccessibilityServiceInfo info = instrumentation.getUiAutomation().getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        instrumentation.getUiAutomation().setServiceInfo(info);
+        String pkg = activity.getPackageName();
+        try (android.os.ParcelFileDescriptor descriptor = instrumentation.getUiAutomation().executeShellCommand("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
+             java.io.InputStream shell = new android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor)) { while (shell.read() != -1) {} }
+        instrumentation.runOnMainSync(() -> web.loadDataWithBaseURL(NavigationPolicy.HOME,
+                "<!doctype html><title>Mix fixture</title><div class='form'><div aria-label='动画'></div></div>", "text/html", "utf-8", null));
+        awaitJs("document.title==='Mix fixture' && !!document.querySelector('[aria-label=\"与其他应用同时播放\"]')");
+        js("document.querySelector('[aria-label=\"与其他应用同时播放\"]').click();document.querySelector('[aria-label=\"桌面歌词\"]').click()");
+        awaitJs("document.querySelector('[aria-label=\"桌面歌词\"]').getAttribute('aria-checked')==='true'");
+        js("window.clip=new Audio('data:audio/wav;base64," + pcmClip() + "');clip.loop=true;clip.miningTransportOwner=true;"
+                + "navigator.mediaSession.metadata=new MediaMetadata({title:'Floating fixture'});"
+                + "navigator.mediaSession.setActionHandler('play',()=>clip.play());navigator.mediaSession.setActionHandler('pause',()=>clip.pause());"
+                + "navigator.mediaSession.setActionHandler('nexttrack',()=>window.didSkip=true);void clip.play()");
+        awaitJs("clip.currentTime>0");
+        Intent other = new Intent().setClassName(instrumentation.getContext().getPackageName(), CompetingAudioActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            activity.startActivity(other);
+            awaitWindow("Other app is playing");
+            awaitWindow("Floating fixture");
+            assertEquals("false", js("clip.paused"));
+            String before = js("clip.currentTime");
+            Thread.sleep(600);
+            assertNotEquals(before, js("clip.currentTime"));
+            awaitWindow("暂停");
+            findInWindows("暂停").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            awaitJs("clip.paused");
+            awaitWindow("播放");
+            findInWindows("播放").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            awaitJs("!clip.paused");
+            awaitWindow("下一首");
+            findInWindows("下一首").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            awaitJs("window.didSkip===true");
+            dragControl("背景不透明度", false);
+            android.content.SharedPreferences prefs = activity.getSharedPreferences("mobile-playback", 0);
+            assertTrue("background opacity updated", prefs.getInt("opacity", 70) < 50);
+            dragControl("移动歌词", true);
+            assertTrue("moved position persisted", prefs.contains("y"));
+            awaitWindow("锁定");
+            findInWindows("锁定").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            awaitJs("document.querySelector('[aria-label=\"锁定歌词位置\"]').getAttribute('aria-checked')==='true'");
+            activity.startActivity(new Intent(activity, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+            awaitJs("!document.hidden");
+            js("document.querySelector('[aria-label=\"与其他应用同时播放\"]').click()");
+            awaitJs("document.querySelector('[aria-label=\"与其他应用同时播放\"]').getAttribute('aria-checked')==='false'");
+            awaitJs("!clip.paused && clip.readyState>=3");
+            other.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            activity.startActivity(other);
+            awaitWindow("Other app is playing");
+            awaitJs("clip.paused");
+        } finally {
+            instrumentation.runOnMainSync(() -> activity.getSharedPreferences("mobile-playback", 0).edit().clear().commit());
+        }
+    }
+
     @Test public void mediaSessionControlsBackgroundAudio() throws Exception {
         instrumentation.runOnMainSync(() -> web.loadDataWithBaseURL(NavigationPolicy.HOME,
                 "<!doctype html><title>Media fixture</title>", "text/html", "utf-8", null));
@@ -134,6 +248,7 @@ public class ShellInstrumentedTest {
         wav.putInt(0x46464952).putInt(36 + samples).putInt(0x45564157).putInt(0x20746d66)
                 .putInt(16).putShort((short) 1).putShort((short) 1).putInt(8000).putInt(8000)
                 .putShort((short) 1).putShort((short) 8).putInt(0x61746164).putInt(samples);
+        for (int i = 0; i < samples; i++) wav.put((byte)(128 + 32 * Math.sin(i * Math.PI * 2 * 220 / 8000)));
         return android.util.Base64.encodeToString(wav.array(), android.util.Base64.NO_WRAP);
     }
 
@@ -243,7 +358,7 @@ public class ShellInstrumentedTest {
             if ("true".equals(js(condition))) return;
             Thread.sleep(100);
         }
-        fail(condition);
+        fail(condition + " (page " + js("JSON.stringify([document.title,location.origin,!!window.MiningAndroid,!!window.__miningAndroidShell,!!window.miningMobileInstalled,!!document.querySelector('[data-mobile-playback-settings]')])") + ")");
     }
 
     @Test public void nativePolicyBlocksAutofillAndBrowserUiBeforeNavigation() {

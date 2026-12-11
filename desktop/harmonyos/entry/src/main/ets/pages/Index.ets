@@ -1,7 +1,8 @@
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { PlaybackLog } from '../player/PlaybackLog';
 import { common } from '@kit.AbilityKit';
-import { url } from '@kit.ArkTS';
+import { MobilePlayback } from '../player/MobilePlayback';
+import { util, url } from '@kit.ArkTS';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { webview } from '@kit.ArkWeb';
@@ -196,6 +197,8 @@ struct MusicSurface {
   registerBack: (callback: () => boolean) => void = () => {};
   private controller: webview.WebviewController = new webview.WebviewController();
   private session?: SystemSession;
+  private mobile?: MobilePlayback;
+  private settingsScript: string = '';
   private library?: LocalLibrary;
   private mediaSessionPolicy: AppMediaSession = new AppMediaSession();
   private attached: boolean = false;
@@ -206,6 +209,11 @@ struct MusicSurface {
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
     this.session = SystemSession.forSurface(context, this.controller, this.site === OFFLINE_ORIGIN, this.cold);
+    if (!this.site || this.site === OFFLINE_ORIGIN) {
+      this.mobile = new MobilePlayback(context, this.controller);
+      this.session.mobile = this.mobile;
+      this.settingsScript = util.TextDecoder.create('utf-8').decodeWithStream(context.resourceManager.getRawFileContentSync('mobile-settings.js'));
+    }
     if (this.site === OFFLINE_ORIGIN && this.files && this.service) {
       this.media = new OfflineMedia(this.site, this.files);
       this.channel = new OfflineChannel(this.controller, this.service, this.media, this.cold, this.reconnect);
@@ -247,6 +255,7 @@ struct MusicSurface {
             methodList: ['refresh', 'importFiles', 'select', 'play', 'pause', 'seek', 'setVolume', 'configure'], controller: this.controller })
           .onControllerAttached(() => {
             this.attached = true;
+            this.registerMobile();
             this.controller.registerJavaScriptProxy(this.bars, 'recordStoreBars', ['setDarkTheme', 'getInsets']);
           })
           .onLoadIntercept((event: OnLoadInterceptEvent) => {
@@ -281,6 +290,7 @@ struct MusicSurface {
           })
           .onControllerAttached(() => {
             this.attached = true;
+            this.registerMobile();
             if (this.session) this.controller.registerJavaScriptProxy(this.session, 'recordStoreMedia',
               ['metadataChanged', 'webPlayback', 'beginPreparation', 'finishPreparation']);
           })
@@ -308,8 +318,18 @@ struct MusicSurface {
     }.width('100%').layoutWeight(1)
   }
 
+  private registerMobile(): void {
+    if (!this.mobile) return;
+    if (this.site) {
+      const domain = this.cold ? 'offline.invalid' : new url.URL(this.site).hostname;
+      const permission = '{"javascriptProxyPermission":{"urlPermissionList":[{"scheme":"https","host":' + JSON.stringify(domain) + ',"port":"443","path":""}]}}';
+      this.controller.registerJavaScriptProxy(this.mobile, 'recordStoreMobile', ['option'], ['prepare'], permission);
+    } else this.controller.registerJavaScriptProxy(this.mobile, 'recordStoreMobile', ['option'], ['prepare']);
+  }
+
   private installLayout(): void {
     if (!this.attached) return;
+    if (this.settingsScript) this.controller.runJavaScript(this.settingsScript).catch(() => {});
     this.controller.runJavaScript(INSTALL_LAYOUT).catch(() => console.warn('页面外观初始化失败'));
   }
 

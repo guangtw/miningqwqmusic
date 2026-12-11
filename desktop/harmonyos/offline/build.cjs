@@ -54,6 +54,7 @@ async function bundlePage(entry, styles, mediaSource) {
   fs.writeFileSync(output, html);
 }
 async function build() {
+  require('node:child_process').execFileSync(process.execPath, [path.join(web, 'desktop/mobile/build.cjs'), 'harmony', path.join(app, 'entry/src/main/resources/rawfile')], { stdio: 'inherit' });
   const raw = path.join(app, 'entry/src/main/resources/rawfile');
   fs.mkdirSync(raw, { recursive: true });
   for (const oldAsset of ['mining_kernels.bin', 'mining_kernels_notice.txt']) {

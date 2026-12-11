@@ -6,7 +6,7 @@ import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
 import { useBakedArt } from '../lib/bakedArt';
-import { activeLineIndex, canUseWordTiming, displayLines, isUnsynced, splitCredits } from '../lib/lrc';
+import { activeLineIndex, canUseWordTiming, displayLines, fillUntimedLines, isUnsynced, splitCredits } from '../lib/lrc';
 import { tweenScroll, useFrame, useMedia } from '../lib/motion';
 import { heartStore, startHeartbeat, stopHeartbeat } from '../lib/heartMode';
 import { getSettings, motionEnabled, subscribeSettings } from '../lib/settings';
@@ -129,7 +129,10 @@ export function NowPlaying() {
   const peek = narrow && !focus;
 
   // 开头的作词、作曲等署名拆出来，放在歌名下面；歌词里只留唱的部分
-  const { credits, lines } = useMemo(() => splitCredits(displayLines(lyric, allowWords)), [lyric, allowWords]);
+  const { credits, lines } = useMemo(() => {
+    const split = splitCredits(displayLines(lyric, allowWords));
+    return { ...split, lines: allowWords ? fillUntimedLines(split.lines) : split.lines };
+  }, [lyric, allowWords]);
   const unsynced = isUnsynced(lines);
   const [active, setActive] = useState(-1);
   const listRef = useRef<HTMLDivElement>(null);

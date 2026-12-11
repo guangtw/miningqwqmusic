@@ -2,6 +2,7 @@ import type { LyricLine, PlaySource, TrackLyric } from '../api/types';
 
 export interface DisplayLine extends LyricLine {
   translation?: string;
+  estimated?: boolean;
 }
 
 /** 把 BFF 返回的原文和译文按时间对齐成一行一组，空行去掉 */
@@ -82,6 +83,38 @@ export function lineProgress(lines: LyricLine[], i: number, timeMs: number): num
   const sung = [...line.text].length * 290 + 500;
   const span = Math.max(400, Math.min(next - line.timeMs, sung));
   return Math.min(1, Math.max(0, (timeMs - line.timeMs) / span));
+}
+
+// Estimate untimed lines using the surrounding sung-unit rate. Leave the API's source words intact.
+export function fillUntimedLines(lines: DisplayLine[]): DisplayLine[] {
+  if (isUnsynced(lines)) return lines;
+  const units = lines.map(line => line.text.match(/[\p{Script=Latin}\p{M}\d]+(?:['’][\p{Script=Latin}\p{M}]+)*|[^\s\p{P}\p{S}]|[\s\p{P}\p{S}]+/gu) ?? []);
+  const weights = units.map(parts => parts.map(part => {
+    if (/^[\s\p{P}\p{S}]+$/u.test(part)) return 0;
+    if (/^\p{Script=Latin}/u.test(part)) return Math.max(1, part.match(/[aeiouy]+/gi)?.length ?? 1);
+    return 1;
+  }));
+  const counts = weights.map(row => row.reduce((a, b) => a + b, 0));
+  return lines.map((line, index) => {
+    if (line.words?.length || !counts[index] || (index > 0 && line.timeMs <= lines[index - 1].timeMs)) return line;
+    const rates: number[] = [];
+    for (let i = Math.max(0, index - 4); i < Math.min(index + 5, lines.length - 1); i++) {
+      const rate = (lines[i + 1].timeMs - lines[i].timeMs) / counts[i];
+      if (rate >= 90 && rate <= 750) rates.push(rate);
+    }
+    rates.sort((a, b) => a - b);
+    const beat = rates[Math.floor(rates.length / 2)] ?? 300;
+    const next = lines[index + 1]?.timeMs ?? Infinity;
+    if (next <= line.timeMs) return line;
+    const span = Math.min(next - line.timeMs, Math.max(400, beat * counts[index] * 1.25));
+    let weight = 0;
+    const words = units[index].map((text, i) => {
+      const startMs = line.timeMs + Math.round(span * weight / counts[index]);
+      weight += weights[index][i];
+      return { text, startMs, endMs: line.timeMs + Math.round(span * weight / counts[index]) };
+    });
+    return { ...line, estimated: true, words };
+  });
 }
 
 /** 源文件里的一个词段已唱过多少。零时长标点在标记时刻亮起。 */

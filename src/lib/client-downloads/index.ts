@@ -1,6 +1,7 @@
+import type { ClientDownloads } from '@/src/types/client-downloads';
 import catalog from './catalog.json';
 
-export function getClientDownloads() {
+export function getClientDownloads(): ClientDownloads {
   return {
     schemaVersion: catalog.schemaVersion,
     platforms: catalog.platforms.map((platform) => ({

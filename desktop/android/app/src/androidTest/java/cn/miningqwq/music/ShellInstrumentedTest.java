@@ -81,8 +81,11 @@ public class ShellInstrumentedTest {
 
     private android.view.accessibility.AccessibilityNodeInfo findLabel(android.view.accessibility.AccessibilityNodeInfo node, String label) {
         if (node == null) return null;
-        if (label.contentEquals(node.getText() == null ? "" : node.getText()) ||
-                label.contentEquals(node.getContentDescription() == null ? "" : node.getContentDescription())) return node;
+        String text = node.getText() == null ? "" : node.getText().toString();
+        String description = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
+        if (label.equals(text) || label.equals(description)) return node;
+        // Some WebView versions include the current range value before its label.
+        if ("背景不透明度".equals(label) && (description.endsWith(", " + label) || text.endsWith(", " + label))) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             android.view.accessibility.AccessibilityNodeInfo match = findLabel(node.getChild(i), label);
             if (match != null) return match;

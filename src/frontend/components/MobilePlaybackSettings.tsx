@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-interface Options { mix: boolean; lyrics: boolean; supported: boolean; locked: boolean; error?: string }
+interface Options { mix: boolean; lyrics: boolean; supported: boolean; locked: boolean; backgroundRestricted?: boolean; error?: string }
 export function mobileOption(action: string, enabled = false) {
   window.dispatchEvent(new CustomEvent('mining-mobile-option', { detail: { action, enabled } }));
 }
@@ -26,5 +26,9 @@ export function MobilePlaybackSettings() {
       </div></div>;
     })}
     {options.error && <p className="help" role="status">{options.error}</p>}
+    {options.backgroundRestricted && (options.mix || options.lyrics) && <div className="field">
+      <span className="help">系统已限制后台运行，息屏后音乐可能中断。</span>
+      <div><button type="button" className="btn" onClick={() => mobileOption('appSettings')}>打开系统应用设置</button></div>
+    </div>}
   </>}</div>;
 }

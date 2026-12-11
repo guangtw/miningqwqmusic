@@ -67,6 +67,9 @@ public class ShellInstrumentedTest {
     }
 
     private android.view.accessibility.AccessibilityNodeInfo findInWindows(String label) {
+        // The overlay has its own WebView window. Newer Android can keep a stale
+        // accessibility tree even after the compositor has painted a new button.
+        if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.getUiAutomation().clearCache();
         for (android.view.accessibility.AccessibilityWindowInfo window : instrumentation.getUiAutomation().getWindows()) {
             android.view.accessibility.AccessibilityNodeInfo root = window.getRoot();
             if (root == null) continue;
@@ -122,16 +125,84 @@ public class ShellInstrumentedTest {
         }
     }
 
-    @Test public void mixedPlaybackAndLyricWindowOverOtherApp() throws Exception {
+    private void observeInteractiveWindows() {
         android.accessibilityservice.AccessibilityServiceInfo info = instrumentation.getUiAutomation().getServiceInfo();
         info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
         instrumentation.getUiAutomation().setServiceInfo(info);
-        String pkg = activity.getPackageName();
-        try (android.os.ParcelFileDescriptor descriptor = instrumentation.getUiAutomation().executeShellCommand("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
-             java.io.InputStream shell = new android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor)) { while (shell.read() != -1) {} }
-        instrumentation.runOnMainSync(() -> web.loadDataWithBaseURL(NavigationPolicy.HOME,
-                "<!doctype html><title>Mix fixture</title><div class='form'><div aria-label='动画'></div></div>", "text/html", "utf-8", null));
+    }
+
+    private void openMixFixture() throws Exception {
+        String url = NavigationPolicy.ORIGIN + "/__test/mobile-playback";
+        String html = "<!doctype html><title>Mix fixture</title><div class='form'><div aria-label='动画'></div></div>";
+        CountDownLatch loaded = new CountDownLatch(1);
+        instrumentation.runOnMainSync(() -> {
+            web.stopLoading();
+            web.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, android.webkit.WebResourceRequest request) {
+                    if (!url.equals(request.getUrl().toString())) return null;
+                    return new android.webkit.WebResourceResponse("text/html", "utf-8",
+                            new java.io.ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                }
+                @Override public void onPageFinished(WebView view, String pageUrl) {
+                    activity.navigationFinished(pageUrl);
+                    if (url.equals(pageUrl)) loaded.countDown();
+                }
+            });
+            web.loadUrl(url);
+        });
+        assertTrue("Local fixture did not load", loaded.await(30, TimeUnit.SECONDS));
         awaitJs("document.title==='Mix fixture' && !!document.querySelector('[aria-label=\"与其他应用同时播放\"]')");
+    }
+
+    private void tapWindowControl(String label) throws Exception {
+        awaitWindow(label);
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        findInWindows(label).getBoundsInScreen(bounds);
+        long down = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                    action, bounds.centerX(), bounds.centerY(), 0);
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            try { instrumentation.getUiAutomation().injectInputEvent(event, true); } finally { event.recycle(); }
+        }
+    }
+
+    @Test public void mixedPlaybackWithoutOverlayPermission() throws Exception {
+        observeInteractiveWindows();
+        String pkg = activity.getPackageName();
+        shellCommand("appops set " + pkg + " SYSTEM_ALERT_WINDOW default");
+        assertFalse(android.provider.Settings.canDrawOverlays(activity));
+        try {
+            openMixFixture();
+            js("document.querySelector('[aria-label=\"与其他应用同时播放\"]').click()");
+            awaitJs("document.querySelector('[aria-label=\"与其他应用同时播放\"]').getAttribute('aria-checked')==='true'");
+            js("window.clip=new Audio('data:audio/wav;base64," + pcmClip() + "');clip.miningTransportOwner=true;"
+                    + "navigator.mediaSession.metadata=new MediaMetadata({title:'Audio only'});void clip.play()");
+            awaitJs("clip.currentTime>0");
+            activity.startActivity(new Intent().setClassName(instrumentation.getContext().getPackageName(), CompetingAudioActivity.class.getName())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            awaitWindow("Other app is playing");
+            awaitJs("document.hidden && !clip.paused");
+            double backgroundTime = Double.parseDouble(js("clip.currentTime"));
+            awaitJs("clip.currentTime>" + (backgroundTime + 1));
+            shellCommand("input keyevent KEYCODE_SLEEP");
+            try {
+                double screenOffTime = Double.parseDouble(js("clip.currentTime"));
+                awaitJs("!clip.paused && clip.currentTime>" + (screenOffTime + 3));
+            } finally {
+                shellCommand("input keyevent KEYCODE_WAKEUP");
+                shellCommand("wm dismiss-keyguard");
+            }
+        } finally {
+            instrumentation.runOnMainSync(() -> activity.getSharedPreferences("mobile-playback", 0).edit().clear().commit());
+        }
+    }
+
+    @Test public void mixedPlaybackAndLyricWindowOverOtherApp() throws Exception {
+        observeInteractiveWindows();
+        String pkg = activity.getPackageName();
+        shellCommand("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
+        openMixFixture();
         js("document.querySelector('[aria-label=\"与其他应用同时播放\"]').click();document.querySelector('[aria-label=\"桌面歌词\"]').click()");
         awaitJs("document.querySelector('[aria-label=\"桌面歌词\"]').getAttribute('aria-checked')==='true'");
         js("window.clip=new Audio('data:audio/wav;base64," + pcmClip() + "');clip.loop=true;clip.miningTransportOwner=true;"
@@ -149,22 +220,18 @@ public class ShellInstrumentedTest {
             String before = js("clip.currentTime");
             Thread.sleep(600);
             assertNotEquals(before, js("clip.currentTime"));
-            awaitWindow("暂停");
-            findInWindows("暂停").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            tapWindowControl("暂停");
             awaitJs("clip.paused");
-            awaitWindow("播放");
-            findInWindows("播放").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            tapWindowControl("播放");
             awaitJs("!clip.paused");
-            awaitWindow("下一首");
-            findInWindows("下一首").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            tapWindowControl("下一首");
             awaitJs("window.didSkip===true");
             dragControl("背景不透明度", false);
             android.content.SharedPreferences prefs = activity.getSharedPreferences("mobile-playback", 0);
             assertTrue("background opacity updated", prefs.getInt("opacity", 70) < 50);
             dragControl("移动歌词", true);
             assertTrue("moved position persisted", prefs.contains("y"));
-            awaitWindow("锁定");
-            findInWindows("锁定").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            tapWindowControl("锁定");
             awaitJs("document.querySelector('[aria-label=\"锁定歌词位置\"]').getAttribute('aria-checked')==='true'");
             activity.startActivity(new Intent(activity, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
             awaitJs("!document.hidden");

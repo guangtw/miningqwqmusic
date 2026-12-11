@@ -69,6 +69,7 @@ final class MixedAudio {
     private void open(String source, String cookie) throws IOException {
         MediaPlayer current = new MediaPlayer();
         player = current;
+        current.setWakeMode(owner, android.os.PowerManager.PARTIAL_WAKE_LOCK);
         current.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
         current.setOnPreparedListener(p -> {

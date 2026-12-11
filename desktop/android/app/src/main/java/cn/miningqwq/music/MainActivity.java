@@ -365,6 +365,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == ClientUpdater.SOURCE_SETTINGS) { updater.returnedFromSettings(); return; }
+        if (request == MobileLyrics.OVERLAY_PERMISSION) { mobile.permissionReturned(); return; }
         if (request != FILE_REQUEST || fileCallback == null) return;
         Uri[] files = null;
         if (result == RESULT_OK && data != null) {

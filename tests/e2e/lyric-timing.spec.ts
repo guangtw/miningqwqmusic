@@ -139,11 +139,14 @@ test('classic lyrics hold through rests and follow both seeks on unequal repeate
   await expect(classic.getByRole('heading', { name: '晨光唱片' })).toBeVisible();
   await expect(active).toHaveText('逐行开始');
   await expect(classic.getByText('First verse')).toHaveCount(0);
-  await expect(active.locator(':scope > span')).toHaveCount(1);
+  await expect(active.locator(':scope > span')).toHaveText(['逐', '行', '开', '始']);
   await transport.getByRole('button', { name: '暂停' }).click();
   await expect.poll(() => page.evaluate(() => window.lyricMedia?.paused)).toBe(true);
   const at = await scrub(slider, 850);
-  await expect.poll(async () => (await percentages(active))[0]).toBeCloseTo(at / 1660 * 100, 0);
+  // This recording has only line times. Its four estimated syllables each span 375 ms.
+  await expect.poll(async () => (await percentages(active)).slice(0, 2)).toEqual([100, 100]);
+  await expect.poll(async () => (await percentages(active))[2]).toBeCloseTo((at - 750) / 375 * 100, 0);
+  await expect.poll(async () => (await percentages(active))[3]).toBe(0);
 });
 
 test('opening mid-song and seeking across verses place the current line on the first frame', async ({ page, isMobile }) => {

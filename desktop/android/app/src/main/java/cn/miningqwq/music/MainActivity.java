@@ -65,6 +65,8 @@ public final class MainActivity extends Activity {
     private PlaybackService playback;
     private MobileLyrics mobile;
     void mobileTransport(String action) { controls.send(action, 0); }
+    /** Keeps the lyric button beside the system media controls in step with the floating window. */
+    void lyricControlChanged() { if (playback != null && mobile != null) playback.lyricControl(mobile.notificationState()); }
     private MixedAudio mixedAudio;
     private JavaScriptReplyProxy optionsPage;
     void mobileState(JSONObject state) {
@@ -75,6 +77,7 @@ public final class MainActivity extends Activity {
     private JavaScriptReplyProxy mediaPage;
     private final PlaybackService.Commands controls = new PlaybackService.Commands() {
         @Override public void send(String action, long position) {
+            if (PlaybackService.LYRICS.equals(action)) { if (!destroyed) mobile.notificationAction(); return; }
             if (mediaPage != null && !destroyed) {
                 mediaPage.postMessage("{\"type\":\"media-command\",\"action\":" + JSONObject.quote(action)
                         + ",\"position\":" + position + "}");
@@ -85,6 +88,7 @@ public final class MainActivity extends Activity {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             playback = ((PlaybackService.LocalBinder) binder).service();
             playback.attach(controls);
+            lyricControlChanged();
             if (lastPlayback != null) playback.update(lastPlayback);
             if (lastArtwork != null) playback.artwork(lastArtwork);
         }

@@ -28,6 +28,7 @@ public final class PlaybackService extends Service {
 
     private static final String CHANNEL = "playback";
     private static final int CARD = 100;
+    static final String LYRICS = "lyrics";
     private static final long ACTIONS = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
             | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
             | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO;
@@ -41,6 +42,8 @@ public final class PlaybackService extends Service {
     private Commands commands;
     private boolean foreground, starting;
     private int state;
+    private long measured;
+    private String lyrics = "";
     MediaSession.Token sessionToken() { return session.getSessionToken(); }
     private final Runnable demote = () -> {
         if (foreground) stopForeground(STOP_FOREGROUND_DETACH);
@@ -62,6 +65,7 @@ public final class PlaybackService extends Service {
             @Override public void onSkipToPrevious() { command("previous", 0); }
             @Override public void onSkipToNext() { command("next", 0); }
             @Override public void onSeekTo(long position) { command("seek", Math.max(0, position)); }
+            @Override public void onCustomAction(String action, android.os.Bundle extras) { if (LYRICS.equals(action)) command(LYRICS, 0); }
         });
     }
 
@@ -104,8 +108,8 @@ public final class PlaybackService extends Service {
             case "buffering": state = PlaybackState.STATE_BUFFERING; break;
             default: state = PlaybackState.STATE_PAUSED;
         }
-        session.setPlaybackState(new PlaybackState.Builder().setActions(ACTIONS)
-                .setState(state, Math.max(0, track.optLong("position")), state == PlaybackState.STATE_PLAYING ? 1f : 0f).build());
+        measured = android.os.SystemClock.elapsedRealtime();
+        publishState();
         session.setActive(true);
         if (state != PlaybackState.STATE_PAUSED) {
             handler.removeCallbacks(demote);
@@ -122,6 +126,28 @@ public final class PlaybackService extends Service {
         }
         if ((foreground || state == PlaybackState.STATE_PAUSED) && (metadataChanged || previous != state))
             refreshCard();
+    }
+
+    /** Android 13+ draws its media controls from the session; older versions draw the notification's own buttons. */
+    private void publishState() {
+        PlaybackState.Builder next = new PlaybackState.Builder().setActions(ACTIONS)
+                .setState(state, Math.max(0, track.optLong("position")), state == PlaybackState.STATE_PLAYING ? 1f : 0f, measured);
+        if (!lyrics.isEmpty()) next.addCustomAction(new PlaybackState.CustomAction.Builder(LYRICS, lyricLabel(), lyricIcon()).build());
+        session.setPlaybackState(next.build());
+    }
+
+    void lyricControl(String value) {
+        if (lyrics.equals(value)) return;
+        lyrics = value;
+        if (track == null) return;
+        publishState();
+        if (foreground || state == PlaybackState.STATE_PAUSED) refreshCard();
+    }
+    private String lyricLabel() {
+        return "locked".equals(lyrics) ? "解锁桌面歌词" : "on".equals(lyrics) ? "关闭桌面歌词" : "打开桌面歌词";
+    }
+    private int lyricIcon() {
+        return "locked".equals(lyrics) ? R.drawable.ic_lyrics_unlock : "on".equals(lyrics) ? R.drawable.ic_lyrics_on : R.drawable.ic_lyrics_off;
     }
 
     void artwork(JSONObject message) {
@@ -180,7 +206,7 @@ public final class PlaybackService extends Service {
 
     private Notification card() {
         boolean paused = state == PlaybackState.STATE_PAUSED;
-        return new Notification.Builder(this, CHANNEL)
+        Notification.Builder card = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle(track == null ? "音乐播放" : track.optString("title"))
                 .setContentText(subtitle())
@@ -191,7 +217,9 @@ public final class PlaybackService extends Service {
                 .addAction(button(android.R.drawable.ic_media_previous, "上一首", "previous"))
                 .addAction(paused ? button(android.R.drawable.ic_media_play, "播放", "play")
                         : button(android.R.drawable.ic_media_pause, "暂停", "pause"))
-                .addAction(button(android.R.drawable.ic_media_next, "下一首", "next")).build();
+                .addAction(button(android.R.drawable.ic_media_next, "下一首", "next"));
+        if (!lyrics.isEmpty()) card.addAction(button(lyricIcon(), lyricLabel(), LYRICS));
+        return card.build();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {

@@ -38,6 +38,7 @@ interface MiningSource extends Pick<PlaySource, 'resolvedVia' | 'catalogFileMatc
   renderVersion: string;
   growing?: boolean;
   seekPreparation?: boolean;
+  bufferPreparation?: boolean;
   expiresAt?: string;
   audience?: 'public' | 'playback-authorized';
 }

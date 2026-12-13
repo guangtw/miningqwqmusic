@@ -46,6 +46,26 @@ afterEach(async () => {
   vi.resetAllMocks();
 });
 
+it('only releases the owner\'s startup wait when the continuous render has enough data', async () => {
+  let advance!: (pcm: Buffer) => Promise<void>;
+  const original = render.getMockImplementation()!;
+  render.mockImplementationOnce(async (...args) => {
+    advance = args[5];
+    return original(...args);
+  });
+  const { name } = await prepare('87004');
+  const probe = (token: string) => miningAudio(new Request('https://echo.invalid/audio?buffer=1', {
+    method: 'HEAD', headers: { cookie: 'mqm_refresh_token=' + token }
+  }), '87004', name);
+  expect((await probe('other')).status).toBe(404);
+  await advance(Buffer.alloc(28800));
+  const result = probe('listener');
+  await advance(Buffer.alloc(288000 * 3));
+  const ready = await result;
+  expect(ready.status).toBe(204);
+  expect(ready.headers.get('x-mining-rendered-frames')).toBe('148800');
+});
+
 it('serves a bounded decoder probe before FLAC completion, without exposing the URL to another listener', async () => {
   const { name } = await prepare('87001');
   expect((await miningAudio(request('other'), '87001', name)).status).toBe(404);

@@ -332,7 +332,7 @@ async function waitForRenderedPosition(url: string, ms: number, duration: number
     const timer = setTimeout(cancel, 15000);
     let response: Response;
     try {
-      response = await fetch(url + '?seekFrame=' + frame, {
+      response = await fetch(url + (ms === 0 ? '?buffer=1' : '?seekFrame=' + frame), {
         method: 'HEAD', credentials: 'same-origin', cache: 'no-store', signal: request.signal,
       });
     } catch (error) {
@@ -702,7 +702,6 @@ async function resolveAndPlay(
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
     const cold = mining && 'growing' in src && src.growing === true && sessionFlac.test(src.url);
-    const bufferDeadline = performance.now() + 7000;
     const needsResume = pendingLoad.position > 0;
     let mediaUrl = '';
     while (pendingLoad) {
@@ -719,19 +718,29 @@ async function resolveAndPlay(
           if (cold && target > 0 && 'seekPreparation' in src && src.seekPreparation) {
             await waitForRenderedPosition(src.url, target, src.durationMs!, seeking);
           }
+          const bufferDeadline = performance.now() + 7000;
           const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && legacyHarmonyTransport()));
           const url = indexed ? seekableUrl(src) : src.url;
-          if (url !== mediaUrl) {
-            await waitForMedia(audio, url, seeking, indexed && target > 0);
-            mediaUrl = url;
-          }
-          if (client === 'windows' && target === 0 && intendedPlaying && sessionFlac.test(src.url)) {
-            await bufferWindowsMining(audio, seeking, bufferDeadline);
-          }
+          const preload = async () => {
+            if (url !== mediaUrl) {
+              await waitForMedia(audio, url, seeking, indexed && target > 0);
+              mediaUrl = url;
+            }
+            if (client === 'windows' && target === 0 && intendedPlaying && sessionFlac.test(src.url)) {
+              await bufferWindowsMining(audio, seeking, bufferDeadline);
+            }
+          };
+          // WebView2 may stop preloading before the upstream deficit is
+          // covered. Let the cloud build the rest while the decoder primes.
+          const reserve = cold && target === 0 && intendedPlaying && 'bufferPreparation' in src && src.bufferPreparation;
+          await Promise.all([preload(), reserve && waitForRenderedPosition(src.url, 0, src.durationMs!, seeking)]);
         }
         if (mining || audio.readyState !== undefined && needsResume) await alignDecoder(audio, target, seeking);
       } catch (error) {
-        if (!revision.signal.aborted || signal.aborted) throw error;
+        if (!revision.signal.aborted || signal.aborted) {
+          revision.abort();
+          throw error;
+        }
       } finally {
         signal.removeEventListener('abort', cancelSeek);
       }

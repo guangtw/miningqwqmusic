@@ -94,6 +94,46 @@ it('warms just the next sequential source near the end and aborts the hint on a 
   expect(audio().src).toBe(sessionUrl('102'));
 });
 
+it('holds Windows playback beyond the local deadline until the cloud has sufficient audio', async () => {
+  vi.stubGlobal('chrome', { webview: {} });
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id), bufferPreparation: true }));
+  let release!: (r: Response) => void;
+  const send = vi.fn(async () => new Promise<Response>(resolve => { release = resolve; }));
+  vi.stubGlobal('fetch', send);
+  await start('mining', true);
+  await vi.advanceTimersByTimeAsync(9000);
+  expect(send).toHaveBeenCalledWith(sessionUrl('101') + '?buffer=1', expect.objectContaining({ method: 'HEAD' }));
+  expect(audio().paused).toBe(true);
+  release(new Response(null, { status: 204 }));
+  await settle();
+  expect(audio().paused).toBe(false);
+});
+
+it('cancels a slow cloud reserve on skip without playing the previous decoder', async () => {
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementationOnce(async id => ({ ...await source(id), bufferPreparation: true }));
+  let active!: AbortSignal;
+  const send = vi.fn(async (_url: string, init: RequestInit) => {
+    active = init.signal!;
+    if (send.mock.calls.length === 1) return new Response(null, {
+      status: 202, headers: { 'X-Mining-Rendered-Frames': '12000' },
+    });
+    return new Promise<Response>((_, reject) => active.addEventListener('abort', () => reject(active.reason)));
+  });
+  vi.stubGlobal('fetch', send);
+  const player = await start('mining', true);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(audio().paused).toBe(true);
+  player.next();
+  await settle();
+  expect(active.aborted).toBe(true);
+  expect(audio().src).toBe(sessionUrl('102'));
+  expect(audio().paused).toBe(false);
+});
+
 it.each(['fast', 'slow', 'idle'])('adapts Windows Mining startup to a %s preload', async speed => {
   vi.stubGlobal('chrome', { webview: {} });
   mockSession();

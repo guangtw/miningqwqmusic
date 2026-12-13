@@ -251,6 +251,13 @@ export async function miningAudio(request: Request, id: string, name: string) {
     retentionSignal?.throwIfAborted();
     if (Date.now() >= asset.deadline()) throw unavailable();
     const seekFrame = new URL(request.url).searchParams.get("seekFrame");
+    if (new URL(request.url).searchParams.get("buffer") === "1") {
+      if (!sessionAudio || match[3] !== "flac" || request.method !== "HEAD" || seekFrame !== null || !("prepareBuffer" in asset)) throw unavailable();
+      const { ready, frames } = await asset.prepareBuffer();
+      if (Date.now() >= asset.deadline()) throw unavailable();
+      headers.set("X-Mining-Rendered-Frames", String(frames));
+      return new Response(null, { status: ready ? 204 : 202, headers });
+    }
     if (seekFrame !== null) {
       if (!sessionAudio || match[3] !== "flac" || request.method !== "HEAD" || !/^\d{1,9}$/.test(seekFrame) || !("prepareSeek" in asset)) throw unavailable();
       const frames = await asset.prepareSeek(Number(seekFrame));

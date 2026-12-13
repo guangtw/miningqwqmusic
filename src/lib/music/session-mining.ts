@@ -11,8 +11,9 @@ import { officialAudioHttpsUrl } from "./offline-audio";
 import { miningSessionCookie, miningSessionOwner, recentSessionSource, rememberSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
+import { resumableRecording } from "./mining-transfer";
 import { renderStream, renderSeekPcm, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
-import { MiningPlaybackDemand, MiningScheduler, renderPriority } from "./mining-scheduler";
+import { MiningBuffer, MiningPlaybackDemand, MiningScheduler, renderPriority } from "./mining-scheduler";
 
 const MAX_BYTES = 1200 * 1024 ** 2;
 const MAX_AGE = 20 * 60_000;
@@ -44,8 +45,11 @@ async function fetchService(url: string | URL, init: RequestInit) {
 async function fetchRecording(initial: string, signal: AbortSignal) {
   let address = initial;
   for (let hop = 0; hop < 4; hop++) {
-    const response = await fetchService(address, { redirect: "manual", cache: "no-store", signal });
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const response = await fetchService(address, { redirect: "manual", cache: "no-store", signal, headers: { "Accept-Encoding": "identity" } });
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      return resumableRecording(response, signal, (headers, active) =>
+        fetchService(address, { redirect: "error", cache: "no-store", signal: active, headers }));
+    }
     await response.body?.cancel();
     const location = response.headers.get("location");
     const next = location && mediaAddress(new URL(location, address).href);
@@ -98,6 +102,7 @@ class Job {
   waveFile?: FileHandle;
   waveWritten = 0;
   pcmBytes = 0;
+  readonly buffer = new MiningBuffer();
   reserved = 0;
   readers = 0;
   lastUsed = Date.now();
@@ -305,6 +310,7 @@ async function render(job: Job, url: string, maxBytes: number, reusedSource: boo
       job.waveWritten += bytes.length;
     }
     job.pcmBytes += bytes.length;
+    job.buffer.progress(Math.floor(job.pcmBytes / 6), Date.now());
     job.events.emit("progress");
   }, job.decodedFile ? {
     async write(bytes) {
@@ -376,7 +382,7 @@ async function resolveRecording(ticket: Ticket) {
     const timer = setInterval(() => {
       const now = Date.now();
       for (const t of worker.tickets) if (t.until <= now) drop(t);
-      if (now - worker.created > MAX_AGE || (!worker.done && now - worker.created > worker.frames / 48 + 120_000) ||
+      if (now - worker.created > MAX_AGE || (!worker.done && worker.buffer.stalled(now)) ||
           (worker.cacheUntil <= now && worker.bufferedUntil <= now && !worker.readers && ![...worker.tickets].some(t => t.waiters) && now - worker.lastUsed > 60_000)) dispose(worker);
     }, 1000);
     timer.unref();
@@ -416,7 +422,8 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     while (job.written <= job.audioStart) await once(job.events, "progress", { signal });
     job.lastUsed = Date.now();
     return { trackId: id, eq: true, audience: "playback-authorized", preview: false, frames: job.frames,
-      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, seekPreparation: true, renderVersion: "mining-session-flac-v1",
+      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, seekPreparation: true,
+      bufferPreparation: !job.done && !job.buffer.ready(job.frames, Date.now()), renderVersion: "mining-session-flac-v1",
       ...current.recording,
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
   } catch (error) {
@@ -486,6 +493,18 @@ export async function openSessionMining(request: Request, id: string, key: strin
   } };
   let deliveredEnd = 0;
   return { size: spool ? 44 + job.frames * 6 : pcm?.size ?? (job.done ? job.written : undefined),
+    async prepareBuffer() {
+      const timeout = AbortSignal.timeout(5000);
+      const wait = AbortSignal.any([signal, timeout]);
+      const ready = () => job.done || job.buffer.ready(job.frames, Date.now());
+      try {
+        while (!ready()) await once(job.events, "progress", { signal: wait });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!timeout.aborted) throw error;
+      }
+      return { ready: ready(), frames: Math.floor(job.pcmBytes / 6) };
+    },
     async prepareSeek(frame: number) {
       if (!Number.isSafeInteger(frame) || frame < 1 || frame > job.frames) throw unavailable();
       ticket.demand.openRange(44 + frame * 6, Date.now());

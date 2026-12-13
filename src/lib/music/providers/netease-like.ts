@@ -614,7 +614,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
 
   private toPlaySource(trackId: string, candidate: PlayCandidate, requestedLevel: string): ApiPlaySource {
     const { raw, data, resolvedVia, offline, catalogLevel, directCatalogLookup } = candidate;
-    // byfuns queries the requested catalog ID but can respond with just a URL.
+    // Direct catalog providers can respond with just a URL.
     // For that shape, require the exact, unique official lossless catalog size.
     const directLosslessMatch = directCatalogLookup && typeof asObject(raw).data === "string" &&
       data.id == null && (catalogLevel === "lossless" || catalogLevel === "hires");
@@ -954,19 +954,21 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     let level = !nativeEdition && unblockMode === "force_on"
       ? await this.resolveUnblockPlayLevel(trackId, requestedLevel) : requestedLevel;
     const mining = options?.forMining && !options.forOffline && requestedLevel === "hires";
-    const sources = this.config.unblockSources;
-    const firstMatch = mining && sources && sources.length >= 2 ? sources[0] : undefined;
-    let deferredRetry = false;
+    const sources = this.config.unblockSources ?? [];
+    // With three configured sources, the ordinary URL, catalog and each
+    // alternative together fit the five-attempt playback budget.
+    const miningSources = mining && sources.length >= 2 ? sources.slice(0, 3) : [];
+    let deferredRetry: string | undefined;
     let sourceError: unknown;
     const candidateRequest = async (path: string, query: Record<string, string | number | boolean>) => {
-      // Give the second configured provider a turn before repeating a slow failed lookup.
-      const defer = firstMatch && path === this.config.pathPlayUrlUnblock && query.source === firstMatch;
+      // Give every configured alternative a turn before repeating a failed lookup.
+      const defer = path === this.config.pathPlayUrlUnblock && miningSources.includes(String(query.source));
       try { return await this.request<AnyRecord>(path, query, undefined, false, defer ? 0 : undefined); }
       catch (error) {
         if (requestContext()?.signal?.aborted || (error instanceof Error && error.name === "AbortError") ||
           (error instanceof AppError && [2002, 2008, 2011].includes(error.code)) || unblockMode === "force_off") throw error;
         if (defer && this.config.retries > 0 && error instanceof AppError && error.retryable &&
-            (error.code === 2001 || error.code === 2005)) deferredRetry = true;
+            (error.code === 2001 || error.code === 2005)) deferredRetry ??= String(query.source);
         sourceError = error;
         return null;
       }
@@ -998,9 +1000,14 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       const raw = await candidateRequest(unblockPath, { id: trackId, level: tier, ...(source ? { source } : {}) });
       const data = await candidateData(raw);
       if (!this.hasPlayableUrl(data)) return null;
+      const extraCatalogSource = mining && source === "qijieya";
       const candidate: PlayCandidate = { raw, data, resolvedVia: "unblock",
-        ...(source === "byfuns" ? { directCatalogLookup: true as const } : {}) };
-      return await shouldRejectCandidate(candidate, source ? `match-${source}` : "match-default") ? null : candidate;
+        ...(source === "byfuns" || extraCatalogSource ? { directCatalogLookup: true as const } : {}) };
+      if (await shouldRejectCandidate(candidate, source ? `match-${source}` : "match-default")) return null;
+      // A bare URL from the extra provider carries no duration or trial flag.
+      // Require the exact size of a unique native catalog file before using it.
+      if (extraCatalogSource && !data.time && !candidate.catalogLevel) return null;
+      return candidate;
     };
     const bestOrdinaryTier = async () => {
       const { files } = await ensureTrackMetadata();
@@ -1067,7 +1074,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     });
 
     const usable = (candidate: PlayCandidate | null): candidate is PlayCandidate =>
-      candidate !== null && (!options?.forOffline || unblockMode !== "force_on" ||
+      candidate !== null && (!(mining || (options?.forOffline && unblockMode === "force_on")) ||
         !this.isRestrictedPlaySource(candidate.raw, candidate.data));
     if (!unblockPath || !shouldTryUnblock) {
       if (usable(bestCandidate)) {
@@ -1085,14 +1092,15 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
         ? [this.config.unblockSource]
         : [];
     // Never call the plugin's implicit "try every source" path before explicit sources.
-    const sourceCandidates = fallbackSources.slice(0, 2).filter(source => !directMatchFirst || source !== "byfuns");
+    const sourceCandidates = (miningSources.length ? miningSources : fallbackSources.slice(0, 2))
+      .filter(source => !directMatchFirst || source !== "byfuns");
 
     // The optional final slot is used only after a transient failure, and
     // never adds an attempt beyond the original retry or playback budget.
     function* candidates() {
       yield* sourceCandidates;
       const remaining = requestContext()?.budget.remaining ?? Infinity;
-      if (deferredRetry && firstMatch && remaining > (directMatchFirst ? 1 : 0)) yield firstMatch;
+      if (deferredRetry && remaining > (directMatchFirst ? 1 : 0)) yield deferredRetry;
     }
     for (const source of candidates()) {
       try {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createNeteaseLikeAdapterFromEnv, NeteaseLikeAdapter } from "@/src/lib/music/providers/netease-like";
 import { MusicRequestCoordinator } from "@/src/lib/music/request-coordinator";
+import { runMusicRequest } from "@/src/lib/music/request-context";
 
 function createAdapter(overrides?: Partial<ConstructorParameters<typeof NeteaseLikeAdapter>[0]>) {
   return new NeteaseLikeAdapter({
@@ -129,6 +130,45 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(result.url).toBe("https://cdn.test/full");
     expect(calls.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("source")).filter(Boolean))
       .toEqual(["byfuns", "unm", "byfuns"]);
+  });
+
+  it.each(["auto", "force_on"] as const)("Mining resolves a full third offer internally after previews in %s", async unblockMode => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm", "qijieya"], retries: 1 });
+    const preview = () => jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/trial", time: 28839 }] });
+    const calls = mockPlaySourceFetch([
+      ...(unblockMode === "auto" ? [preview()] : []), jsonResponse({}, 500), preview(),
+      jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/full", time: 240000 }] }),
+    ], { fee: 1 });
+    const result = await runMusicRequest(new Request("https://test.invalid/play-url"), () =>
+      adapter.getPlaySource("108485", { level: "hires", unblockMode, forMining: true }));
+    expect(result).toMatchObject({ preview: false, url: "https://cdn.test/full", durationMs: 240000 });
+    expect(calls.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("source")).filter(Boolean))
+      .toEqual(["byfuns", "unm", "qijieya"]);
+  });
+
+  it("never hands a preview to Mining even if every authorized candidate is short", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm", "qijieya"] });
+    const calls = mockPlaySourceFetch(Array.from({ length: 4 }, () =>
+      jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/trial", time: 28839 }] })), { fee: 1 });
+    await expect(adapter.getPlaySource("108485", { level: "hires", unblockMode: "auto", forMining: true }))
+      .rejects.toMatchObject({ code: 3002, retryable: true });
+    expect(calls).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([25291762, 4100000])("checks a URL-only final offer against the recording's catalog size (%i)", async bytes => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm", "qijieya"] });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "HEAD") return headResponse(bytes, "audio/flac");
+      if (url.pathname === "/song/detail") return jsonResponse({ songs: [
+        { id: 108485, dt: 225013, fee: 1, sq: { size: 25291762 } }] });
+      if (url.searchParams.get("source") === "qijieya") return jsonResponse({ data: "https://m1.music.126.net/test" });
+      return jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/trial", time: 28839 }] });
+    });
+    const resolving = adapter.getPlaySource("108485", { level: "hires", unblockMode: "auto", forMining: true });
+    if (bytes === 25291762) await expect(resolving).resolves.toMatchObject({
+      durationMs: 225013, preview: false, catalogFileMatch: true, level: "lossless" });
+    else await expect(resolving).rejects.toMatchObject({ code: 3002 });
   });
 
   it("overlaps Mining metadata with resolution but never continues to another provider after a global limit", async () => {

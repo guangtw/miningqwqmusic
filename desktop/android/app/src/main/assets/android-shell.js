@@ -59,14 +59,19 @@
   const lyricRequests = new Map();
   const playbackSources = new Map();
   const lyricPath = /^\/api\/music\/track\/([^/]+)\/lyric\/?$/;
+  // 译文按时间挂到原句上，桌面歌词的第二行直接可用。
+  function timedLines(data) {
+    const translations = new Map((data.translatedLines || []).map(line => [line.timeMs, line.text?.trim()]));
+    const lines = data.lines.filter(line => Number.isFinite(line.timeMs) && line.text?.trim()).map(line => {
+      const translation = translations.get(line.timeMs);
+      return translation && translation !== line.text.trim() ? { ...line, translation } : line;
+    }).sort((a, b) => a.timeMs - b.timeMs);
+    return lines.length > 1 && lines.every(line => line.timeMs === 0) ? [] : lines;
+  }
   function readTimeline(response, id) {
     if (!response.ok) return [];
-    return response.json().then(({ data }) => {
-      if (String(data?.trackId) !== id || !Array.isArray(data.lines)) return [];
-      const lines = data.lines.filter(line => Number.isFinite(line.timeMs) && line.text?.trim())
-        .sort((a, b) => a.timeMs - b.timeMs);
-      return lines.length > 1 && lines.every(line => line.timeMs === 0) ? [] : lines;
-    });
+    return response.json().then(({ data }) =>
+      String(data?.trackId) !== id || !Array.isArray(data.lines) ? [] : timedLines(data));
   }
   window.fetch = async (...args) => {
     const request = fetch(...args);
@@ -196,8 +201,7 @@
     }
     addEventListener('mining-lyric-timeline', ({ detail }) => {
       if (!active || !track || String(detail?.trackId) !== String(track.id) || !Array.isArray(detail.lines)) return;
-      timeline = detail.lines.filter(line => Number.isFinite(line.timeMs) && line.text?.trim()).sort((a, b) => a.timeMs - b.timeMs);
-      if (timeline.length > 1 && timeline.every(line => line.timeMs === 0)) timeline = [];
+      timeline = timedLines(detail);
       publish();
     });
     const syncLine = () => { if (lastIndex !== indexAtPosition() || lastLine !== lineAtPosition()) publish(); };
@@ -266,9 +270,10 @@
       const tools = window.miningLyricTools;
       const allowWords = window.miningAllowsLyricWords?.(id) ?? (resolved?.url === active.src &&
         tools?.canUseWordTiming({ ...resolved, duration: Math.round(active.duration * 1000) }, track?.durationMs));
-      const row = timeline[index];
-      const line = row && { text: lastLine, timeMs: row.timeMs, words: allowWords ? tools?.sourceWords?.(row) : undefined };
-      send({ type: 'playback', line, id: sequence, title: track?.name || meta?.title || '音乐播放',
+      const line = row => row && { text: row.text.trim().slice(0, 512), timeMs: row.timeMs,
+        words: allowWords ? tools?.sourceWords?.(row) : undefined, translation: row.translation?.slice(0, 512) };
+      // The floating window runs its own clock. Two lines ahead let it turn the line on time while this page is throttled.
+      send({ type: 'playback', line: line(timeline[index]), following: timeline.slice(index + 1, index + 3).map(line), id: sequence, title: track?.name || meta?.title || '音乐播放',
         artist: (track ? track.artists?.map(artist => artist.name).join(' / ') : meta?.artist) || '',
         album: (track ? track.album?.name : meta?.album) || '', lyric: lastLine,
         cover: url?.startsWith('https://') ? url : '', status,

@@ -84,8 +84,6 @@ public class ShellInstrumentedTest {
         String text = node.getText() == null ? "" : node.getText().toString();
         String description = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
         if (label.equals(text) || label.equals(description)) return node;
-        // Some WebView versions include the current range value before its label.
-        if ("背景不透明度".equals(label) && (description.endsWith(", " + label) || text.endsWith(", " + label))) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             android.view.accessibility.AccessibilityNodeInfo match = findLabel(node.getChild(i), label);
             if (match != null) return match;
@@ -111,21 +109,28 @@ public class ShellInstrumentedTest {
         for (int i = 0; i < node.getChildCount(); i++) collectLabels(node.getChild(i), visible);
     }
 
-    private void dragControl(String label, boolean vertical) throws Exception {
-        awaitWindow(label);
+    private static final String LYRIC = "Floating fixture，桌面歌词，点按打开控制";
+
+    /** The lyric itself is the handle: press anywhere on it and move. */
+    private void dragLyric(float distance) throws Exception {
+        awaitWindow(LYRIC);
         android.graphics.Rect bounds = new android.graphics.Rect();
-        findInWindows(label).getBoundsInScreen(bounds);
-        float x = bounds.centerX(), y = bounds.centerY();
+        findInWindows(LYRIC).getBoundsInScreen(bounds);
         long start = android.os.SystemClock.uptimeMillis();
         for (int i = 0; i <= 6; i++) {
-            float dx = vertical ? 0 : -bounds.width() * 0.42f * i / 6;
-            float dy = vertical ? 96f * i / 6 : 0;
             int action = i == 0 ? android.view.MotionEvent.ACTION_DOWN : i == 6 ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_MOVE;
-            android.view.MotionEvent event = android.view.MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, x + dx, y + dy, 0);
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action,
+                    bounds.centerX(), bounds.centerY() + distance * i / 6, 0);
             event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
             try { instrumentation.getUiAutomation().injectInputEvent(event, true); } finally { event.recycle(); }
             Thread.sleep(30);
         }
+    }
+
+    /** The card closes by itself after a few seconds, so reopen it when a slow device has outlived it. */
+    private void tapLyricControl(String label) throws Exception {
+        if (findInWindows(label) == null) { tapWindowControl(LYRIC); awaitWindow(label); }
+        tapWindowControl(label);
     }
 
     private void observeInteractiveWindows() {
@@ -137,30 +142,33 @@ public class ShellInstrumentedTest {
     private void openMixFixture() throws Exception {
         String url = NavigationPolicy.ORIGIN + "/__test/mobile-playback";
         String html = "<!doctype html><title>Mix fixture</title><div class='form'><div aria-label='动画'></div></div>";
-        CountDownLatch loaded = new CountDownLatch(1);
+
         instrumentation.runOnMainSync(() -> {
             web.stopLoading();
             web.setWebViewClient(new android.webkit.WebViewClient() {
-                @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, android.webkit.WebResourceRequest request) {
-                    if (!url.equals(request.getUrl().toString())) return null;
-                    return new android.webkit.WebResourceResponse("text/html", "utf-8",
-                            new java.io.ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-                }
                 @Override public void onPageFinished(WebView view, String pageUrl) {
                     activity.navigationFinished(pageUrl);
-                    if (url.equals(pageUrl)) loaded.countDown();
                 }
             });
-            web.loadUrl(url);
+            web.loadDataWithBaseURL(url, html, "text/html", "utf-8", url);
         });
-        assertTrue("Local fixture did not load", loaded.await(30, TimeUnit.SECONDS));
+
+        AtomicReference<String> title = new AtomicReference<>();
+        for (int i = 0; i < 300; i++) {
+            instrumentation.runOnMainSync(() -> title.set(web.getTitle()));
+            if ("Mix fixture".equals(title.get())) break;
+            Thread.sleep(100);
+        }
+        assertEquals("The local playback page should be committed before evaluating JavaScript", "Mix fixture", title.get());
         awaitJs("document.title==='Mix fixture' && !!document.querySelector('[aria-label=\"与其他应用同时播放\"]')");
     }
 
     private void tapWindowControl(String label) throws Exception {
         awaitWindow(label);
         android.graphics.Rect bounds = new android.graphics.Rect();
-        findInWindows(label).getBoundsInScreen(bounds);
+        android.view.accessibility.AccessibilityNodeInfo target = findInWindows(label);
+        target.getBoundsInScreen(bounds);
+        if (LYRIC.equals(label)) target.getWindow().getBoundsInScreen(bounds);
         long down = android.os.SystemClock.uptimeMillis();
         for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
             android.view.MotionEvent event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
@@ -178,8 +186,14 @@ public class ShellInstrumentedTest {
         try {
             for (boolean allow : new boolean[]{false, true}) {
                 js(toggle + ".click()");
-                for (int i = 0; i < 100 && activity.hasWindowFocus(); i++) Thread.sleep(50);
+                for (int i = 0; i < 150; i++) {
+                    android.view.accessibility.AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
+                    if (!activity.hasWindowFocus() && root != null && root.getPackageName() != null
+                            && !activity.getPackageName().contentEquals(root.getPackageName())) break;
+                    Thread.sleep(100);
+                }
                 assertFalse("The system permission page should have focus", activity.hasWindowFocus());
+                instrumentation.getUiAutomation().waitForIdle(300, 10_000);
                 if (allow) shellCommand(permission + "allow");
                 shellCommand("input keyevent KEYCODE_BACK");
                 for (int i = 0; i < 100 && !activity.hasWindowFocus(); i++) Thread.sleep(50);
@@ -241,26 +255,40 @@ public class ShellInstrumentedTest {
         try {
             activity.startActivity(other);
             awaitWindow("Other app is playing");
-            awaitWindow("Floating fixture");
+            awaitWindow(LYRIC);
             assertEquals("false", js("clip.paused"));
             String before = js("clip.currentTime");
             Thread.sleep(600);
             assertNotEquals(before, js("clip.currentTime"));
-            tapWindowControl("暂停");
+            tapLyricControl("暂停");
             awaitJs("clip.paused");
-            tapWindowControl("播放");
+            tapLyricControl("播放");
             awaitJs("!clip.paused");
-            tapWindowControl("下一首");
+            tapLyricControl("下一首");
             awaitJs("window.didSkip===true");
-            dragControl("背景不透明度", false);
             android.content.SharedPreferences prefs = activity.getSharedPreferences("mobile-playback", 0);
-            assertTrue("background opacity updated", prefs.getInt("opacity", 70) < 50);
-            dragControl("移动歌词", true);
+            tapLyricControl("歌词样式");
+            awaitWindow("鎏金");
+            tapWindowControl("鎏金");
+            for (int i = 0; i < 40 && prefs.getInt("ink", 0) != 1; i++) Thread.sleep(50);
+            assertEquals("lyric colour updated", 1, prefs.getInt("ink", 0));
+            dragLyric(96f);
+            for (int i = 0; i < 40 && !prefs.contains("y"); i++) Thread.sleep(50);
             assertTrue("moved position persisted", prefs.contains("y"));
-            tapWindowControl("锁定");
-            awaitJs("document.querySelector('[aria-label=\"锁定歌词位置\"]').getAttribute('aria-checked')==='true'");
+            // Let the card finish closing before its button is looked up again.
+            Thread.sleep(400);
+            tapLyricControl("锁定歌词");
+            awaitWindow("撤销");
+            tapWindowControl("撤销");
+            for (int i = 0; i < 40 && prefs.getBoolean("locked", true); i++) Thread.sleep(50);
+            assertFalse("lock can be undone in place", prefs.getBoolean("locked", true));
+            awaitWindow("锁定歌词");
+            tapLyricControl("锁定歌词");
+            awaitWindow("撤销");
+            assertTrue("lyric lock persisted", prefs.getBoolean("locked", false));
             activity.startActivity(new Intent(activity, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
             awaitJs("!document.hidden");
+            awaitJs("document.querySelector('[aria-label=\"锁定歌词位置\"]').getAttribute('aria-checked')==='true'");
             js("document.querySelector('[aria-label=\"与其他应用同时播放\"]').click()");
             awaitJs("document.querySelector('[aria-label=\"与其他应用同时播放\"]').getAttribute('aria-checked')==='false'");
             awaitJs("!clip.paused && clip.readyState>=3");

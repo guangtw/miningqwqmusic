@@ -38,6 +38,7 @@ const loginRuntime = [...runtime, 'prisma/schema.prisma', 'prisma/migrations', '
 const checkFiles = ['tests', 'vitest.config.ts', 'vitest.setup.ts', 'playwright.config.ts'];
 const musicTestFixtures = [
   '.gitignore', 'docs/mining-spatial/sha256.json', 'docs/mining-spatial/frozen',
+  'desktop/mobile/lyricFrame.ts',
   'desktop/android/app/src/main/assets/android-shell.js',
   'desktop/harmonyos/entry/src/main/ets/pages/WebLayout.ets',
   'desktop/harmonyos/entry/src/main/ets/pages/PlayerBack.ets',

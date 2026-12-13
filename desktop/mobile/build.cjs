@@ -12,11 +12,8 @@ function bundle(entry) {
 }
 fs.writeFileSync(path.join(assets, 'mobile-settings.js'), bundle('settings.tsx'));
 if (android) {
-  const styles = ['tokens', 'app', 'refresh'].map(name => fs.readFileSync(path.join(root, 'src/frontend/styles', name + '.css'), 'utf8')).join('\n');
-  fs.copyFileSync(path.join(root, 'src/frontend/assets/fonts/OFL.txt'), path.join(assets, 'lyric-font-OFL.txt'));
-  const font = fs.readFileSync(path.join(root, 'src/frontend/assets/fonts/member-serif-sc-400.woff2')).toString('base64');
-  const embedded = styles.replace('../assets/fonts/member-serif-sc-400.woff2', 'data:font/woff2;base64,' + font);
+  const tokens = fs.readFileSync(path.join(root, 'src/frontend/styles/tokens.css'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, 'overlay.html'), 'utf8')
-    .replace('/* shared styles */', () => embedded).replace('/* shared player */', () => bundle('overlay.tsx').replace(/<\/script/gi, '<\\/script'));
+    .replace('/* shared styles */', () => tokens).replace('/* shared player */', () => bundle('overlay.tsx').replace(/<\/script/gi, '<\\/script'));
   fs.writeFileSync(path.join(assets, 'lyric-window.html'), html);
 }

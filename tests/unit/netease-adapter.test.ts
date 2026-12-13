@@ -143,7 +143,7 @@ describe("NeteaseLikeAdapter mapping", () => {
       adapter.getPlaySource("108485", { level: "hires", unblockMode, forMining: true }));
     expect(result).toMatchObject({ preview: false, url: "https://cdn.test/full", durationMs: 240000 });
     expect(calls.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("source")).filter(Boolean))
-      .toEqual(["byfuns", "unm", "qijieya"]);
+      .toEqual(["byfuns", "qijieya", "unm"]);
   });
 
   it("never hands a preview to Mining even if every authorized candidate is short", async () => {
@@ -155,7 +155,7 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(calls).toHaveBeenCalledTimes(5);
   });
 
-  it.each([25291762, 4100000])("checks a URL-only final offer against the recording's catalog size (%i)", async bytes => {
+  it.each([25291762, 4100000])("checks a URL-only direct offer against the recording's catalog size (%i)", async bytes => {
     const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm", "qijieya"] });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(String(input));
@@ -278,6 +278,26 @@ describe("NeteaseLikeAdapter mapping", () => {
   });
 
   describe("same-recording upgrades for a complete ordinary native file", () => {
+    it.each(["dolby", "hires"] as const)("uses a second verified direct source before a cross-catalog search for %s", async level => {
+      const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm", "qijieya"], retries: 1 });
+      const calls: string[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === "HEAD") return headResponse(url.pathname === "/full" ? 49315095 : 9322605);
+        if (url.pathname === "/song/detail") return jsonResponse({ songs: [
+          { id: 108485, dt: 233013, fee: 0, h: { size: 9322605 }, hr: { size: 49315095, br: 1693125 } }] });
+        if (url.pathname === "/song/music/detail") return jsonResponse({ data: {} });
+        if (url.pathname === "/song/url/v1") return jsonResponse({ data: [{ id: 108485,
+          url: "https://m1.music.126.net/base", time: 233013, level: "exhigh" }] });
+        const provider = url.searchParams.get("source")!;
+        calls.push(provider);
+        return provider === "qijieya" ? jsonResponse({ data: "https://m1.music.126.net/full" }) : jsonResponse({}, 500);
+      });
+      const result = await runMusicRequest(new Request("https://test.invalid/play-url"), () =>
+        adapter.getPlaySource("108485", { level, unblockMode: "force_on" }));
+      expect(result).toMatchObject({ level: "hires", preview: false, catalogFileMatch: true, bitrate: 1693125 });
+      expect(calls).toEqual(level === "dolby" ? ["qijieya"] : ["byfuns", "qijieya"]);
+    });
     const native = "https://m8.music.126.net/native";
     const matched = "https://m8.music.126.net/matched";
     function setup(nativeLevel: string, matchSize: number, onMatch?: (signal: AbortSignal) => Promise<Response>) {

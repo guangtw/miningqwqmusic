@@ -957,12 +957,15 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     const sources = this.config.unblockSources ?? [];
     // With three configured sources, the ordinary URL, catalog and each
     // alternative together fit the five-attempt playback budget.
-    const miningSources = mining && sources.length >= 2 ? sources.slice(0, 3) : [];
+    const preferCatalog = !options?.forOffline && (requestedLevel === "hires" || nativeEdition) &&
+      DEFAULT_UNBLOCK_SOURCES.every((provider, i) => sources[i] === provider);
+    const playbackSources = preferCatalog ? ["byfuns", "qijieya", "unm"] :
+      mining && sources.length >= 2 ? sources.slice(0, 3) : [];
     let deferredRetry: string | undefined;
     let sourceError: unknown;
     const candidateRequest = async (path: string, query: Record<string, string | number | boolean>) => {
       // Give every configured alternative a turn before repeating a failed lookup.
-      const defer = path === this.config.pathPlayUrlUnblock && miningSources.includes(String(query.source));
+      const defer = path === this.config.pathPlayUrlUnblock && playbackSources.includes(String(query.source));
       try { return await this.request<AnyRecord>(path, query, undefined, false, defer ? 0 : undefined); }
       catch (error) {
         if (requestContext()?.signal?.aborted || (error instanceof Error && error.name === "AbortError") ||
@@ -1000,13 +1003,13 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       const raw = await candidateRequest(unblockPath, { id: trackId, level: tier, ...(source ? { source } : {}) });
       const data = await candidateData(raw);
       if (!this.hasPlayableUrl(data)) return null;
-      const extraCatalogSource = mining && source === "qijieya";
+      const extraCatalogSource = (mining || preferCatalog) && source === "qijieya";
       const candidate: PlayCandidate = { raw, data, resolvedVia: "unblock",
         ...(source === "byfuns" || extraCatalogSource ? { directCatalogLookup: true as const } : {}) };
       if (await shouldRejectCandidate(candidate, source ? `match-${source}` : "match-default")) return null;
       // A bare URL from the extra provider carries no duration or trial flag.
       // Require the exact size of a unique native catalog file before using it.
-      if (extraCatalogSource && !data.time && !candidate.catalogLevel) return null;
+      if (extraCatalogSource && !["lossless", "hires"].includes(candidate.catalogLevel ?? "")) return null;
       return candidate;
     };
     const bestOrdinaryTier = async () => {
@@ -1015,7 +1018,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       if (files?.some(file => file.level === "lossless")) return "lossless";
       return undefined;
     };
-    const tryEditionUpgrade = async (current: PlayCandidate, source: string) => {
+    const tryEditionUpgrade = async (current: PlayCandidate, ...providers: string[]) => {
       const currentTier = parseApiQualityLevel(current.data.level);
       const parent = requestContext();
       if (!parent || parent.budget.remaining <= 0 || !currentTier || currentTier === "hires" || SPECIAL_RECORDINGS.has(currentTier)) return current;
@@ -1025,10 +1028,13 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       const deadline = AbortSignal.timeout(EDITION_UPGRADE_TIMEOUT_MS);
       const signal = parent.signal ? AbortSignal.any([parent.signal, deadline]) : deadline;
       try {
-        const upgrade = await musicContext.run({ ...parent, signal }, () => matchSource(source, target));
-        const tier = upgrade?.catalogLevel;
-        if (upgrade && !this.isRestrictedPlaySource(upgrade.raw, upgrade.data) &&
-            (tier === requestedLevel || tier === "hires" || (tier === "lossless" && currentTier !== "lossless"))) return upgrade;
+        for (const source of providers) {
+          if (signal.aborted || parent.budget.remaining <= 0) break;
+          const upgrade = await musicContext.run({ ...parent, signal }, () => matchSource(source, target));
+          const tier = upgrade?.catalogLevel;
+          if (upgrade && !this.isRestrictedPlaySource(upgrade.raw, upgrade.data) &&
+              (tier === requestedLevel || tier === "hires" || (tier === "lossless" && currentTier !== "lossless"))) return upgrade;
+        }
       } catch {
         parent.signal?.throwIfAborted();
       }
@@ -1060,7 +1066,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     // Once a complete native file is available, only spend a short extra window
     // on the same-ID provider, and only if this recording has a better ordinary tier.
     if (nativeEdition && unblockMode !== "force_off" && unblockPath && bestCandidate && !primaryRestricted) {
-      bestCandidate = await tryEditionUpgrade(bestCandidate, "byfuns");
+      bestCandidate = await tryEditionUpgrade(bestCandidate, ...(preferCatalog ? ["qijieya", "byfuns"] : ["byfuns"]));
       return this.toPlaySource(trackId, bestCandidate, requestedLevel);
     }
     const shouldTryUnblock = unblockMode !== "force_off" && (!bestCandidate || this.shouldAttemptUnblock(raw, data));
@@ -1092,13 +1098,16 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
         ? [this.config.unblockSource]
         : [];
     // Never call the plugin's implicit "try every source" path before explicit sources.
-    const sourceCandidates = (miningSources.length ? miningSources : fallbackSources.slice(0, 2))
+    const sourceCandidates = (playbackSources.length ? playbackSources : fallbackSources.slice(0, 2))
       .filter(source => !directMatchFirst || source !== "byfuns");
 
     // The optional final slot is used only after a transient failure, and
     // never adds an attempt beyond the original retry or playback budget.
     function* candidates() {
-      yield* sourceCandidates;
+      for (const source of sourceCandidates) {
+        if (playbackSources.length && (requestContext()?.budget.remaining ?? Infinity) <= (directMatchFirst ? 1 : 0)) break;
+        yield source;
+      }
       const remaining = requestContext()?.budget.remaining ?? Infinity;
       if (deferredRetry && remaining > (directMatchFirst ? 1 : 0)) yield deferredRetry;
     }

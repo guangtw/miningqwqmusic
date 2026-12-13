@@ -264,17 +264,20 @@ export async function miningAudio(request: Request, id: string, name: string) {
     const range = !ifRange || ifRange === etag ? request.headers.get("range") : null;
     // A progressive FLAC GET can start before its final byte count is known.
     // A seek that needs a final offset waits for the same continuous rendering.
-    if (size === undefined && "complete" in asset &&
-        (new URL(request.url).searchParams.get("indexed") === "1" || range && !/^bytes=0-(?:1)?$/i.test(range))) {
-      size = await asset.complete();
+    const prefix = range && /^bytes=0-(\d{1,6})$/i.exec(range);
+    const prefixEnd = prefix ? Number(prefix[1]) : Infinity;
+    if (size === undefined && "complete" in asset) {
+      if (new URL(request.url).searchParams.get("indexed") === "1") size = await asset.complete();
+      else if (prefixEnd < 256 * 1024) size = await asset.waitForPrefix(prefixEnd + 1);
+      else if (range && !/^bytes=0-$/i.test(range)) size = await asset.complete();
     }
     let start = 0, end = size === undefined ? Infinity : size - 1;
     headers.set("Accept-Ranges", "bytes");
     headers.set("ETag", etag);
     let partial = false;
-    if (size === undefined && range?.toLowerCase() === "bytes=0-1") {
-      end = 1;
-      headers.set("Content-Range", "bytes 0-1/*");
+    if (size === undefined && Number.isFinite(prefixEnd)) {
+      end = prefixEnd;
+      headers.set("Content-Range", "bytes 0-" + end + "/*");
       partial = true;
     } else if (range !== null && size !== undefined) {
       partial = true;

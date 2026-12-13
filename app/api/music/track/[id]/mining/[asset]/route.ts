@@ -1,4 +1,5 @@
-import { releaseSessionMining } from "@/src/lib/music/session-mining";
+import { releaseSessionMining, warmNextMining } from "@/src/lib/music/session-mining";
+import { toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { miningAudio } from "@/src/lib/music/mining-assets";
 
 export const runtime = "nodejs";
@@ -12,6 +13,15 @@ export async function GET(request: Request, context: Context) {
 }
 
 export const HEAD = GET;
+
+export async function POST(request: Request, context: Context) {
+  const { id, asset } = await context.params;
+  const key = /^session-([0-9a-f]{64})\.flac$/.exec(asset)?.[1];
+  const params = new URL(request.url).searchParams;
+  const mode = toPlayUnblockMode(params.get("unblockMode"));
+  if (key && mode) await warmNextMining(request, id, key, params.get("next") ?? "", mode).catch(() => {});
+  return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+}
 
 export async function DELETE(request: Request, context: Context) {
   const { id, asset } = await context.params;

@@ -8,7 +8,7 @@ import { retryAfterMs } from "@/src/lib/http";
 import { accountServiceUrl } from "@/src/lib/account-service";
 import type { PlaySource, PlayUnblockMode } from "@/src/types/music";
 import { officialAudioHttpsUrl } from "./offline-audio";
-import { miningSessionCookie, miningSessionOwner, recentSessionSource } from "./session-play-source";
+import { miningSessionCookie, miningSessionOwner, recentSessionSource, rememberSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
 import { renderStream, renderSeekPcm, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
@@ -72,6 +72,7 @@ async function session(request: Request) {
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode; demand: MiningPlaybackDemand;
   recording?: Pick<PlaySource, "resolvedVia" | "catalogFileMatch">;
+  warmedNext?: boolean;
   seekWindow?: SeekWindow; cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 // Retain the decoded source only for this authorized job. Each seek reads the same
 // resampled frames as normal playback, including codec delay and gapless trimming.
@@ -243,7 +244,7 @@ function seekWindow(job: Job, ticket: Ticket, frame: number) {
   return window;
 }
 
-async function render(job: Job, url: string, maxBytes: number) {
+async function render(job: Job, url: string, maxBytes: number, reusedSource: boolean) {
   const { signal } = job.controller;
   job.file = await reserve(job, maxBytes);
   const waveSize = 44 + job.frames * 6;
@@ -255,6 +256,12 @@ async function render(job: Job, url: string, maxBytes: number) {
   const decodedSize = (job.frames + RATE) * 8;
   job.decodedFile = await reserve(job, decodedSize, true).catch(() => undefined);
   const response = await fetchRecording(url, signal);
+  if (reusedSource && [401, 403, 404, 410].includes(response.status)) {
+    await response.body?.cancel();
+    // The one-shot source was consumed. The existing bounded client retry
+    // will recheck authorization and obtain a fresh URL.
+    throw new AppError("Expired recording URL", { code: 3107, status: 503, retryable: true, retryAfterSeconds: 1 });
+  }
   let prefix: Buffer = Buffer.alloc(0);
   const outputDigest = createHash("md5");
   job.inputMd5 = await renderStream(response, job.frames, signal, async bytes => {
@@ -322,15 +329,31 @@ async function render(job: Job, url: string, maxBytes: number) {
   }
   job.events.emit("progress");
 }
+// Resolve at most one upcoming track per active ticket. No speculative
+// download, decoder, render slot or playback ticket. Admission is checked
+// again on actual playback, including the grant version and provider mode.
+export async function warmNextMining(request: Request, id: string, key: string, next: string, mode: PlayUnblockMode) {
+  const ticket = pool.tickets.get(key);
+  if (!ticket || ticket.id !== id || next === id || !/^[1-9]\d{0,19}$/.test(next) || ticket.warmedNext) return;
+  const grant = await session(request);
+  if (!ticket.demand.startedAt || ticket.retired || ticket.warmedNext || ticket.until <= Date.now() ||
+      ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.controller.signal.aborted) return;
+  ticket.warmedNext = true;
+  const signal = AbortSignal.any([request.signal, ticket.controller.signal, AbortSignal.timeout(10000)]);
+  const source = await runMusicRequest(new Request("https://mining.invalid/mining/warm", { signal }), () =>
+    getPlaySource(next, { level: "hires", unblockMode: mode, forMining: true }), ticket.owner.slice(0, 16));
+  if (!signal.aborted && !ticket.retired && ticket.until > Date.now() && grant.until > Date.now() && mediaAddress(source.url))
+    rememberSessionSource(request, next, grant.version, mode, source, 30000);
+}
+
 async function resolveRecording(ticket: Ticket) {
   const signal = ticket.controller.signal;
   const request = new Request("https://mining.invalid/play-url", { signal });
-  const source = await runMusicRequest(request, async () => {
-    const recent = recentSessionSource(ticket.owner, ticket.id, ticket.version, ticket.mode);
-    if (recent && mediaAddress(recent.url)) return recent;
-    const selected = await getPlaySource(ticket.id, { level: "hires", unblockMode: ticket.mode });
+  const recent = recentSessionSource(ticket.owner, ticket.id, ticket.version, ticket.mode, true);
+  const source = recent && mediaAddress(recent.url) ? recent : await runMusicRequest(request, async () => {
+    const selected = await getPlaySource(ticket.id, { level: "hires", unblockMode: ticket.mode, forMining: true });
     if (mediaAddress(selected.url) || ticket.mode === "force_off") return selected;
-    return getPlaySource(ticket.id, { level: "hires", unblockMode: "force_off" });
+    return getPlaySource(ticket.id, { level: "hires", unblockMode: "force_off", forMining: true });
   }, ticket.owner.slice(0, 16));
   signal.throwIfAborted();
   const url = mediaAddress(source.url);
@@ -358,7 +381,7 @@ async function resolveRecording(ticket: Ticket) {
     }, 1000);
     timer.unref();
     worker.controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-    void render(job, url, maxBytes).catch(error => dispose(worker, error));
+    void render(job, url, maxBytes, source === recent).catch(error => dispose(worker, error));
   }
   ticket.job = job;
   job.tickets.add(ticket);
@@ -482,6 +505,10 @@ export async function openSessionMining(request: Request, id: string, key: strin
     async complete() {
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;
+    },
+    async waitForPrefix(bytes: number) {
+      while (!job.done && job.written < bytes) await once(job.events, "progress", { signal });
+      return job.done ? job.written : undefined;
     },
     deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
     file: {

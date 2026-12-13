@@ -381,7 +381,8 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     };
   }
 
-  private async request<T>(path: string, query: Record<string, string | number | boolean>, project?: (raw: unknown) => T, fresh = false) {
+  private async request<T>(path: string, query: Record<string, string | number | boolean>, project?: (raw: unknown) => T, fresh = false,
+    retries = Math.min(1, this.config.retries)) {
     const url = new URL(`${this.config.baseUrl}${normalizePath(path)}`);
     Object.entries(query).forEach(([key, value]) => {
       url.searchParams.set(key, String(value));
@@ -393,7 +394,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       : [this.config.pathTrackDetail, this.config.pathSongMusicDetail, this.config.pathLyric, this.config.pathLyricNew].includes(path) ? 6 * 3600000
       : path === this.config.pathPlaylist ? 120000 : 600000;
     const scope = path === this.config.pathPlayUrlUnblock || query.unblock === true ? `unblock:${query.source ?? "default"}` : path;
-    return this.requests.share(`${fresh ? "fresh" : project ? "mapped" : "json"}:${url}`, () => fetchWithRetry<T>(
+    return this.requests.share(`${fresh ? "fresh" : project ? "mapped" : "json"}:${retries}:${url}`, () => fetchWithRetry<T>(
       url.toString(),
       {
         method: "GET",
@@ -407,7 +408,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
       },
       {
         timeoutMs: this.config.timeoutMs,
-        retries: Math.min(1, this.config.retries),
+        retries,
         beforeAttempt: spendRequestBudget,
         execute: task => this.requests.run(task, scope),
         onBackpressure: (ms, confirmedNetease) => {
@@ -939,7 +940,7 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
 
   async getPlaySource(trackId: string, options?: ApiPlaySourceRequestOptions): Promise<ApiPlaySource> {
     const key = JSON.stringify(["play", trackId, this.resolvePlayLevel(options), this.resolvePlayUnblockMode(options),
-      options?.level === "sky" ? options.immerseType : undefined, options?.forOffline === true,
+      options?.level === "sky" ? options.immerseType : undefined, options?.forOffline === true, options?.forMining === true,
       this.config.pathPlayUrl, this.config.pathPlayUrlUnblock, this.config.unblockSources, this.config.unblockSource]);
     // Authorization is checked by the route on every request. Separate guest/authorized
     // modes and quality levels; retain only in-flight results, never completed URLs.
@@ -952,12 +953,20 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     const nativeEdition = this.config.unblockSources?.[0] === "byfuns" && SPECIAL_RECORDINGS.has(requestedLevel);
     let level = !nativeEdition && unblockMode === "force_on"
       ? await this.resolveUnblockPlayLevel(trackId, requestedLevel) : requestedLevel;
+    const mining = options?.forMining && !options.forOffline && requestedLevel === "hires";
+    const sources = this.config.unblockSources;
+    const firstMatch = mining && sources && sources.length >= 2 ? sources[0] : undefined;
+    let deferredRetry = false;
     let sourceError: unknown;
     const candidateRequest = async (path: string, query: Record<string, string | number | boolean>) => {
-      try { return await this.request<AnyRecord>(path, query); }
+      // Give the second configured provider a turn before repeating a slow failed lookup.
+      const defer = firstMatch && path === this.config.pathPlayUrlUnblock && query.source === firstMatch;
+      try { return await this.request<AnyRecord>(path, query, undefined, false, defer ? 0 : undefined); }
       catch (error) {
         if (requestContext()?.signal?.aborted || (error instanceof Error && error.name === "AbortError") ||
           (error instanceof AppError && [2002, 2008, 2011].includes(error.code)) || unblockMode === "force_off") throw error;
+        if (defer && this.config.retries > 0 && error instanceof AppError && error.retryable &&
+            (error.code === 2001 || error.code === 2005)) deferredRetry = true;
         sourceError = error;
         return null;
       }
@@ -1024,9 +1033,13 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     // fails. Use the named direct-ID match endpoint so another full source can
     // still be tried when byfuns fails for this recording.
     const directMatchFirst = Boolean(unblockPath && unblockMode === "force_on" && primaryQuery.source === "byfuns");
-    const raw = await (directMatchFirst
+    const primary = directMatchFirst
       ? candidateRequest(unblockPath!, { id: trackId, level, source: "byfuns" })
-      : candidateRequest(this.config.pathPlayUrl, primaryQuery)) ?? {};
+      : candidateRequest(this.config.pathPlayUrl, primaryQuery);
+    // Session rendering requires both access and duration. Start the shared
+    // catalog lookup alongside the first URL, within the same request budget.
+    const [response] = await Promise.all([primary, mining ? ensureTrackMetadata() : undefined]);
+    const raw = response ?? {};
     const data = await candidateData(raw);
     const primaryRestricted = this.isRestrictedPlaySource(raw, data);
     let bestCandidate: PlayCandidate | null = this.hasPlayableUrl(data)
@@ -1074,7 +1087,14 @@ export class NeteaseLikeAdapter implements MusicSourceAdapter {
     // Never call the plugin's implicit "try every source" path before explicit sources.
     const sourceCandidates = fallbackSources.slice(0, 2).filter(source => !directMatchFirst || source !== "byfuns");
 
-    for (const source of sourceCandidates) {
+    // The optional final slot is used only after a transient failure, and
+    // never adds an attempt beyond the original retry or playback budget.
+    function* candidates() {
+      yield* sourceCandidates;
+      const remaining = requestContext()?.budget.remaining ?? Infinity;
+      if (deferredRetry && firstMatch && remaining > (directMatchFirst ? 1 : 0)) yield firstMatch;
+    }
+    for (const source of candidates()) {
       try {
         let candidate = await matchSource(source, level);
         if (!candidate) continue;

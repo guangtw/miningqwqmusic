@@ -177,6 +177,7 @@ let loaded: {
   mining: boolean;
   publicMining?: boolean;
   cloudSource?: Awaited<ReturnType<typeof music.miningSource>>;
+  warmedNext?: boolean;
   quality?: PlayQualityLevel;
   awaitingVolume?: boolean;
   cursor?: number;
@@ -377,6 +378,23 @@ window.addEventListener('pagehide', (event) => { if (!event.persisted) releaseCl
 // ---- <audio> 事件 ----
 /** 换歌时上一首还在淡出：它的进度和播完不能算到新歌头上 */
 const outgoing = () => !loaded || loaded.id !== currentTrack()?.id;
+function warmNextMining(position: number) {
+  const source = loaded?.cloudSource;
+  if (!loaded || loaded.warmedNext || !source || position < 5000 || source.durationMs - position > 12000 ||
+      position >= source.durationMs || audio.paused || audio.seeking || remoteTarget || !navigator.onLine ||
+      !sessionFlac.test(source.url) || !canAutoAdvance()) return;
+  const { mode, queue, index } = get();
+  if (mode !== 'order' && mode !== 'loop') return;
+  const next = queue[index + 1] ?? (mode === 'loop' ? queue[0] : undefined);
+  if (!next || next.id === loaded.id || !/^[1-9]\d{0,19}$/.test(next.id)) return;
+  loaded.warmedNext = true;
+  const preference = getSettings().preferUnblock ? 'force_on' : 'auto';
+  void fetch(source.url + '?next=' + next.id + '&unblockMode=' + preference, {
+    method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+    cache: 'no-store', signal: loadController?.signal,
+  }).catch(() => {});
+}
+
 function syncPosition() {
   if (outgoing() || !loaded || loaded.seeking) return;
   if (loaded.cloudSource?.renderVersion === 'mining-session-flac-v1' && !audio.paused && !audio.seeking && audio.readyState >= 2 &&
@@ -388,6 +406,7 @@ function syncPosition() {
   }
   const position = mediaCursor();
   loaded.cursor = position;
+  if (loaded.mining) warmNextMining(position);
   saveCursor();
   if (!(mobilePlayback && document.hidden)) set({ position });
 }
@@ -656,7 +675,14 @@ async function resolveAndPlay(
     if (token !== loadToken || signal.aborted) return;
     const requestedQuality = opts.offlineEntry?.quality ?? getSettings().quality;
     const allowOffline = !opts.remote && !opts.bypassOffline && stableSourceTrackId !== track.id;
-    if ((fresh || !get().lyric) && navigator.onLine) loadLyric(track.id, token, signal);
+    if ((fresh || !get().lyric) && navigator.onLine) {
+      // Let the playback request enter the upstream queue first, but keep
+      // lyrics usable while a slow recording is still being prepared.
+      if (mining) setTimeout(() => {
+        if (!signal.aborted && token === loadToken) loadLyric(track.id, token, signal);
+      }, 250);
+      else loadLyric(track.id, token, signal);
+    }
     let playback: PlaybackLoad;
     if (mining && navigator.onLine) {
       const cloud = opts.resumeCloud?.trackId === track.id ? opts.resumeCloud :
@@ -1200,16 +1226,22 @@ function waitForMedia(el: HTMLAudioElement, url: string, signal: AbortSignal, me
 
 // A progressive FLAC can emit canplay with a fraction of a second of audio in WebView2.
 function bufferWindowsMining(el: HTMLAudioElement, signal: AbortSignal, deadline: number) {
-  const quickStart = deadline - performance.now() >= 5500;
+  const started = deadline - 7000;
   const enough = () => {
     const ranges = el.buffered;
     if (!ranges || !intendedPlaying || pendingLoad?.position !== 0) return true;
     // WebView2 may suspend its own preload below eight seconds until play().
     // Once idle, waiting cannot grow this buffer. Keep enough for a short dropout.
-    const lead = quickStart && el.networkState === HTMLMediaElement.NETWORK_IDLE ? 2.25 : 8;
-    const end = Math.min(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity, lead);
+    const idle = el.networkState === HTMLMediaElement.NETWORK_IDLE;
+    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity;
     for (let i = 0; i < ranges.length; i++) {
-      if (ranges.start(i) <= 0.05 && ranges.end(i) >= end - 0.05) return true;
+      if (ranges.start(i) > 0.05) continue;
+      const buffered = ranges.end(i);
+      // Start sooner only when delivery has kept up with twice real time.
+      // On slow links retain the larger cushion and the original deadline.
+      const fast = buffered * 1000 >= 2 * (performance.now() - started);
+      const lead = idle ? 2.25 : fast ? 3.5 : 8;
+      if (buffered >= Math.min(duration, lead) - 0.05) return true;
     }
     return false;
   };

@@ -4,6 +4,7 @@ import type { PlayQualityLevel, PlaySource, PlaySourceRequestOptions, TrackQuali
 export type ApiQualityLevel = PlayQualityLevel | "vivid";
 const immerseTypes = ["c512", "ste2", "aac2", "c51", "ste", "aac"] as const;
 export type ApiPlaySourceRequestOptions = Omit<PlaySourceRequestOptions, "level"> & {
+  forMining?: true;
   level?: ApiQualityLevel;
   immerseType?: (typeof immerseTypes)[number];
 };

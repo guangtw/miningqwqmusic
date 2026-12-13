@@ -106,6 +106,47 @@ describe("NeteaseLikeAdapter mapping", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it.each(["auto", "force_on"] as const)("Mining tries the backup before retrying a failed provider in %s mode", async unblockMode => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"], retries: 1 });
+    const calls = mockPlaySourceFetch([
+      ...(unblockMode === "auto" ? [jsonResponse({ data: [] })] : []),
+      jsonResponse({}, 500),
+      jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/full", time: 240000 }] }),
+    ], { fee: 1 });
+    const result = await adapter.getPlaySource("108485", { level: "hires", unblockMode, forMining: true });
+    expect(result).toMatchObject({ preview: false, resolvedVia: "unblock", access: "vip" });
+    expect(calls.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("source")).filter(Boolean))
+      .toEqual(["byfuns", "unm"]);
+  });
+
+  it("retries a transient Mining failure only if the alternate recording is unusable", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"], retries: 1 });
+    const calls = mockPlaySourceFetch([
+      jsonResponse({}, 500), jsonResponse({ data: [{ id: 42, url: "https://cdn.test/wrong" }] }),
+      jsonResponse({ data: [{ id: 108485, url: "https://cdn.test/full", time: 240000 }] }),
+    ], { fee: 0 });
+    const result = await adapter.getPlaySource("108485", { level: "hires", unblockMode: "force_on", forMining: true });
+    expect(result.url).toBe("https://cdn.test/full");
+    expect(calls.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("source")).filter(Boolean))
+      .toEqual(["byfuns", "unm", "byfuns"]);
+  });
+
+  it("overlaps Mining metadata with resolution but never continues to another provider after a global limit", async () => {
+    const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"], retries: 1 });
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const calls = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      if (new URL(String(input)).pathname === "/song/detail") return trackDetailResponse();
+      await blocked;
+      return jsonResponse({ code: 429 }, 429);
+    });
+    const resolving = adapter.getPlaySource("108485", { level: "hires", unblockMode: "force_on", forMining: true });
+    try { await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(2)); }
+    finally { release(); }
+    await expect(resolving).rejects.toMatchObject({ code: 2002 });
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the requested ID in a batch and identifies the actual native CDN tier by catalog size", async () => {
     const adapter = createAdapter({ pathPlayUrlUnblock: "/song/url/match", unblockSources: ["byfuns", "unm"] });
     const cdn = "https://m801.music.126.net/full";

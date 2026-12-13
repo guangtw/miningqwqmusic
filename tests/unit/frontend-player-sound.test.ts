@@ -21,6 +21,8 @@ vi.mock('@/src/frontend/lib/account', () => ({
 }));
 
 class FakeAudio extends EventTarget {
+  networkState = 2;
+  buffered?: Pick<TimeRanges, 'length' | 'start' | 'end'>;
   static all: FakeAudio[] = [];
   readonly HAVE_FUTURE_DATA = 3;
   readyState = 4;
@@ -42,6 +44,11 @@ const track = { id: '101', name: 'One', artists: [{ id: 'a', name: 'Artist' }], 
 const assetUrl = (id: string, eq: boolean) => `/api/music/track/${id}/mining/${Number(eq)}-${'a'.repeat(64)}.wav`;
 const audio = () => FakeAudio.all[0];
 const settle = () => vi.advanceTimersByTimeAsync(1000);
+const sessionUrl = (id: string) => `/api/music/track/${id}/mining/session-${'c'.repeat(64)}.flac`;
+function mockSession() {
+  sources.mining.mockImplementation(async (id: string) => ({ trackId: id, url: sessionUrl(id), eq: true, growing: true,
+    durationMs: 180000, frames: 8640000, sampleRate: 48000, renderVersion: 'mining-session-flac-v1' }));
+}
 
 beforeEach(() => {
   vi.resetModules();
@@ -65,6 +72,48 @@ beforeEach(() => {
   }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it('warms just the next sequential source near the end and aborts the hint on a skip', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  mockSession();
+  const player = await start('mining', true);
+  audio().currentTime = 167;
+  audio().dispatchEvent(new Event('timeupdate'));
+  expect(send).not.toHaveBeenCalled();
+  audio().currentTime = 169;
+  audio().dispatchEvent(new Event('timeupdate'));
+  audio().dispatchEvent(new Event('timeupdate'));
+  expect(send).toHaveBeenCalledExactlyOnceWith(sessionUrl('101') + '?next=102&unblockMode=auto',
+    expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }));
+  expect(sources.mining).toHaveBeenCalledTimes(1);
+  const signal = send.mock.calls[0][1].signal;
+  player.next();
+  await settle();
+  expect(signal?.aborted).toBe(true);
+  expect(audio().src).toBe(sessionUrl('102'));
+});
+
+it.each(['fast', 'slow', 'idle'])('adapts Windows Mining startup to a %s preload', async speed => {
+  vi.stubGlobal('chrome', { webview: {} });
+  mockSession();
+  let lead = 0.25;
+  localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: 'mining' }));
+  const player = await import('@/src/frontend/player/player');
+  audio().buffered = { length: 1, start: () => 0, end: () => lead };
+  player.playList([track]);
+  await vi.advanceTimersByTimeAsync(speed === 'fast' ? 1000 : 3000);
+  expect(audio().paused).toBe(true);
+  lead = speed === 'idle' ? 2.3 : 3.6;
+  if (speed === 'idle') audio().networkState = HTMLMediaElement.NETWORK_IDLE;
+  audio().dispatchEvent(new Event('progress'));
+  await vi.advanceTimersByTimeAsync(5);
+  if (speed === 'slow') {
+    expect(audio().paused).toBe(true);
+    await vi.advanceTimersByTimeAsync(4000);
+  }
+  expect(audio().paused).toBe(false);
+});
 
 async function start(sound: 'mining' | 'original', eq: boolean) {
   localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound, eq }));

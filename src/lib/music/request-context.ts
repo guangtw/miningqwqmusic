@@ -18,7 +18,8 @@ export function runMusicRequest<T>(request: Request, task: () => T, sessionOwner
     : /\/lyric$|\/comments$|\/quality-options$/.test(path) ? 2 : 3;
   // An opaque scheduling key only; credentials and IPs are never logged.
   const owner = sessionOwner ?? createHash("sha256").update(request.headers.get("cookie") || request.headers.get("x-forwarded-for") || "anonymous").digest("hex").slice(0, 16);
-  return musicContext.run({ signal: request.signal, priority, owner, budget: { remaining: path.endsWith("/play-url") ? 5 : 8 } }, task);
+  const playback = path.endsWith("/play-url") || path === "/mining/warm";
+  return musicContext.run({ signal: request.signal, priority, owner, budget: { remaining: playback ? 5 : 8 } }, task);
 }
 
 export function spendRequestBudget() {

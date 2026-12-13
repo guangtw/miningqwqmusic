@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { devices, expect, test, type Page } from '@playwright/test';
+import { waveHeader } from '../../src/lib/music/mining-stream';
 import { captureOutput, graphEvidence, installProbe, mediaState, systemAction, visibility } from './mining-output';
 
 const tracks = ['201', '202'].map((id, i) => ({
@@ -254,6 +255,39 @@ test('unavailable Mining stays silent until the listener chooses ordinary playba
   await panel(page).getByRole('radio', { name: /^Hi-Res/ }).click();
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   expect(log.original).toHaveLength(1);
+  expect(log.localDSP).toEqual([]);
+});
+
+test('iPhone browser starts cold Mining with finite stereo PCM24 and no native bridge', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15' }));
+  const log = await prepare(page, { sound: 'mining' }, { webAudio: true });
+  const url = '/api/music/track/201/mining/session-' + 'a'.repeat(64) + '.flac';
+  const frames = 480000;
+  const pcm = Buffer.alloc(44 + frames * 6);
+  waveHeader(frames).copy(pcm);
+  for (let i = 0; i < frames; i++) {
+    const sample = Math.round(2000000 * Math.sin(2 * Math.PI * 440 * i / 48000));
+    pcm.writeIntLE(sample, 44 + i * 6, 3);
+    pcm.writeIntLE(sample, 47 + i * 6, 3);
+  }
+  await page.route('**/201/mining?eq=1', route => route.fulfill({ json: { code: 0, data: {
+    trackId: '201', url, eq: true, preview: false, frames, sampleRate: 48000, durationMs: 10000,
+    growing: true, bufferPreparation: true, audience: 'playback-authorized', renderVersion: 'mining-session-flac-v1',
+  } } }));
+  await page.route('**' + url + '?buffer=1', route => route.fulfill({ status: 204 }));
+  await page.route('**' + url.replace(/\.flac$/, '.wav'), route => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+    const start = Number(range?.[1] ?? 0), end = Math.min(pcm.length - 1, Number(range?.[2] || pcm.length - 1));
+    return route.fulfill({ status: range ? 206 : 200, headers: { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes',
+      'Content-Length': String(end - start + 1), ...(range ? { 'Content-Range': `bytes ${start}-${end}/${pcm.length}` } : {}) },
+      body: pcm.subarray(start, end + 1) });
+  });
+  await play(page);
+  await expectPlaying(page, /session-.*\.wav$/);
+  const capture = await captureOutput(page, .45);
+  expect(capture.markers.some(m => m.rms > .01 && Math.abs(m.hz - 440) < 35)).toBe(true);
+  expect(log.original).toHaveLength(0);
   expect(log.localDSP).toEqual([]);
 });
 

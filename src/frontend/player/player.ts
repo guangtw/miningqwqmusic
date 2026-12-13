@@ -14,6 +14,7 @@ import { getSettings, updateSettings, type SoundMode } from '../lib/settings';
 import { readJSON, writeJSON } from '../lib/storage';
 import { createStore } from '../lib/store';
 import { detectVisitor } from '../lib/clientDownloads';
+import { isIOS } from '../lib/device';
 import { toast } from '../lib/toast';
 import { getPlayQualityLabel, PLAY_QUALITY_LEVELS } from '@/src/lib/play-quality';
 import type { MiningStatus } from '../lib/soundStatus';
@@ -702,6 +703,7 @@ async function resolveAndPlay(
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
     const cold = mining && 'growing' in src && src.growing === true && sessionFlac.test(src.url);
+    const iosSession = mining && sessionFlac.test(src.url) && isIOS();
     const needsResume = pendingLoad.position > 0;
     let mediaUrl = '';
     while (pendingLoad) {
@@ -719,12 +721,23 @@ async function resolveAndPlay(
             await waitForRenderedPosition(src.url, target, src.durationMs!, seeking);
           }
           const bufferDeadline = performance.now() + 7000;
-          const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && legacyHarmonyTransport()));
+          // iOS probes bytes 0-1 and needs a numeric total. The WAV view
+          // already has a final length while the FLAC is still growing.
+          const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && (iosSession || legacyHarmonyTransport())));
           const url = indexed ? seekableUrl(src) : src.url;
           const preload = async () => {
             if (url !== mediaUrl) {
-              await waitForMedia(audio, url, seeking, indexed && target > 0);
-              mediaUrl = url;
+              try {
+                // Safari can defer canplay until play() on a metadata-only preload.
+                await waitForMedia(audio, url, seeking, iosSession || (indexed && target > 0));
+                mediaUrl = url;
+              } catch (error) {
+                if (!iosSession || seeking.aborted) throw error;
+                // Try the other finite view of this exact authorized render once.
+                const alternate = url.endsWith('.wav') ? src.url + '?indexed=1' : src.url.replace(/\.flac$/, '.wav');
+                await waitForMedia(audio, alternate, seeking, true);
+                mediaUrl = alternate;
+              }
             }
             if (client === 'windows' && target === 0 && intendedPlaying && sessionFlac.test(src.url)) {
               await bufferWindowsMining(audio, seeking, bufferDeadline);

@@ -105,6 +105,10 @@ async function listen({ id, cookie }, start) {
     for (const result of results) if (result.status === 'rejected') throw result.reason;
     const first = results[0].value;
     const wave = first.url.replace(/\.flac$/, '.wav');
+    const probe = await fetch(wave, { headers: { cookie: first.cookie, range: 'bytes=0-1' }, signal: limit });
+    if (probe.status !== 206 || !/^bytes 0-1\/[1-9]\d+$/.test(probe.headers.get('content-range')) ||
+        Buffer.from(await probe.arrayBuffer()).toString('ascii') !== 'RI') throw Error('Invalid iOS two-byte Mining probe');
+    console.log('MINING_IOS_RANGE_VERIFIED');
     const targetFrame = seekSecond * 48000;
     const readinessUrl = first.url + '?seekFrame=' + targetFrame;
     const readiness = await fetch(readinessUrl, { method: 'HEAD', headers: { cookie: first.cookie }, signal: limit });

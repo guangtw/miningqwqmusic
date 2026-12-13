@@ -94,6 +94,41 @@ it('warms just the next sequential source near the end and aborts the hint on a 
   expect(audio().src).toBe(sessionUrl('102'));
 });
 
+it.each([
+  ['iPhone', 'iPhone', 5, '.wav'],
+  ['iPad', 'iPad', 5, '.wav'],
+  ['Macintosh', 'MacIntel', 5, '.wav'],
+  ['Android', 'Linux', 5, '.flac'],
+  ['Windows', 'Win32', 0, '.flac'],
+] as const)('selects a finite cold stream only for iOS on %s', async (userAgent, platform, maxTouchPoints, suffix) => {
+  vi.stubGlobal('navigator', { userAgent, platform, maxTouchPoints, onLine: true });
+  mockSession();
+  const player = await start('mining', true);
+  expect(audio().src).toBe(sessionUrl('101').replace('.flac', suffix));
+  expect(player.playerStore.get().mining).toBe('ready');
+  expect(sources.original).not.toHaveBeenCalled();
+});
+
+it('tries the same completed FLAC if iOS rejects the finite wave without dropping the selected effect', async () => {
+  vi.stubGlobal('navigator', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5, onLine: true });
+  mockSession();
+  localStorage.setItem('cph.settings.v2', JSON.stringify({ quality: 'hires', sound: 'mining' }));
+  const player = await import('@/src/frontend/player/player');
+  audio().readyState = 0;
+  player.playList([track]);
+  await settle();
+  expect(audio().src).toBe(sessionUrl('101').replace('.flac', '.wav'));
+  audio().dispatchEvent(new Event('error'));
+  await settle();
+  expect(audio().src).toBe(sessionUrl('101') + '?indexed=1');
+  audio().readyState = 1;
+  audio().dispatchEvent(new Event('loadedmetadata'));
+  await settle();
+  expect(audio().paused).toBe(false);
+  expect(sources.mining).toHaveBeenCalledTimes(1);
+  expect(sources.original).not.toHaveBeenCalled();
+});
+
 it('holds Windows playback beyond the local deadline until the cloud has sufficient audio', async () => {
   vi.stubGlobal('chrome', { webview: {} });
   mockSession();

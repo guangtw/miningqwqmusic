@@ -4,7 +4,8 @@ import type { PlayUnblockMode } from "@/src/types/music";
 
 // Reuse the highest-quality source just resolved for this listening session.
 export function miningSessionCookie(request: Request) {
-  return request.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => /^mqm_refresh_token=[^;\s]+$/.test(s));
+  const tokens = request.headers.get("cookie")?.split(";").map(s => s.trim()).filter(s => /^mqm_refresh_token\s*=/.test(s));
+  if (tokens?.length === 1 && /^mqm_refresh_token=[^;\s]+$/.test(tokens[0])) return tokens[0];
 }
 export function miningSessionOwner(cookie: string) {
   return createHash("sha256").update(cookie).digest("hex");
@@ -12,6 +13,11 @@ export function miningSessionOwner(cookie: string) {
 type Issued = { track: string; version: number; mode: PlayUnblockMode; source: ApiPlaySource; until: number };
 const state = globalThis as typeof globalThis & { __miningIssuedSources?: Map<string, Issued> };
 const issued = state.__miningIssuedSources ??= new Map();
+export function moveSessionSource(previous: string, next: string) {
+  const item = issued.get(previous);
+  issued.delete(previous);
+  if (item && item.until > Date.now()) issued.set(next, item);
+}
 export function rememberSessionSource(request: Request, track: string, version: number, mode: PlayUnblockMode, source: ApiPlaySource,
   lifetimeMs = 300000) {
   const cookie = miningSessionCookie(request);

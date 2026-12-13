@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { miningAudio, miningSource } from '@/src/lib/music/mining-assets';
 import { prepareSessionMining, releaseSessionMining, warmNextMining } from '@/src/lib/music/session-mining';
 import { requestContext } from '@/src/lib/music/request-context';
+import { NextRequest } from 'next/server';
+import { POST as accountPost } from '@/app/api/account/[...path]/route';
 
 const { lookup, render } = vi.hoisted(() => ({ lookup: vi.fn(), render: vi.fn() }));
 vi.mock('@/src/lib/music/service', () => ({ getPlaySource: lookup }));
@@ -44,6 +46,50 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+});
+
+it('keeps an existing web player across two real proxy refreshes but never a login or a failed refresh', async () => {
+  const id = '87005';
+  const first = 'a'.repeat(64), second = 'b'.repeat(64), third = 'c'.repeat(64);
+  const src = await prepareSessionMining(request(first), id, 'auto');
+  const name = src.url.split('/').at(-1)!;
+  const key = name.slice(8, -5);
+  cleanups.push(async () => {
+    for (const token of [first, second, third]) await releaseSessionMining(request(token), id, key);
+  });
+  const check = async (token: string) => {
+    const response = await miningAudio(request(token), id, name);
+    await response.body?.cancel();
+    return response.status;
+  };
+  async function rotate(from: string, to: string, action = 'refresh', status = 200) {
+    const original = globalThis.fetch;
+    const cookie = 'mqm_refresh_token=' + to + '; Path=/; Secure; HttpOnly';
+    vi.stubGlobal('fetch', async () => Response.json({ code: status === 200 ? 0 : 5203 }, { status, headers: { 'set-cookie': cookie } }));
+    try {
+      const res = await accountPost(new NextRequest('https://echo.invalid/api/account/auth/' + action, {
+        method: 'POST', headers: { cookie: 'mqm_refresh_token=' + from },
+      }), { params: Promise.resolve({ path: ['auth', action] }) });
+      expect(res.status).toBe(status);
+      expect(res.headers.get('set-cookie')).toContain(cookie);
+    } finally { vi.stubGlobal('fetch', original); }
+  }
+  expect(await check(first)).toBe(206);
+  await rotate(first, second, 'login');
+  expect(await check(second)).toBe(404);
+  await rotate(first, second, 'refresh', 401);
+  expect(await check(second)).toBe(404);
+  await rotate(first, second);
+  expect(await check(second)).toBe(206);
+  expect(await check(first)).toBe(404);
+  await rotate(second, third);
+  expect(await check(second)).toBe(404);
+  expect(await check(third)).toBe(206);
+  expect(await check('unrelated')).toBe(404);
+  expect((await prepareSessionMining(request(third), id, 'auto')).url).toBe(src.url);
+  expect(render).toHaveBeenCalledTimes(1);
+  version++;
+  expect(await check(third)).toBe(404);
 });
 
 it('only releases the owner\'s startup wait when the continuous render has enough data', async () => {

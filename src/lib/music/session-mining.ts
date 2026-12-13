@@ -8,7 +8,7 @@ import { retryAfterMs } from "@/src/lib/http";
 import { accountServiceUrl } from "@/src/lib/account-service";
 import type { PlaySource, PlayUnblockMode } from "@/src/types/music";
 import { officialAudioHttpsUrl } from "./offline-audio";
-import { miningSessionCookie, miningSessionOwner, recentSessionSource, rememberSessionSource } from "./session-play-source";
+import { miningSessionCookie, miningSessionOwner, moveSessionSource, recentSessionSource, rememberSessionSource } from "./session-play-source";
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
 import { resumableRecording } from "./mining-transfer";
@@ -121,6 +121,23 @@ class Job {
 type Pool = { jobs: Map<string, Job>; tickets: Map<string, Ticket>; scheduler: MiningScheduler };
 const shared = globalThis as typeof globalThis & { __miningStreams?: Pool };
 const pool: Pool = shared.__miningStreams ??= { jobs: new Map(), tickets: new Map(), scheduler: new MiningScheduler(3) };
+
+// All tabs share the rotating HttpOnly cookie. Move only existing state on
+// the account service's successful rotation, never on login or client input.
+// Every new reader still verifies the current grant, version and deadlines.
+export function rotateMiningSession(request: Request, cookies: string[]) {
+  const previous = miningSessionCookie(request);
+  const replacements = cookies.filter(value => value.startsWith("mqm_refresh_token="));
+  if (!previous || replacements.length !== 1) return;
+  const next = replacements[0].split(";", 1)[0];
+  if (!/^mqm_refresh_token=[A-Za-z0-9_-]{64}$/.test(next) || previous === next) return;
+  const before = miningSessionOwner(previous);
+  const after = miningSessionOwner(next);
+  for (const ticket of pool.tickets.values()) {
+    if (ticket.owner === before) ticket.owner = after;
+  }
+  moveSessionSource(before, after);
+}
 
 function drop(ticket: Ticket) {
   pool.tickets.delete(ticket.key);

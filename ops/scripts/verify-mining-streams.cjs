@@ -119,6 +119,20 @@ async function listen({ id, cookie }, start) {
       const denied = await fetch(url, { method: 'HEAD', headers, signal: limit });
       if (denied.status !== 404) throw Error('Audio crossed session boundary');
     }
+    // Opening a second web tab refreshes the same browser session. A new
+    // range must work with its replacement cookie, not the revoked one.
+    const refresh = await fetch(origin + '/api/account/auth/refresh', {
+      method: 'POST', headers: { cookie: first.cookie }, signal: limit
+    });
+    const replacement = refresh.headers.getSetCookie().find(line => line.startsWith('mqm_refresh_token='))?.split(';')[0];
+    if (!refresh.ok || (await refresh.json()).code !== 0 || !replacement || replacement === first.cookie) throw Error('Mining QA refresh failed');
+    const stale = await fetch(first.url, { method: 'HEAD', headers: { cookie: first.cookie }, signal: limit });
+    first.cookie = replacement;
+    const resumed = await fetch(wave, { headers: { cookie: replacement, range: 'bytes=' + at + '-' + (at + first.probe.length - 1) }, signal: limit });
+    if (stale.status !== 404 || resumed.status !== 206 || !first.probe.equals(Buffer.from(await resumed.arrayBuffer()))) {
+      throw Error('Mining session did not survive browser renewal safely');
+    }
+    console.log('MINING_WEB_RENEWAL_VERIFIED');
     for (const { value } of results) await fetch(value.url, { method: 'DELETE', headers: { cookie: value.cookie }, signal: limit });
     if (results.some(r => r.value.audibleMs > 8000)) throw Error('Three-listener cold start exceeded eight seconds');
   } finally {

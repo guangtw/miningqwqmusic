@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { failure } from "@/src/lib/api-response";
 import { createTraceId } from "@/src/lib/trace";
 import { accountServiceUrl } from "@/src/lib/account-service";
+import { rotateMiningSession } from "@/src/lib/music/session-mining";
 import { isIP } from "node:net";
 import {emailRequestOriginAllowed} from "@/src/lib/email-request-origin";
 
@@ -111,16 +112,12 @@ async function proxyAccountRequest(request: NextRequest, pathSegments: string[])
     }
 
     const setCookieGetter = (upstreamResponse.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
-    if (typeof setCookieGetter === "function") {
-      const cookies = setCookieGetter.call(upstreamResponse.headers);
-      for (const cookie of cookies) {
-        headers.append("set-cookie", cookie);
-      }
-    } else {
-      const cookieHeader = upstreamResponse.headers.get("set-cookie");
-      if (cookieHeader) {
-        headers.set("set-cookie", cookieHeader);
-      }
+    const cookies = typeof setCookieGetter === "function" ? setCookieGetter.call(upstreamResponse.headers)
+      : [upstreamResponse.headers.get("set-cookie")].filter((value): value is string => !!value);
+    for (const cookie of cookies) headers.append("set-cookie", cookie);
+    if (method === "POST" && pathSegments.length === 2 && pathSegments[0] === "auth" &&
+        pathSegments[1] === "refresh" && upstreamResponse.status === 200) {
+      rotateMiningSession(request, cookies);
     }
 
     headers.set("cache-control", "no-store");

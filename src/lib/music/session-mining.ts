@@ -84,7 +84,7 @@ type SeekWindow = {
   first: number; last: number; file?: FileHandle; controller: AbortController; reserved: number; readers: number;
 };
 const RATE = 48000;
-// Preserve existing window boundaries. Both EQ clocks (1056 and 128 frames) divide PHASE.
+// Preserve existing window boundaries. EQ clocks (1056, 128) and contrast hop (256) divide PHASE.
 const PHASE = 211200;
 const PREROLL = 24 * RATE;
 

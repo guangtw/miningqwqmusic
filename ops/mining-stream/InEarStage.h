@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PeakGuard.h"
+#include "SpectralContrast.h"
 #include "FrozenStage.h"
 
 namespace mining {
@@ -21,6 +22,8 @@ class InEarStage {
             return {mid - lo, air.push(x) - mid};
         }
     } midSplit_, sideSplit_;
+
+    Split::Pole roomBass_{210};
 
     struct Space {
         // The presence band runs out of width sooner on dense mixes.
@@ -55,6 +58,7 @@ class InEarStage {
     std::array<Dry, firDelay> direct_{};
     std::array<double, 2048> room_{};
     size_t dryPos_ = 0, roomPos_ = 0;
+    SpectralContrast contrast_;
     PeakGuard guard_;
 
     // All-pass diffusion smears the individual taps of the room return
@@ -71,19 +75,23 @@ class InEarStage {
     };
     Diffuser<173> first_;
     Diffuser<251> second_;
+    Diffuser<419> scatter_;
+    Diffuser<593> far_;
 
     double reflection(double send) {
-        room_[roomPos_] = send;
+        // Keep the extra room off the bass image. The direct bass path is untouched.
+        room_[roomPos_] = send - roomBass_.push(send);
         auto tap = [this](size_t age) { return room_[(roomPos_ + room_.size() - age) % room_.size()]; };
         // Early reflections at 8-34 ms. The entire return cancels on mono fold-down.
         const double wet = .132 * tap(383) - .114 * tap(601) + .091 * tap(827)
                          + .076 * tap(1093) - .062 * tap(1303) - .045 * tap(1613);
         roomPos_ = (roomPos_ + 1) % room_.size();
-        return 1.68 * second_.push(first_.push(wet, .51), -.47);
+        const double near = second_.push(first_.push(wet, .51), -.47);
+        return 1.42 * near + 2.75 * far_.push(scatter_.push(near, -.49), .53);
     }
 
 public:
-    static constexpr int latency = firDelay + PeakGuard::latency;
+    static constexpr int latency = firDelay + SpectralContrast::latency + PeakGuard::latency;
 
     template<class Convolution>
     void processConvolved(float* stereo, size_t frames, StreamEq& eq, Convolution wet) {
@@ -102,12 +110,13 @@ public:
             const auto [front, cross, surround] = wet(i);
             double center = m + .58 * (front - m);
             const double width = .14 + .16 * lower_.gain + .15 * upper_.gain;
-            double side = s + .31 * cross + width * surround;
-            side += .66 * lower_.gain * sl + .27 * upper_.gain * sh;
+            double side = s + .21 * cross + width * surround;
+            side += .46 * lower_.gain * sl + .19 * upper_.gain * sh;
             eq.apply(center, side, m, s);
             side += room;
-            left = static_cast<float>(.70 * (center + side));
-            right = static_cast<float>(.70 * (center - side));
+            contrast_.process(center, side);
+            left = static_cast<float>(.62 * (center + side));
+            right = static_cast<float>(.62 * (center - side));
             guard_.process(left, right);
         }
     }

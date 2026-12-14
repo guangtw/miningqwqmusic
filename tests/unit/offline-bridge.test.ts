@@ -52,18 +52,18 @@ afterEach(() => {
 });
 
 describe('MiningOffline v1', () => {
-  it('does not reuse a pre-upgrade mix even when its source is still current', async () => {
-    const calls = install(() => caps);
-    const key = 'mining.completed-cache.v1';
-    localStorage.setItem(key, JSON.stringify([{ id: row.id, track: track.id, input: source.offline!.md5,
-      output: source.offline!.md5, until: Date.now() + 60000 }]));
-    try {
-      expect(await findRenderedCopy(track.id, 'auto', new AbortController().signal)).toBeUndefined();
-      expect(calls).not.toHaveBeenCalled();
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
+  it.each(['mining.completed-cache.v1', 'mining.completed-cache.inear-v1'])(
+    'ignores pre-upgrade mix %s even when its source is still current', async key => {
+      const calls = install(() => caps);
+      localStorage.setItem(key, JSON.stringify([{ id: row.id, track: track.id, input: source.offline!.md5,
+        output: source.offline!.md5, until: Date.now() + 60000 }]));
+      try {
+        expect(await findRenderedCopy(track.id, 'auto', new AbortController().signal)).toBeUndefined();
+        expect(calls).not.toHaveBeenCalled();
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
 
   it('orders a late fill before the next two audible versions and preserves the selected download', async () => {
     const started = deferred<void>();

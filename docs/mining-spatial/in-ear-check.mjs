@@ -56,6 +56,46 @@ assert.ok(mix.ratio > -8 && mix.ratio < -2, 'moderate-width band');
 const bass = analyze(render(signal(rate, i => [.17 * wave(i, 54), .045 * wave(i, 62)])), rate / 2);
 assert.ok(bass.ratio < -10 && bass.ratio > -16, 'low-frequency spread');
 
+// An isolated hit must not acquire a second attack ahead of its real one,
+// including when it lands between different analysis hops.
+for (const offset of [0, 64, 128, 192]) {
+  const at = 8192 + offset;
+  const impulse = render(signal(16901, i => [i === at ? .48 : 0, 0]));
+  assert.equal(analyze(impulse).index, at);
+  const pre = analyze(impulse.subarray(0, (at - 96) * 6));
+  assert.ok(pre.peak < .0001, 'pre-echo before pulse');
+}
+for (const pan of [-1, 1]) {
+  const oneSide = render(signal(rate, i => {
+    const tone = .125 * wave(i, 1250);
+    return [tone, tone * pan];
+  }));
+  let direct = 0, opposite = 0;
+  for (let i = rate / 2; i < rate; ++i) {
+    direct += sample(oneSide, i * 2 + Number(pan < 0)) ** 2;
+    opposite += sample(oneSide, i * 2 + Number(pan > 0)) ** 2;
+  }
+  assert.ok(direct > opposite * 30, 'hard pan stays on its original side');
+}
+
+// The initial attack gets extra definition, but sustained energy settles.
+// Ratios are measured on the same note, independent of master level.
+function noteAccent(leadIn) {
+  const note = render(signal(2 * rate, i => [(i < rate / 2 ? leadIn : .14) * wave(i, 2250), 0]));
+  function energyDb(ms) {
+    const start = 48 * ms, end = start + 960;
+    const { mid, side } = analyze(note.subarray(start * 6, end * 6));
+    return 10 * Math.log10(mid + side);
+  }
+  assert.ok(Math.abs(energyDb(1400) - energyDb(1800)) < .15, 'no sustained modulation');
+  return energyDb(500) - energyDb(1800);
+}
+// From silence the presence EQ is still fading in. A quiet lead-in lets
+// that EQ settle, so both onsets need separate measurements.
+const coldDb = noteAccent(0), accentDb = noteAccent(.045);
+assert.ok(coldDb > .3 && coldDb < 2, 'attack from silence: ' + coldDb);
+assert.ok(accentDb > 1.5 && accentDb < 3, 'attack over a bed: ' + accentDb);
+
 // Off-grid hot tone. The interpolated peak falls between the largest samples.
 const hot = render(signal(rate, i => [1.7 * Math.sin(Math.PI * (.5 * i + .25)), 0]));
 // At 12 kHz adjacent samples are in quadrature. Recover sine amplitude
@@ -80,4 +120,4 @@ for (let i = 0; i < whole.length; i += 3) {
   maxDelta = Math.max(maxDelta, Math.abs(whole.readIntLE(i, 3) - seek.readIntLE(i, 3)));
 }
 assert.ok(maxDelta <= 4, 'warmed seek delta in PCM24 steps: ' + maxDelta);
-console.log({ centerDb: center.ratio, mixDb: mix.ratio, bassDb: bass.ratio, hotPeak, maxDelta });
+console.log({ centerDb: center.ratio, mixDb: mix.ratio, bassDb: bass.ratio, hotPeak, coldDb, accentDb, maxDelta });

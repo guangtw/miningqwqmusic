@@ -210,7 +210,8 @@ async function liveAccountQa(origin) {
   execFileSync(node, [path.join(packageDir, 'ops/verify-account-session.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 150000 });
   const streamFiles = ['src/lib/music/session-mining.ts', 'src/lib/music/mining-stream.ts', 'src/lib/music/mining-scheduler.ts',
     'src/lib/music/mining-assets.ts', 'src/lib/music/mining-transfer.ts', 'ops/mining-stream/stage.cpp', 'ops/mining-stream/FrozenStage.h',
-    'ops/mining-stream/InEarStage.h', 'ops/mining-stream/PeakGuard.h', 'ops/mining-stream/StreamEq.h', 'ops/mining-stream/StreamConvolution.h'];
+    'ops/mining-stream/InEarStage.h', 'ops/mining-stream/PeakGuard.h', 'ops/mining-stream/StreamEq.h', 'ops/mining-stream/StreamConvolution.h',
+    'ops/mining-stream/SpectralContrast.h', 'ops/mining-stream/Radix2.h'];
   if (streamFiles.some(file => !fs.existsSync(path.join(previousMusic, file)) ||
       digest(path.join(previousMusic, file)) !== digest(path.join(musicRelease, file)))) {
     execFileSync(node, [path.join(packageDir, 'ops/verify-mining-streams.cjs'), origin, loginRelease],

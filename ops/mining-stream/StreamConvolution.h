@@ -1,6 +1,7 @@
 #pragma once
 
 #include "InEarStage.h"
+#include "Radix2.h"
 #include <complex>
 
 namespace mining {
@@ -11,34 +12,17 @@ class StreamConvolution {
     static constexpr size_t block = 4096, n = 8192;
     using Spectrum = std::array<Complex, n>;
     Spectrum centerCross_{}, surround_{}, input_{}, centerCrossOut_{}, surroundOut_{};
-    std::array<Complex, n / 2> roots_{};
-    std::array<size_t, n> reverse_{};
+    Radix2<n> fft_;
     static constexpr size_t tail = 2546 - 1;
     std::array<Complex, tail> midTail_{};
     std::array<double, tail> sideTail_{};
 
-    void fft(Spectrum& data, bool inverse = false) {
-        for (size_t i = 0; i < n; ++i) if (i < reverse_[i]) std::swap(data[i], data[reverse_[i]]);
-        for (size_t step = 2; step <= n; step *= 2) {
-            const auto half = step / 2;
-            for (size_t base = 0; base < n; base += step) {
-                for (size_t j = 0; j < half; ++j) {
-                    const auto root = roots_[j * (n / step)];
-                    const auto a = data[base+j], b = data[base+j+half] * (inverse ? std::conj(root) : root);
-                    data[base+j] = a+b;
-                    data[base+j+half] = a-b;
-                }
-            }
-        }
-    }
 public:
     explicit StreamConvolution(const Kernels& k) {
-        for (size_t i = 0; i < roots_.size(); ++i) roots_[i] = std::polar(1., -2 * std::acos(-1.) * i / n);
-        for (size_t i = 1; i < n; ++i) reverse_[i] = reverse_[i >> 1] / 2 + (i & 1) * (n / 2);
         for (size_t i = 0; i < k.center.size(); ++i) centerCross_[i] = Complex(k.center[i], k.crossfeed[i]) / double(n);
         for (size_t i = 0; i < k.surround.size(); ++i) surround_[i] = k.surround[i] / double(n);
-        fft(centerCross_);
-        fft(surround_);
+        fft_(centerCross_);
+        fft_(surround_);
     }
     void process(InEarStage& stage, StreamEq& eq, float* pcm, size_t frames) {
         while (frames) {
@@ -48,14 +32,14 @@ public:
                 input_[i] = {(l+r)*.5f, (l-r)*.5f};
             }
             std::fill(input_.begin()+count, input_.end(), Complex{});
-            fft(input_);
+            fft_(input_);
             for (size_t k = 0; k < n; ++k) {
                 const auto a = input_[k], b = std::conj(input_[(n-k)%n]);
                 centerCrossOut_[k] = (a+b) * .5 * centerCross_[k];
                 surroundOut_[k] = (a-b) * Complex(0, -.5) * surround_[k];
             }
-            fft(centerCrossOut_, true);
-            fft(surroundOut_, true);
+            fft_(centerCrossOut_, true);
+            fft_(surroundOut_, true);
             for (size_t i = 0; i < tail; ++i) {
                 centerCrossOut_[i] += midTail_[i];
                 surroundOut_[i] += sideTail_[i];

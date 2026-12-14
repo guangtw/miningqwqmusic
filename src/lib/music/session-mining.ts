@@ -84,7 +84,7 @@ type SeekWindow = {
   first: number; last: number; file?: FileHandle; controller: AbortController; reserved: number; readers: number;
 };
 const RATE = 48000;
-// Common boundary of the 19200-frame width, 1056-frame spectral and 128-frame contour updates.
+// Preserve existing window boundaries. Both EQ clocks (1056 and 128 frames) divide PHASE.
 const PHASE = 211200;
 const PREROLL = 24 * RATE;
 

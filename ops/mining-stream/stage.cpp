@@ -16,11 +16,11 @@ int main(int argc, char** argv) {
         if (std::fread(part.first, sizeof(float), part.second, kernels) != part.second) return 1;
     }
     std::fclose(kernels);
-    mining::FrozenStage stage(bank);
-    mining::StreamEq eq;
+    mining::InEarStage stage;
+    mining::StreamEq eq(mining::StreamEq::Profile::InEar);
     mining::StreamConvolution convolution(bank);
     std::array<float, 4096 * 2> block{};
-    long input = 0, written = 0, skip = mining::FrozenStage::latency;
+    long input = 0, written = 0, skip = mining::InEarStage::latency;
     auto emit = [&](long frames) {
         convolution.process(stage, eq, block.data(), frames);
         const long offset = std::min(skip, frames);

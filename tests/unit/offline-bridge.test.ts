@@ -3,7 +3,7 @@ import { music } from '@/src/frontend/api/music';
 import { authStore } from '@/src/frontend/lib/account';
 import { downloadTrack } from '@/src/frontend/lib/download';
 import {
-  enqueueOfflineDownload, findOfflineAudio, hasOfflineAudio, listOfflineAudio, offlineCapabilities, recordAudibleCache, supportsOfflineAudio,
+  enqueueOfflineDownload, findOfflineAudio, findRenderedCopy, hasOfflineAudio, listOfflineAudio, offlineCapabilities, recordAudibleCache, supportsOfflineAudio,
 } from '@/src/frontend/lib/offlineAudio';
 import { updateSettings } from '@/src/frontend/lib/settings';
 import { toastStore } from '@/src/frontend/lib/toast';
@@ -52,6 +52,19 @@ afterEach(() => {
 });
 
 describe('MiningOffline v1', () => {
+  it('does not reuse a pre-upgrade mix even when its source is still current', async () => {
+    const calls = install(() => caps);
+    const key = 'mining.completed-cache.v1';
+    localStorage.setItem(key, JSON.stringify([{ id: row.id, track: track.id, input: source.offline!.md5,
+      output: source.offline!.md5, until: Date.now() + 60000 }]));
+    try {
+      expect(await findRenderedCopy(track.id, 'auto', new AbortController().signal)).toBeUndefined();
+      expect(calls).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('orders a late fill before the next two audible versions and preserves the selected download', async () => {
     const started = deferred<void>();
     const finish = deferred<object>();

@@ -8,6 +8,7 @@ namespace mining {
 // Native 48 kHz mid/side tone controls. The four bands and their gain limits
 // follow the site's adaptive EQ. State belongs to one uninterrupted decoder.
 class StreamEq {
+    const bool inEar_;
     struct Filter {
         double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
         double sample(double x) {
@@ -58,10 +59,12 @@ class StreamEq {
     std::array<Filter, 4> filters_{};
     std::array<double, 4> gains_{};
     int write_ = 0, until_ = n;
-    double flatness = 0, voiceBody = 0, midEdge = NAN, sideHistory = NAN, sideColor = NAN;
-    Filter lowBand, lowPass, centerVoiceBand, sideVoiceBand, highPass, bass, presence;
+    double flatness = 0, voiceBody = 0, midEdge = 0, sideHistory = 0, sideColor = 0;
+    // Production uses -ffast-math, which can fold isnan() to false.
+    bool newPhrase = true;
+    Filter lowBand, lowPass, centerVoiceBand, sideVoiceBand, highPass, bass, presence, sub, warmth, air;
     double lowEnergy = 0, fullEnergy = 0, voiceEnergy = 0, sideEnergy = 0, highEnergy = 0;
-    double fast = 0, low = 0, full = 0, voice = 0, sideVoice = 0, high = 0, bassDb = 0, voiceDb = 0;
+    double fast = 0, low = 0, full = 0, voice = 0, sideVoice = 0, high = 0, bassDb = 0, voiceDb = 0, subDb = 0;
     int contourFrames = 0;
     static double unit(double x, double lo, double hi) { return std::clamp((x - lo) / (hi - lo), 0., 1.); }
     Levels levels(const std::array<float, n> &ring) {
@@ -114,24 +117,28 @@ class StreamEq {
         double dt = hop / (double)48000;
         voiceBody = std::max(unit(std::max(m[3], m[4]), -58, -37), voiceBody * std::exp(-dt / .18));
         double broad = unit(flatness, .025, .32);
-        if (std::isnan(midEdge))
+        if (newPhrase)
             midEdge = edge;
         double edgeRise = edge - midEdge;
-        if (peakM > -60)
-            midEdge += (1 - std::exp(-dt / 1.8)) * (edge - midEdge);
+        if (peakM > -60 || inEar_)
+            midEdge += (1 - std::exp(-dt / (inEar_ ? 1.35 : 1.8))) * (edge - midEdge);
         double sharp = std::max(unit(edge, -1.7, 5.3) * unit(m[6] - peakM, -22, -11) * unit(m[6], -62, -44) *
                                     (.38 + .62 * broad) * (.52 + .48 * voiceBody),
                                 unit(edgeRise, 2, 9) * unit(m[6] - peakM, -23, -10) * unit(m[6], -60, -41) * broad *
                                     voiceBody);
         double band = std::max(s[6], s[7]), tilt = s[7] - s[5], color = .55 * (s[6] - s[5]) + .45 * tilt;
-        if (std::isnan(sideHistory))
+        if (newPhrase) {
             sideHistory = band;
-        if (std::isnan(sideColor))
             sideColor = color;
+        }
         double onset = unit(band - sideHistory, 3, 12), departure = color - sideColor;
         sideHistory += (1 - std::exp(-dt / .32)) * (band - sideHistory);
         double present = unit(band - peakS, -35, -19) * unit(band, -69, -49);
-        if (present > .1)
+        // Keep old spectral history from surviving a long mid-only passage.
+        // Bound the memory relative to the 24 s preroll, including quiet bands.
+        if (inEar_)
+            sideColor += (1 - std::exp(-dt / 1.35)) * (color - sideColor);
+        else if (present > .1)
             sideColor += (1 - std::exp(-dt / 2.4)) * std::max(-12., std::min(12., departure));
         double lift = .95 * (1 - unit(tilt, -17, -8)) + .95 * unit(-departure, 1.5, 7.5);
         double cut = 1.05 * unit(tilt, -4.5, 2) + .95 * unit(departure, 2, 8);
@@ -140,10 +147,8 @@ class StreamEq {
             1.7 * (1 - unit(presence, -3.8, 2.4)) * (1 - sharp) * unit(m[4] - peakM, -33, -20) *
                 unit(m[4], -64, -46),
             -2.6 * sharp, present * std::max(-1.65, std::min(1.65, lift - cut)) * (1 - .82 * onset)};
-        if (quiet) {
-            sideHistory = sideColor = midEdge = NAN;
-            voiceBody = 0;
-        }
+        newPhrase = quiet;
+        if (quiet) voiceBody = 0;
         const double hz[] = {330, 2450, 7200, 8900}, q[] = {.82, .85, 1.4, .7};
         const double attack[] = {.22, .21, .022, .16}, release[] = {.75, .53, .20, .56};
         for (int i = 0; i < 4; ++i) {
@@ -155,7 +160,10 @@ class StreamEq {
     }
 
 public:
-    StreamEq() {
+    enum class Profile { Frozen, InEar };
+    explicit StreamEq(Profile profile = Profile::Frozen) : inEar_(profile == Profile::InEar) {
+        warmth.tune(285, .83, -.50);
+        air.tune(10900, .7, .63, true);
         lowBand.detector(2 * M_PI * 77 / 48000, .85, 0);
         lowPass.detector(2 * M_PI * 150 / 48000, .7071, 1);
         centerVoiceBand.detector(2 * M_PI * 1800 / 48000, .83, 0);
@@ -208,12 +216,22 @@ public:
             double vt = .93 * smooth((voice - .000010) / .00045) * smooth((centered - .53) / .34) *
                         (1 - smooth((bright - .095) / .50));
             voiceDb = follow(voiceDb, vt, vt > voiceDb ? .13 : .055);
-            bass.tune(77, .93, bassDb, false);
+            // Support the bottom octave in lighter mixes without stacking
+            // boosts on masters already dominated by sustained bass.
+            if (inEar_) {
+                const double depth = active * (1 - .84 * dense) * (1 - .68 * absolute) * 2.10;
+                subDb = follow(subDb, depth, depth > subDb ? .065 : .21);
+                sub.tune(49, .82, subDb);
+                bass.tune(82, .96, bassDb);
+            } else {
+                bass.tune(77, .93, bassDb);
+            }
             presence.tune(1860, .94, voiceDb, false);
             contourFrames = 0;
             lowEnergy = fullEnergy = voiceEnergy = sideEnergy = highEnergy = 0;
         }
-        center = presence.sample(bass.sample(center));
+        center = inEar_ ? air.sample(presence.sample(warmth.sample(bass.sample(sub.sample(center)))))
+                        : presence.sample(bass.sample(center));
     }
     void process(float *stereo, size_t frames) {
         for (size_t i = 0; i < frames; ++i) {

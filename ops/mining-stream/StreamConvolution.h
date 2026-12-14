@@ -1,11 +1,11 @@
 #pragma once
 
-#include "FrozenStage.h"
+#include "InEarStage.h"
 #include <complex>
 
 namespace mining {
-// Overlap-add FIR for the three frozen kernels. All filter tails, the width
-// envelope, room delays and EQ belong to the same continuous renderer.
+// Overlap-add FIR for the three frozen kernels. All filter tails, the spatial
+// analysis, room delays and EQ belong to the same continuous renderer.
 class StreamConvolution {
     using Complex = std::complex<double>;
     static constexpr size_t block = 4096, n = 8192;
@@ -40,7 +40,7 @@ public:
         fft(centerCross_);
         fft(surround_);
     }
-    void process(FrozenStage& stage, StreamEq& eq, float* pcm, size_t frames) {
+    void process(InEarStage& stage, StreamEq& eq, float* pcm, size_t frames) {
         while (frames) {
             const size_t count = std::min(frames, block);
             for (size_t i = 0; i < count; ++i) {
@@ -60,7 +60,7 @@ public:
                 centerCrossOut_[i] += midTail_[i];
                 surroundOut_[i] += sideTail_[i];
             }
-            stage.processConvolved(pcm, count, &eq, [&](size_t i, const float*, const float*) {
+            stage.processConvolved(pcm, count, eq, [&](size_t i) {
                 return std::array<float, 3>{float(centerCrossOut_[i].real()), float(centerCrossOut_[i].imag()),
                                             float(surroundOut_[i].real())};
             });

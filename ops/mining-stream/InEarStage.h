@@ -108,15 +108,17 @@ public:
             const double room = reflection(ambienceLow + .78 * ambienceHigh);
 
             const auto [front, cross, surround] = wet(i);
-            double center = m + .58 * (front - m);
-            const double width = .14 + .16 * lower_.gain + .15 * upper_.gain;
-            double side = s + .21 * cross + width * surround;
-            side += .46 * lower_.gain * sl + .19 * upper_.gain * sh;
+            double center = m + .39 * (front - m);
+            // The surround kernel peaks around 2 kHz. Keep most of the
+            // depth in the diffuse return instead of doubling the presence band.
+            const double width = .065 + .065 * lower_.gain + .055 * upper_.gain;
+            double side = s + .14 * cross + width * surround;
+            side += .27 * lower_.gain * sl + .075 * upper_.gain * sh;
             eq.apply(center, side, m, s);
-            side += room;
+            side += .78 * room;
             contrast_.process(center, side);
-            left = static_cast<float>(.62 * (center + side));
-            right = static_cast<float>(.62 * (center - side));
+            left = static_cast<float>(.74 * (center + side));
+            right = static_cast<float>(.74 * (center - side));
             guard_.process(left, right);
         }
     }

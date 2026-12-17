@@ -1,10 +1,15 @@
 #include "StreamConvolution.h"
+#include "VocalBlend.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 // Input is interleaved 48 kHz float32 stereo. Output is little-endian PCM24.
 int main(int argc, char** argv) {
-    if (argc != 3) return 1;
+    // The local audition tool supplies an already enhanced mix. Session
+    // playback always uses the default streaming estimator.
+    const bool preblended = argc == 4 && std::strcmp(argv[3], "--preblended") == 0;
+    if (argc != 3 && !preblended) return 1;
     const long target = std::atol(argv[2]);
     if (target < 1 || target > 48000L * 1200) return 1;
     mining::Kernels bank;
@@ -17,11 +22,13 @@ int main(int argc, char** argv) {
     }
     std::fclose(kernels);
     mining::InEarStage stage;
+    mining::VocalBlend vocals;
     mining::StreamEq eq(mining::StreamEq::Profile::InEar);
     mining::StreamConvolution convolution(bank);
     std::array<float, 4096 * 2> block{};
-    long input = 0, written = 0, skip = mining::InEarStage::latency;
+    long input = 0, written = 0, skip = mining::InEarStage::latency + (preblended ? 0 : mining::VocalBlend::latency);
     auto emit = [&](long frames) {
+        if (!preblended) vocals.process(block.data(), frames);
         convolution.process(stage, eq, block.data(), frames);
         const long offset = std::min(skip, frames);
         skip -= offset;

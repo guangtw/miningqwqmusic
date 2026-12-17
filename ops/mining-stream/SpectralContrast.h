@@ -16,22 +16,23 @@ class SpectralContrast {
         double attackDb, tailDb;
     };
     static constexpr Range ranges[] = {
-        {3, 5.2, 0}, {6, 3.4, .6}, {11, 2.4, 2.5}, {19, 2.6, 3.8},
-        {32, 3.0, 3.6}, {51, 3.4, 3.2}, {81, 2.9, 3.1}, {121, 2.5, 2.7},
-        {194, 1.25, 1.3}, {301, 2.9, 2.8}, {513, 2.2, .8}
+        {3, 4.1, 0}, {6, 2.9, .6}, {11, 2.4, 2.5}, {19, 2.6, 3.8},
+        {32, 3.0, 2.8}, {51, 3.4, 2.2}, {81, 2.9, 2.3}, {121, 2.5, 1.9},
+        {194, 1.25, 1.1}, {301, 2.9, 2.8}, {513, 2.2, .8}
     };
     static constexpr size_t count = sizeof(ranges) / sizeof(Range);
     struct Gains { double mid = 1, side = 1; };
     struct History {
         double recent = 0, body = 0, mid = 0, side = 0;
         Complex cross{};
-        double attack = 0, tail = 0, energy = 0, extra = 0;
+        double attack = 0, tail = 0, energy = 0, extra = 0, center = 0;
     };
     std::array<History, count> history_{};
     std::array<Complex, n> input_{}, output_{}, spectrum_{};
     std::array<double, n> window_{};
     size_t pos_ = 0;
     double recentEnergy_ = 0, futureEnergy_ = 0;
+    double lead_ = 0, edge_ = 0;
     Radix2<n> fft_;
 
     static double ramp(double x) {
@@ -42,13 +43,15 @@ class SpectralContrast {
     Gains measure(size_t band, size_t begin) {
         auto& h = history_[band];
         const auto range = ranges[band];
-        double m = 0, s = 0;
+        double m = 0, s = 0, center = 0;
         Complex cross{};
         for (size_t k = begin; k < range.end; ++k) {
             const auto a = spectrum_[k], b = std::conj(spectrum_[(n - k) % n]);
             const auto mid = (a + b) * .5, side = (a - b) * Complex(0, -.5);
-            m += std::norm(mid);
-            s += std::norm(side);
+            const double pm = std::norm(mid), ps = std::norm(side);
+            m += pm;
+            s += ps;
+            center += std::max(0., pm - 3 * ps);
             cross += mid * std::conj(side);
         }
 
@@ -68,6 +71,7 @@ class SpectralContrast {
         // different phases. Keep those images stable, including hard pans.
         h.mid += .095 * (m - h.mid);
         h.side += .095 * (s - h.side);
+        h.center += .095 * (center - h.center);
         h.cross += .095 * (cross - h.cross);
         const double coherence = std::norm(h.cross) / (h.mid * h.side + 1e-12);
         const double share = h.side / (h.mid + h.side + floor);
@@ -87,12 +91,58 @@ class SpectralContrast {
         return {gm * trim, gs * trim};
     }
 
+    void focus(std::array<Gains, count>& gains) {
+        // Look for a centered lead spanning both body and articulation.
+        // Estimate it from individual bins: a wide bed in the same band
+        // can otherwise hide the lead from a broadband M/S detector.
+        const auto& h = history_;
+        const auto evidence = [&](size_t from, size_t to) {
+            double center = 0, total = 0;
+            for (size_t b = from; b < to; ++b) {
+                center += h[b].center;
+                total += h[b].mid + h[b].side;
+            }
+            return ramp((center / (total + .5) - .12) / .55);
+        };
+        // Leave a gap between the detectors. One held tone straddling
+        // the boundary must not look like two independent partials.
+        const double target = std::sqrt(evidence(2, 4) * evidence(5, 7));
+        lead_ += (target > lead_ ? .14 : .032) * (target - lead_);
+
+        // Sibilants and exposed cymbals need a much faster veto than
+        // vowels. Keep it local to the extra lift, never gate the dry mix.
+        const double upper = h[8].recent + h[9].recent;
+        const double body = h[4].body + h[5].body + h[6].body;
+        const double sharp = ramp((upper / (body + 1.) - .19) / .60);
+        edge_ += (sharp > edge_ ? .65 : .07) * (sharp - edge_);
+        const double soft = 1 - ramp((body - 55) / 520);
+        const double detail = lead_ * (1 + .42 * soft);
+        const double air = 1 - edge_;
+        // Broad, smoothly interpolated curves. Let the sides breathe
+        // between phrases. Bass and the original attack analysis are independent.
+        const double midDb[count] = {0, 0, 1.26*lead_, 1.36*lead_, .45*lead_,
+            .38*detail, 1.56*detail, (.95 + 2.03*detail)*air, (1.2 + 1.65*detail)*air,
+            (1.85 + 2.15*detail)*air, (1.25 + 1.55*detail)*air};
+        const double sideDb[count] = {0, 0, -1.8*lead_, -2.86*lead_, -3.9*lead_,
+            -4.2*lead_, -1.9*lead_, -1.6*lead_, -.8*lead_, 1.65*air, 1.25*air};
+        for (size_t b = 2; b < count; ++b) {
+            const auto& v = h[b];
+            // Keep coherent pans and side-only signals out of the ducking path.
+            const double coherence = std::norm(v.cross) / (v.mid * v.side + 1e-12);
+            const double diffuse = ramp((.93 - coherence) / .55)
+                                 * ramp((v.mid / (v.mid + v.side + .003) - .2) / .35);
+            gains[b].mid *= std::pow(10., midDb[b] / 20);
+            gains[b].side *= std::pow(10., sideDb[b] * diffuse / 20);
+        }
+    }
+
     void frame() {
         for (size_t i = 0; i < n; ++i) spectrum_[i] = input_[(pos_ + i) % n] * window_[i];
         fft_(spectrum_);
         std::array<Gains, count> gains;
         for (size_t b = 0; b < count; ++b)
             gains[b] = measure(b, b == 0 ? 0 : ranges[b - 1].end);
+        focus(gains);
 
         // Blend adjacent controls in frequency to avoid abrupt bin edges.
         size_t b = 0;

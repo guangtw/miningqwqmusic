@@ -1,38 +1,11 @@
+import type { ClientDownloads, ClientPlatform } from '@/src/types/client-downloads';
 import { request } from '../api/http';
 import { api } from '../config/site';
 
+export type { ClientArtifact, ClientDownloads, ClientPlatform } from '@/src/types/client-downloads';
+
 // 客户端下载：版本、大小、哈希都以 /api/downloads 为准，前端不写死。
 // 下载本身走普通链接（稳定入口 307 到本站固定文件），不拿 fetch 把安装包读进内存。
-
-export interface ClientArtifact {
-  variant: string;
-  fileName: string;
-  /** 字节 */
-  size: number;
-  sha256: string;
-  contentType: string;
-  /** 这个版本固定不变的文件地址 */
-  url: string;
-  downloadUrl: string;
-}
-
-export interface ClientPlatform {
-  platform: string;
-  name: string;
-  version: string;
-  architecture: string;
-  releaseTag: string;
-  /** UTC ISO 时间 */
-  publishedAt: string;
-  /** 稳定入口：永远指向最新版 */
-  downloadUrl: string;
-  artifacts: ClientArtifact[];
-}
-
-export interface ClientDownloads {
-  schemaVersion: number;
-  platforms: ClientPlatform[];
-}
 
 export const fetchClientDownloads = (signal?: AbortSignal) => request<ClientDownloads>(api.paths.clientDownloads, { signal });
 

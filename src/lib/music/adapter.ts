@@ -15,17 +15,14 @@ import type {
   TrackLyric
 } from "@/src/types/music";
 
-export type TrackSearchInput = {
+export type MusicSearchInput = {
   keyword: string;
   page: number;
   pageSize: number;
 };
 
-export type ArtistSearchInput = {
-  keyword: string;
-  page: number;
-  pageSize: number;
-};
+export type TrackSearchInput = MusicSearchInput;
+export type ArtistSearchInput = MusicSearchInput;
 
 export interface MusicSourceAdapter {
   getTrackComments(trackId: string, query: import("@/src/types/music").TrackCommentQuery): Promise<import("@/src/types/music").TrackCommentPage>;

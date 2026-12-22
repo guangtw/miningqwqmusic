@@ -271,7 +271,6 @@ export function DownloadView({ topic }: { topic: string }) {
   return (
     <div className="page qa-page dl-page">
       <header className="page-head reveal">
-        <div className="kicker">客户端 · 下载</div>
         <h1 className="page-title">带一台唱机回家</h1>
         <p className="qa-lead">
           客户端打开的就是这家唱片行：同一个账号、同样的歌单和音质，只是不用再开浏览器、翻标签页。Windows 版关了窗口还能在托盘里接着放。

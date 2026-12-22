@@ -458,7 +458,6 @@ export function AccountView() {
             <Icon name="user" size={30} />
           </span>
           <div>
-            <div className="kicker">个人中心</div>
             <h1 className="page-title">{status === 'unavailable' ? '账户服务没有开启' : '还没登录'}</h1>
             <p className="muted small acct-sub">
               {status === 'unavailable' ? '收藏只保存在这台设备上。' : '登录后收藏、歌单和会员卡会在设备之间同步。'}
@@ -499,7 +498,6 @@ export function AccountView() {
       <header className="page-head acct-head reveal">
         <Avatar user={user} size={72} />
         <div>
-          <div className="kicker">个人中心</div>
           <h1 className="page-title">{displayName(user)}</h1>
           <p className="muted small acct-sub">
             {user.email}

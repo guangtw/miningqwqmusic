@@ -1179,13 +1179,48 @@ test('the browser bar takes the colour of the screen in front', async ({ page })
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/#/playlist/p1');
   const colour = () => page.locator('meta[name="theme-color"]').evaluateAll((all) => [...new Set(all.map((m) => (m as HTMLMetaElement).content))].join());
-  await expect.poll(colour).toBe('#0d0d0e');
+  // 手机上屏幕最顶上是封面透出来的光，状态栏跟它同色；电脑上就是页面底色
+  const phone = test.info().project.name === 'chromium-mobile';
+  const room = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--room-top'));
+  const matchesRoom = async (bg: string) => {
+    if (!phone) await expect.poll(colour).toBe(bg);
+    await expect.poll(async () => (await colour()) === (await room())).toBe(true);
+  };
+  await matchesRoom('#0d0d0e');
+  const night = await colour();
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect.poll(colour).toBe('#f3f2ee');
+  await expect.poll(colour).not.toBe(night);
+  await matchesRoom('#f6f6f4');
   await page.locator('.track').first().click();
   await openNowPlaying(page);
   await page.locator('.nowplaying').getByRole('button', { name: '沉浸', exact: true }).click();
   await expect.poll(colour).toBe('#050404');
   await page.keyboard.press('Escape');
-  await expect.poll(colour).toBe('#f3f2ee');
+  await matchesRoom('#f6f6f4');
+});
+
+test('the desktop sidebar folds to icons only when asked, and remembers it', async ({ page }) => {
+  test.skip(test.info().project.name === 'chromium-mobile', '手机上没有侧栏');
+  const state = await backend(page);
+  await page.goto('/#/');
+  const side = page.locator('.side');
+  const width = () => side.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  const icon = page.locator('.side .nav a[data-key="charts"] svg');
+  await expect.poll(width).toBe(232);
+  const x = (await icon.boundingBox())!.x;
+  await page.getByRole('button', { name: '收起侧栏' }).click();
+  await expect.poll(width).toBe(88);
+  await expect(page.locator('.side .nav-label').first()).toHaveCSS('opacity', '0');
+  expect((await icon.boundingBox())!.x).toBeCloseTo(x, 0);
+  // 鼠标路过不会自己弹开，图标照样能点
+  await icon.hover();
+  await page.waitForTimeout(400);
+  expect(await width()).toBe(88);
+  await page.locator('.side').getByRole('link', { name: '榜单' }).click();
+  await expect(page).toHaveURL(/#\/charts/);
+  await page.reload();
+  await expect.poll(width).toBe(88);
+  await page.getByRole('button', { name: '展开侧栏' }).click();
+  await expect.poll(width).toBe(232);
+  expect(state.errors).toEqual([]);
 });

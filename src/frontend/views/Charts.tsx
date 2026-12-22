@@ -3,16 +3,17 @@ import { Cover } from '../components/Cover';
 import { ErrorState, Loading } from '../components/States';
 import { artistNames } from '../lib/format';
 import { markHero, setPreview } from '../lib/motion';
+import { useRoomLight } from '../lib/roomLight';
 import { href } from '../lib/router';
 import { useAsync } from '../lib/useAsync';
 
 /** 榜单页：每张榜单带前三名预览 */
 export function Charts() {
   const { data, error, loading, reload } = useAsync(() => music.toplists(), [], 'toplists');
+  useRoomLight(data?.[0]?.coverUrl);
   return (
     <div className="page">
       <header className="page-head reveal">
-        <div className="kicker">排行</div>
         <h1 className="page-title">榜单</h1>
       </header>
       {loading && <Loading />}
@@ -45,7 +46,7 @@ export function Charts() {
                       <span className="mono">{k + 1}</span>
                       <span className="ell">
                         {tr.name}
-                        <span className="faint"> — {artistNames(tr.artists)}</span>
+                        <span className="faint">{artistNames(tr.artists)}</span>
                       </span>
                     </li>
                   ))}

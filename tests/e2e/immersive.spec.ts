@@ -1,5 +1,5 @@
 import { runInNewContext } from 'node:vm';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import { openImmersive, stubPlayback } from './playback-fixture';
 
@@ -103,8 +103,9 @@ test('immersive header follows the HarmonyOS window safe area', async ({ page, i
 
   await page.setViewportSize({ width: 920, height: 480 });
   await expect(header).toHaveCSS('top', '46px');
-  await expect(header).toHaveCSS('left', '40px');
-  await expect(header).toHaveCSS('right', '36px');
+  // 安全区（左 40、右 36）再加上和普通唱机页一样的页边 48：两种样子的按钮在同一条线上
+  await expect(header).toHaveCSS('left', '88px');
+  await expect(header).toHaveCSS('right', '84px');
   await expect(panel.locator('.im-title')).toHaveCSS('top', '104px');
   await expect(header.getByRole('button', { name: '收起' })).toBeInViewport();
 });
@@ -162,3 +163,81 @@ for (const mode of ['classic', 'immersive'] as const) {
     await expect(player.getByRole('button', { name: mode === 'classic' ? '沉浸' : '普通', exact: true })).toBeVisible();
   });
 }
+
+/** 记下 <html> 上走过的每一段进出 */
+async function recordMoves(page: Page) {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as Window & { __moves?: string[] }).__moves = seen;
+    new MutationObserver(() => {
+      const move = document.documentElement.dataset.stageMove;
+      if (move && seen.at(-1) !== move) seen.push(move);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-stage-move'] });
+  });
+}
+const moves = (page: Page) => page.evaluate(() => (window as Window & { __moves?: string[] }).__moves);
+const settled = (page: Page) => expect.poll(() => page.evaluate(() => 'stageMove' in document.documentElement.dataset)).toBe(false);
+
+test('the record pours into the stage and gathers back, and a change of mind carries on from there', async ({ page }) => {
+  await page.goto('/#/playlist/p1');
+  await page.evaluate(() => localStorage.setItem('cph.settings.v2', JSON.stringify({ npMode: 'immersive' })));
+  await page.reload();
+  await page.getByRole('button', { name: '放上唱机' }).first().click();
+  await recordMoves(page);
+  const opener = page.getByRole('button', { name: '打开正在播放' }).first();
+  const panel = page.getByRole('region', { name: '沉浸播放' });
+  await opener.click();
+  await expect(panel).toBeVisible();
+  await settled(page);
+  await expect(page.locator('.player')).toHaveCSS('opacity', '0');
+
+  await panel.getByRole('button', { name: '收起' }).click();
+  await settled(page);
+  await expect(panel).toBeHidden();
+  await expect(page.locator('.player')).toHaveCSS('opacity', '1');
+  expect(await moves(page)).toEqual(['open', 'close']);
+
+  // 开到一半又关、关到一半又打开，停在最后按的那一边
+  await page.evaluate(async () => {
+    const press = async (selector: string) => {
+      (document.querySelector(selector) as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    };
+    await press('.player [aria-label="打开正在播放"]');
+    await press('.immersive .im-tools > .im-btn');
+    await press('.player [aria-label="打开正在播放"]');
+  });
+  await settled(page);
+  await expect(panel.getByRole('button', { name: '暂停' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await settled(page);
+  await expect(panel).toBeHidden();
+  await expect(opener).toBeVisible();
+});
+
+test('the mode switch and close button stay put between the two looks', async ({ page }) => {
+  await page.goto('/#/playlist/p1');
+  const panel = await openImmersive(page);
+  await settled(page);
+  const place = async (root: Locator) => {
+    const [toggle, close] = await Promise.all([root.locator('.mode-switch').boundingBox(), root.getByRole('button', { name: '收起' }).boundingBox()]);
+    return { toggleRight: toggle!.x + toggle!.width, toggleTop: toggle!.y, closeRight: close!.x + close!.width };
+  };
+  const stage = await place(panel.locator('.im-head'));
+  await panel.getByRole('button', { name: '普通' }).click();
+  await expect(panel).toBeHidden();
+  await settled(page);
+  const classic = await place(page.locator('.np-head'));
+  for (const key of ['toggleRight', 'toggleTop'] as const) expect(Math.abs(stage[key] - classic[key]), key).toBeLessThanOrEqual(1);
+  await expect(page.locator('.player')).toHaveCSS('opacity', '1');
+});
+
+test('with reduced motion the stage opens and closes at once', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/#/playlist/p1');
+  await recordMoves(page);
+  const panel = await openImmersive(page);
+  await panel.getByRole('button', { name: '收起' }).click();
+  await expect(panel).toBeHidden();
+  expect(await moves(page)).toEqual([]);
+});

@@ -80,7 +80,7 @@ function OfflineRow({ entry, number, generation }: { entry: OfflineEntry; number
 
   return (
     <div role="listitem" aria-label={name} className="track" onClick={status === 'ready' ? play : undefined}>
-      <span className="no"><span>{String(number).padStart(2, '0')}</span></span>
+      <span className="no"><span>{number}</span></span>
       <span className="name">
         <span className="name-text">
           <span className="t">{name}</span>

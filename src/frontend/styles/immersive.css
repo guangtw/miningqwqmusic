@@ -1,33 +1,92 @@
 /* 沉浸播放 · 3D 场景上的一层控件
-   场景永远是夜里的唱片行：不跟随日间主题。控件是暗色毛玻璃 + 暖色细边，
-   沿用唱片行的字体（标题 Bodoni / 宋体，正文 Space Grotesk，标注 Plex Mono）。 */
+   场景永远是夜里：不跟随日间主题。颜色只从封面来，控件是中性的——白字、一片暗的薄玻璃，
+   字体、圆角、按键的分量和站里的播放台是同一套。 */
 
 /* 沉浸模式已有独立播放控件。 */
-html[data-immersive] .player,
-html[data-immersive] .dock {
+html[data-immersive] :is(.player, .player-skin, .dock) {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.35s var(--ease-out);
+}
+
+/* ---------- 进出（lib/stageMove.ts） ----------
+   唱片化成沙、光从唱片漾开又收回，都由场景自己画（data-stage-live）；圈外是透明的，
+   所以这一段面板压在播放台上面、自己不带底色，底下的页面和那张唱片一直在原处等着。
+   这里只管控件：进来时等沙铺开再浮出来，离开时先走 */
+html[data-stage-move] .nowplaying {
+  transform: none;
+  visibility: visible;
+  transition: none;
+}
+html:is([data-stage-move='close'], [data-stage-move='out']) :is(.immersive, .immersive *) {
+  pointer-events: none;
+}
+html[data-stage-move='close'] .nowplaying {
+  pointer-events: none;
+}
+html[data-stage-move] .immersive {
+  z-index: 3;
+}
+html[data-stage-live][data-stage-move] .immersive {
+  background: none;
+}
+html[data-stage-live][data-stage-move] .im-stage {
+  background: none;
+}
+html[data-stage-live]:is([data-stage-move='open'], [data-stage-move='close']) .nowplaying {
+  z-index: calc(var(--z-player) + 1);
+  background: none;
+}
+html[data-stage-live]:is([data-stage-move='open'], [data-stage-move='close']) :is(.player, .player-skin, .dock) {
+  opacity: 1;
+}
+
+/* 没有 WebGL、或者舞台还没搭好：整层淡入淡出 */
+html:not([data-stage-live])[data-stage-move='open'] .nowplaying,
+html:not([data-stage-live])[data-stage-move='in'] .immersive {
+  animation: stage-in 0.42s var(--ease-soft) both;
+}
+html:not([data-stage-live])[data-stage-move='close'] .nowplaying,
+html:not([data-stage-live])[data-stage-move='out'] .immersive {
+  animation: stage-out 0.36s var(--ease-soft) both;
+}
+
+html:is([data-stage-move='open'], [data-stage-move='in']) .im-chrome {
+  animation: im-chrome-in 0.5s var(--ease-out) 0.42s both;
+}
+html:is([data-stage-move='close'], [data-stage-move='out']) .im-chrome {
+  opacity: 0;
+  transition: opacity 0.16s var(--ease-soft);
+}
+@keyframes stage-in {
+  from { opacity: 0; }
+}
+@keyframes stage-out {
+  to { opacity: 0; }
+}
+@keyframes im-chrome-in {
+  from { opacity: 0; transform: translateY(8px); }
 }
 
 .immersive {
-  --ink: #f6eee4;
-  --ink-2: rgba(246, 238, 228, 0.7);
-  --ink-3: rgba(246, 238, 228, 0.46);
-  --line: rgba(255, 236, 214, 0.16);
-  --surface: #1d1714;
-  --on-ink: #140f0d;
+  --ink: #f7f7f6;
+  --ink-2: rgba(255, 255, 255, 0.72);
+  --ink-3: rgba(255, 255, 255, 0.48);
+  --line: rgba(255, 255, 255, 0.14);
+  --surface: #19191b;
+  --on-ink: #111113;
   --accent: hsl(var(--accent-h) var(--accent-s) 66%);
-  --im-glass: rgba(20, 15, 13, 0.46);
-  --im-edge: rgba(255, 228, 200, 0.14);
+  --im-glass: rgba(16, 16, 18, 0.34);
+  --im-edge: rgba(255, 255, 255, 0.1);
   /* 顶部和普通唱机一样，让开刘海之后再留 14px */
   --im-head-top: calc(14px + var(--safe-top));
-  --im-pad: max(16px, var(--safe-left));
+  /* 左右边和普通唱机页同一条线：换来换去，开关和「收起」原地不动 */
+  --im-pad: calc(var(--safe-left) + clamp(var(--gutter), 5vw, 140px));
+  --im-pad-end: calc(var(--safe-right) + clamp(var(--gutter), 5vw, 140px));
   position: absolute;
   inset: 0;
   overflow: hidden;
   color: var(--ink);
-  background: #050404;
+  background: #0a0a0b;
   isolation: isolate;
 }
 
@@ -47,7 +106,7 @@ html[data-immersive] .dock {
 }
 /* 场景还没上来时的底：和天空的颜色接上，不会先闪一下纯黑 */
 .immersive.gl-loading .im-stage {
-  background: radial-gradient(120% 80% at 30% 40%, #1a1210 0%, #070505 70%);
+  background: radial-gradient(120% 80% at 30% 40%, hsl(var(--accent-h) calc(var(--accent-s) * 0.5) 16%) 0%, #0a0a0b 74%);
 }
 
 /* ---------- 控件层 ---------- */
@@ -55,13 +114,15 @@ html[data-immersive] .dock {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  transition: opacity 0.6s var(--ease-out), transform 0.6s var(--ease-out);
+  /* 叫回来要快，收起来要慢 */
+  transition: opacity 0.24s var(--ease-out);
 }
 .im-chrome > * {
   pointer-events: auto;
 }
 .immersive.idle .im-chrome {
   opacity: 0;
+  transition: opacity 0.9s var(--ease-soft);
 }
 .immersive.idle .im-canvas {
   cursor: none;
@@ -71,18 +132,26 @@ html[data-immersive] .dock {
   position: absolute;
   top: var(--im-head-top);
   left: var(--im-pad);
-  right: max(16px, var(--safe-right));
+  right: var(--im-pad-end);
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
-.immersive.idle .im-head {
-  transform: translateY(-6px);
-}
+/* 开关和「收起」跟普通唱机页的那一对重合：切换时它们原地不动，手不用追 */
 .im-tools {
   display: flex;
   gap: 8px;
+  margin-top: 7px;
+}
+.im-tools .im-btn {
+  min-width: 94px;
+  justify-content: center;
+}
+.im-btn svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 .im-btn {
   display: inline-flex;
@@ -93,8 +162,8 @@ html[data-immersive] .dock {
   border-radius: 999px;
   border: 1px solid var(--im-edge);
   background: var(--im-glass);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
   color: var(--ink);
   font: 500 13px/1 var(--display);
   letter-spacing: 0.02em;
@@ -109,8 +178,8 @@ html[data-immersive] .dock {
   justify-content: center;
 }
 .im-btn:hover {
-  background: rgba(40, 30, 26, 0.62);
-  border-color: rgba(255, 228, 200, 0.3);
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 .im-btn:focus-visible,
 .im-key:focus-visible {
@@ -118,45 +187,35 @@ html[data-immersive] .dock {
   outline-offset: 2px;
 }
 
-/* 标题：杂志式的落款，左上 */
+/* 歌名：左上角一行落款 */
 .im-title {
   position: absolute;
   top: calc(var(--im-head-top) + 58px);
   left: var(--im-pad);
   max-width: min(36vw, 420px);
   pointer-events: none;
-  text-shadow: 0 1px 18px rgba(0, 0, 0, 0.55);
-  transition: opacity 0.8s var(--ease-out), transform 0.8s var(--ease-out);
+  text-shadow: 0 1px 18px rgba(0, 0, 0, 0.4);
+  transition: opacity 0.8s var(--ease-out);
 }
 .im-title.yield {
   opacity: 0;
-  transform: translateY(-4px);
-}
-.im-kicker {
-  display: block;
-  font: 500 10.5px/1 var(--mono);
-  letter-spacing: 0.22em;
-  color: var(--ink-3);
-  margin-bottom: 10px;
 }
 .im-title h2 {
   margin: 0;
-  font-family: var(--didone), var(--serif-sc);
-  font-style: italic;
-  font-weight: 600;
-  font-size: clamp(22px, 2.4vw, 34px);
-  line-height: 1.12;
-  letter-spacing: -0.005em;
-  color: #fff6ec;
+  font-family: var(--display);
+  font-weight: 500;
+  font-size: clamp(20px, 1.8vw, 28px);
+  line-height: 1.24;
+  letter-spacing: var(--title-ls);
   overflow-wrap: anywhere;
 }
 .im-artists {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   font: 400 14px/1.4 var(--display);
   color: var(--ink-2);
 }
 
-/* 底部：进度 + 走带键，一块暗色毛玻璃 */
+/* 底部：进度 + 走带键，一块薄玻璃，圆角和站里的播放台一样 */
 .im-dock {
   position: absolute;
   left: 50%;
@@ -165,26 +224,23 @@ html[data-immersive] .dock {
   transform: translateX(-50%);
   box-sizing: border-box;
   padding: 10px 18px 12px;
-  border-radius: 22px;
+  border-radius: 24px;
   border: 1px solid var(--im-edge);
   background: var(--im-glass);
-  -webkit-backdrop-filter: blur(18px) saturate(1.25);
-  backdrop-filter: blur(18px) saturate(1.25);
-  box-shadow: 0 18px 50px -20px rgba(0, 0, 0, 0.7);
-}
-.immersive.idle .im-dock {
-  transform: translate(-50%, 10px);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: 0 18px 50px -24px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .im-dock .progress-row {
   display: flex !important;
   max-width: none;
 }
 .im-dock .bar-fill {
-  background: linear-gradient(90deg, rgba(255, 240, 222, 0.75), #fff4e6);
+  background: #fff;
 }
 .im-dock .bar-thumb {
-  background: #fff4e6;
-  border-color: var(--accent);
+  background: #fff;
+  border-color: transparent;
 }
 .im-transport {
   display: flex;
@@ -213,6 +269,11 @@ html[data-immersive] .dock {
   min-width: 0;
   max-width: 100%;
 }
+/* 音质标签在这里不抢眼：和旁边的键一样是白的，不带自己的颜色 */
+.im-quality .q-chip :is(.qm-plain, .qm-sq) {
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
 .im-quality .q-chip .qm-plain {
   max-width: 100%;
   overflow: hidden;
@@ -231,8 +292,16 @@ html[data-immersive] .dock {
   cursor: pointer;
   transition: background 0.2s, transform 0.2s var(--ease-out);
 }
+.im-key svg {
+  width: 20px;
+  height: 20px;
+}
+.im-key.play svg {
+  width: 22px;
+  height: 22px;
+}
 .im-key:hover {
-  background: rgba(255, 236, 214, 0.08);
+  background: rgba(255, 255, 255, 0.1);
 }
 .im-key:active {
   transform: scale(0.94);
@@ -241,21 +310,20 @@ html[data-immersive] .dock {
   width: 50px;
   height: 50px;
   margin: 0 6px;
-  color: #1a1210;
-  background: radial-gradient(circle at 35% 30%, #fffaf2, #f1dcc4 70%);
-  box-shadow: 0 0 0 1px rgba(255, 236, 214, 0.4), 0 6px 26px -6px hsl(var(--accent-h) var(--accent-s) 60% / 0.7);
+  color: #111113;
+  background: #fff;
 }
 .im-key.play:hover {
-  background: radial-gradient(circle at 35% 30%, #fff, #f6e4cf 70%);
+  background: rgba(255, 255, 255, 0.88);
 }
 
 .im-hint {
   position: absolute;
-  right: max(18px, var(--safe-right));
+  right: var(--im-pad-end);
   bottom: max(26px, var(--safe-bottom));
   margin: 0;
-  font: 400 10.5px/1 var(--mono);
-  letter-spacing: 0.08em;
+  font: 400 12px/1 var(--display);
+  letter-spacing: 0.02em;
   color: var(--ink-3);
   pointer-events: none;
   animation: im-hint 7s 1.2s both;
@@ -312,11 +380,11 @@ html[data-immersive] .dock {
 }
 .immersive.gl-off .im-lyrics [aria-current] {
   position: relative;
-  color: #fff6ec;
+  color: #fff;
   text-shadow: 0 0 28px hsl(var(--accent-h) var(--accent-s) 60% / 0.55);
 }
 .immersive.gl-off .im-lyrics [aria-current] span {
-  background: linear-gradient(90deg, #fff6ec var(--p, 0%), var(--ink-3) var(--p, 0%));
+  background: linear-gradient(90deg, #fff var(--p, 0%), var(--ink-3) var(--p, 0%));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -330,12 +398,19 @@ html[data-immersive] .dock {
 }
 .immersive.gl-off .im-stage {
   background:
-    radial-gradient(90% 60% at 50% 105%, hsl(var(--accent-h) var(--accent-s) 30% / 0.55), transparent 70%),
-    linear-gradient(#0a0807, #120d0b);
+    radial-gradient(80% 70% at 30% 28%, hsl(var(--accent-h) calc(var(--accent-s) * 0.7) 24%), transparent 78%),
+    radial-gradient(80% 70% at 82% 86%, hsl(calc(var(--accent-h) + 24) calc(var(--accent-s) * 0.6) 18%), transparent 76%),
+    #0a0a0b;
 }
 
 /* ---------- 窄屏 ---------- */
 @media (max-width: 860px), (max-aspect-ratio: 11/10) {
+  .im-tools {
+    margin-top: 3px;
+  }
+  .im-tools .im-btn {
+    min-width: 84px;
+  }
   .im-title {
     top: auto;
     bottom: calc(max(18px, var(--safe-bottom)) + 126px);
@@ -343,9 +418,6 @@ html[data-immersive] .dock {
   }
   .im-title h2 {
     font-size: 22px;
-  }
-  .im-kicker {
-    display: none;
   }
   .im-artists {
     margin-top: 4px;
@@ -374,18 +446,8 @@ html[data-immersive] .dock {
   }
 }
 
-/* 从普通切过来时，舞台先在唱机后面看不见地搭好、画出第一帧，再交叉淡化过去 */
+/* 从普通切过来时，舞台先在唱机后面看不见地搭好、画出第一帧，唱片再化成沙 */
 .immersive.preparing {
   visibility: hidden;
-  pointer-events: none;
-}
-/* 小唱片飞进来的落点：本身是空的，只给视图过渡当位置用（见 Immersive 的 discRef） */
-.im-disc {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 0;
-  height: 0;
-  border-radius: 50%;
   pointer-events: none;
 }

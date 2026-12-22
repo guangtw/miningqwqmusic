@@ -359,7 +359,7 @@ test('tapping a tab or the record does not stretch the capsule over the record f
 test('the dock shadow has no hard vertical seams', async ({ page }) => {
   await playThenHome(page);
   // 纯色背景，只看底栏下面的投影（#24：拼缝处原来有一道明暗突变）
-  await page.addStyleTag({ content: '.main, .side, .np-glow, .vinyl { visibility: hidden !important } html, body, .app { background: #eeeeea !important; background-image: none !important }' });
+  await page.addStyleTag({ content: '.main, .side, .glow, .vinyl { visibility: hidden !important } html, body, .app { background: #eeeeea !important; background-image: none !important }' });
   for (const folded of [false, true]) {
     // 主内容区藏起来了手指拖不动：直接滚它（收展跟着滚动事件走）
     if (folded) await page.evaluate(async () => { const m = document.querySelector('.main') as HTMLElement; for (let i = 1; i <= 10; i++) { m.scrollTop = i * 40; await new Promise((r) => setTimeout(r, 30)); } });

@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react';
-import { music, type DiscoverBlock, type DiscoverItem } from '../api';
+import { coverOf, music, type DiscoverBlock, type DiscoverItem } from '../api';
 import { Card, DiscoverCard, discoverActivate } from '../components/Cards';
 import { Cover } from '../components/Cover';
 import { Icon } from '../components/Icon';
+import { MiniTrack } from '../components/MiniTrack';
 import { useFullRows, useRail } from '../components/Rail';
 import { ErrorState, Loading } from '../components/States';
 import { Vinyl } from '../components/Vinyl';
 import { epigraph as epigraphCfg, homeLayout, site, type BlockLayout } from '../config/site';
+import { libraryStore } from '../lib/account';
 import { resolveDiscover } from '../lib/discover';
 import { cachedEpigraph, todaysEpigraph, type Epigraph } from '../lib/epigraph';
-import { dayKey, formatTime } from '../lib/format';
+import { artistNames, dayKey, formatTime } from '../lib/format';
 import { markHero, setPreview } from '../lib/motion';
-import { tintVars, useTint } from '../lib/palette';
+import { quickPlay, type QuickPlayType } from '../lib/quickPlay';
+import { useRoomLight } from '../lib/roomLight';
 import { href, navigate } from '../lib/router';
+import { useStore } from '../lib/store';
 import { useAsync } from '../lib/useAsync';
 import { playList, playTrack } from '../player/player';
 
@@ -31,10 +35,9 @@ function pickFeature(blocks: DiscoverBlock[]): DiscoverItem | undefined {
   return (preferred ?? fallback)?.items.find((i) => resolveDiscover(i).kind === 'link');
 }
 
-function SectionHead({ no, title, children }: { no: number; title: string; children?: React.ReactNode }) {
+function SectionHead({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <div className="section-head reveal">
-      <span className="section-no">{String(no).padStart(2, '0')}</span>
       <h2>{title}</h2>
       {children}
     </div>
@@ -44,7 +47,7 @@ function SectionHead({ no, title, children }: { no: number; title: string; child
 /** 封面故事：大封套 + 慢慢滑出的唱片 */
 function Feature({ item }: { item: DiscoverItem }) {
   const action = resolveDiscover(item);
-  const tint = useTint(item.coverUrl);
+  useRoomLight(item.coverUrl);
   if (action.kind !== 'link') return null;
 
   const open = (e: React.MouseEvent) => {
@@ -53,24 +56,18 @@ function Feature({ item }: { item: DiscoverItem }) {
     setPreview(action.heroKey, { title: item.title, coverUrl: item.coverUrl, subtitle: item.subtitle });
   };
 
-  const playAll = async () => {
-    if (!item.targetId) return;
-    const p = item.type === 'toplist' ? await music.toplist(item.targetId) : await music.playlist(item.targetId);
-    playList(p.tracks);
-  };
 
   return (
-    <article className={`feature ${tint ? 'tinted' : ''}`} style={tintVars(tint)}>
+    <article className="feature">
       <a className="feature-art" href={action.to} onClick={open} aria-label={item.title}>
-        <Vinyl cover={item.coverUrl} className="feature-vinyl" labelPx={300} spinning />
+        <Vinyl cover={item.coverUrl} className="feature-vinyl tucked" labelPx={300} spinning />
         <Cover src={item.coverUrl} alt="" size={800} className="sleeve" />
       </a>
       <div className="feature-text">
-        <div className="kicker">封面故事</div>
         <h1 className="feature-title">{item.title}</h1>
         {item.subtitle && <p className="feature-sub">{item.subtitle}</p>}
         <div className="actions">
-          <button className="btn solid" onClick={() => void playAll()}>
+          <button className="btn solid" onClick={() => item.targetId && void quickPlay(item.type as QuickPlayType, item.targetId)}>
             <Icon name="play" /> 放上唱机
           </button>
           <a className="btn ghost" href={action.to} onClick={open}>
@@ -103,7 +100,7 @@ function BannerStrip({ items, className, railRef }: { items: DiscoverItem[]; cla
           >
             <Cover src={it.coverUrl} alt="" size={800} />
             <span className="banner-cap">
-              <span className="mono">{it.subtitle}</span>
+              <span>{it.subtitle}</span>
               <b>{it.title}</b>
             </span>
           </a>
@@ -134,7 +131,7 @@ function ChartList({ items }: { items: DiscoverItem[] }) {
                 }
               }}
             >
-              <span className="chart-no">{String(i + 1).padStart(2, '0')}</span>
+              <span className="chart-no">{i + 1}</span>
               <Cover src={it.coverUrl} alt="" size={120} />
               <span className="chart-text">
                 <b>{it.title}</b>
@@ -149,26 +146,50 @@ function ChartList({ items }: { items: DiscoverItem[] }) {
   );
 }
 
-function Block({ block, no, skip }: { block: DiscoverBlock; no: number; skip?: string }) {
+/** 最近放过的，回来就能接着听。一首都没放过时整块不出现 */
+function Resume() {
+  const recent = useStore(libraryStore, (s) => s.recent);
+  // 进首页那一刻的顺序：在这里点歌会改「最近播放」，列表要是跟着重排，手底下的歌就跑了
+  const [list] = useState(() => recent);
+  const shown = (list.length ? list : recent).slice(0, 8);
+  const grid = useFullRows(shown.length);
+  if (!shown.length) return null;
+  return (
+    <section className="section section-resume">
+      <SectionHead title="接着听">
+        <a className="text-btn" href={href.library()}>
+          最近播放
+        </a>
+      </SectionHead>
+      <div ref={grid.ref} className="mini-tracks">
+        {shown.slice(0, grid.visible).map((t, i) => (
+          <MiniTrack key={t.id} id={t.id} title={t.name} sub={artistNames(t.artists)} coverUrl={coverOf(t)} index={i} onPlay={() => playList(shown, i)} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Block({ block, skip }: { block: DiscoverBlock; skip?: string }) {
   const layout = layoutOf(block);
   const items = block.items.filter((i) => i.id !== skip).slice(0, homeLayout.limits[layout]);
   if (!items.length) return null;
-  if (layout === 'banner' || layout === 'shelf') return <RailBlock layout={layout} title={block.title} no={no} items={items} />;
-  if (layout === 'grid' || layout === 'list') return <GridBlock title={block.title} no={no} items={items} />;
+  if (layout === 'banner' || layout === 'shelf') return <RailBlock layout={layout} title={block.title} items={items} />;
+  if (layout === 'grid' || layout === 'list') return <GridBlock title={block.title} items={items} />;
   return (
     <section className={`section section-${layout}`}>
-      <SectionHead no={no} title={block.title} />
+      <SectionHead title={block.title} />
       <ChartList items={items} />
     </section>
   );
 }
 
 /** 横排：左右翻页，或者展开成网格一次看完 */
-function RailBlock({ layout, title, no, items }: { layout: 'banner' | 'shelf'; title: string; no: number; items: DiscoverItem[] }) {
+function RailBlock({ layout, title, items }: { layout: 'banner' | 'shelf'; title: string; items: DiscoverItem[] }) {
   const rail = useRail();
   return (
     <section className={`section section-${layout}`}>
-      <SectionHead no={no} title={title}>
+      <SectionHead title={title}>
         {rail.controls}
       </SectionHead>
       {layout === 'banner' ? (
@@ -185,11 +206,11 @@ function RailBlock({ layout, title, no, items }: { layout: 'banner' | 'shelf'; t
 }
 
 /** 网格：只露整行，不让最后一行孤零零剩一张 */
-function GridBlock({ title, no, items }: { title: string; no: number; items: DiscoverItem[] }) {
+function GridBlock({ title, items }: { title: string; items: DiscoverItem[] }) {
   const grid = useFullRows(items.length);
   return (
     <section className="section section-grid">
-      <SectionHead no={no} title={title}>
+      <SectionHead title={title}>
         {grid.controls}
       </SectionHead>
       <div ref={grid.ref} className="grid-cards">
@@ -207,9 +228,8 @@ function tokens(text: string) {
 }
 
 /**
- * 页眉：一条细栏，不和下面的封面故事抢主角。
- * 左边是今日卷首语那句歌词在歌里出现的时刻（At 0:32），旁边是这句歌词和出处。
- * 点时刻或出处都从这一刻开始播放。同一天固定，第二天自动换。
+ * 页眉：每天一句歌词，轻轻放在最上面，不和下面的唱片抢主角。
+ * 下面一行是出处和它在歌里出现的时刻，点一下就从这一句听起。同一天固定，第二天自动换。
  */
 function EpigraphHead({ source, ready }: { source?: DiscoverItem; ready: boolean }) {
   // undefined = 还在挑；null = 没挑到，用兜底句
@@ -227,68 +247,43 @@ function EpigraphHead({ source, ready }: { source?: DiscoverItem; ready: boolean
   }, [ready, source?.targetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loading = ep === undefined;
-  const now = new Date();
-  // 大数字：歌词时刻；没时间轴或没挑到句子时退回今天的日期
-  const [mark, figure] =
-    ep && ep.timeMs != null ? ['At', formatTime(ep.timeMs)] : ['On', `${now.getMonth() + 1}.${now.getDate()}`];
+  // 这句歌词在歌里出现的时刻；没有时间轴时只写出处
+  const moment = ep?.timeMs != null ? formatTime(ep.timeMs) : '';
   const text = loading ? '' : (ep?.text ?? epigraphCfg.fallback);
   const play = () => ep && playTrack(ep.track, ep.timeMs != null ? Math.max(0, ep.timeMs - epigraphCfg.playLeadMs) : undefined);
   let c = 0;
 
   return (
-    <>
-      <button
-        className={`mast-figure ${loading ? 'is-loading' : ''}`}
-        onClick={play}
-        disabled={!ep}
-        aria-label={ep ? `从 ${figure} 开始播放《${ep.track.name}》` : undefined}
-        title={ep ? '从这一刻开始听' : undefined}
-      >
-        <span className="mast-mark mono">{mark}</span>
-        {/* 挑句子期间用一个看不见的占位撑住大小，句子出来时版面不跳 */}
-        {loading ? (
-          <span className="mast-digits">0:00</span>
-        ) : (
-          <span className="mast-digits" key={figure}>
-            {Array.from(figure).map((d, i) => (
-              <span key={i} className="mast-d" style={{ '--c': i } as React.CSSProperties}>
-                {d}
-              </span>
-            ))}
-          </span>
-        )}
-      </button>
-
-      <figure className={`epigraph ${loading ? 'is-loading' : ''}`}>
-        <div className="epigraph-line">
-          <blockquote className="epigraph-text" aria-label={text} lang={/\p{Script=Han}/u.test(text) ? undefined : 'en'}>
-            {text && (
-              <span aria-hidden="true">
-                {tokens(text).map((t, i) =>
-                  /^\s+$/.test(t) ? (
-                    t
-                  ) : (
-                    <span key={i} className="ch" style={{ '--c': c++ } as React.CSSProperties}>
-                      {t}
-                    </span>
-                  ),
-                )}
-              </span>
-            )}
-          </blockquote>
-          {ep?.translation && <span className="epigraph-tr">{ep.translation}</span>}
-        </div>
-        <figcaption className="epigraph-meta">
-          <span className="epigraph-label mono">{epigraphCfg.label}</span>
-          {ep && (
-            <button className="epigraph-src" style={{ '--c': c } as React.CSSProperties} onClick={play}>
-              《{ep.track.name}》<span className="faint">{ep.track.artists.map((a) => a.name).join(' / ')}</span>
-              <Icon name="arrow" />
-            </button>
+    <figure className={`epigraph ${loading ? 'is-loading' : ''}`}>
+      <div className="epigraph-line">
+        <blockquote className="epigraph-text" aria-label={text} lang={/\p{Script=Han}/u.test(text) ? undefined : 'en'}>
+          {text && (
+            <span aria-hidden="true">
+              {tokens(text).map((t, i) =>
+                /^\s+$/.test(t) ? (
+                  t
+                ) : (
+                  <span key={i} className="ch" style={{ '--c': c++ } as React.CSSProperties}>
+                    {t}
+                  </span>
+                ),
+              )}
+            </span>
           )}
-        </figcaption>
-      </figure>
-    </>
+        </blockquote>
+        {ep?.translation && <span className="epigraph-tr">{ep.translation}</span>}
+      </div>
+      <figcaption className="epigraph-meta">
+        <span className="epigraph-label">{epigraphCfg.label}</span>
+        {ep && (
+          <button className="epigraph-src" style={{ '--c': c } as React.CSSProperties} onClick={play} aria-label={`从 ${moment || '头'} 开始播放《${ep.track.name}》`} title={moment ? '从这一句开始听' : undefined}>
+            <Icon name="play" />
+            <span>《{ep.track.name}》{ep.track.artists.map((a) => a.name).join(' / ')}</span>
+            {moment && <span className="mono">{moment}</span>}
+          </button>
+        )}
+      </figcaption>
+    </figure>
   );
 }
 
@@ -316,8 +311,9 @@ export function Home() {
       {data && (
         <>
           {feature && <Feature item={feature} />}
-          {data.blocks.map((b, i) => (
-            <Block key={b.id} block={b} no={i + 1} skip={feature?.id} />
+          <Resume />
+          {data.blocks.map((b) => (
+            <Block key={b.id} block={b} skip={feature?.id} />
           ))}
           {!data.blocks.length && (
             <section className="section">

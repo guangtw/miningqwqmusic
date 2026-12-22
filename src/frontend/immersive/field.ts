@@ -8,13 +8,16 @@ import { BANDS } from './pulse';
  *   再用起伏的坡度算一道左上方来的侧光——正面看也读得出起伏，斜着看就是一块立体的沙雕；
  * - 律动时沙面像被声波吹动：频谱同心环、起拍涟漪、中心鼓起，只改高度和一点亮度，不闪；
  * - 换歌时一道波从中心往外推，沙粒被掀起、换成新封面的颜色再落回新的起伏；
- * - 打开时沙粒从远处落回，中心先到；边缘不是一刀切的方框，沙粒越靠边越细，慢慢散开。
+ * - 进来时整片沙先叠成一张唱片（黑胶、中间是封面标签），再带着唱片的转势散开、铺成封面；
+ *   离开时原路收回，还是那张唱片。边缘不是一刀切的方框，沙粒越靠边越细，慢慢散开。
  * 沙粒的位置由网格加一点固定的错位决定（只为打散规则网格的摩尔纹），从不随机抖动。
  *
  * 局部坐标：x、y ∈ [-1, 1]，z 朝向观众。
  */
 
 export const RIPPLES = 6;
+/** 唱片标签占整张唱片的比例，和页面上画的黑胶一致 */
+const LABEL = 0.38;
 
 const vertex = /* glsl */ `
 uniform sampler2D uColA;
@@ -28,7 +31,17 @@ uniform float uRelief;
 uniform float uLevel;
 uniform float uHigh;
 uniform float uKick;
-uniform float uIntro;
+/** 0：还是一张唱片；1：铺成了封面 */
+uniform float uFlow;
+/** 唱片在镜头坐标里的圆心和半径 */
+uniform vec3 uDiscAt;
+uniform float uDiscR;
+uniform float uSpin;
+/** 1：正在收回去（起步快、落点柔）；0：正在散开 */
+uniform float uBack;
+/** 正在唱的那句在屏幕上的高度和半高（NDC）：封面从这一行往下渐渐收暗，uHushK 是收暗的程度 */
+uniform vec2 uHush;
+uniform float uHushK;
 uniform float uGrid;
 uniform float uDot;
 uniform float uPx;
@@ -47,6 +60,11 @@ varying vec3 vColor;
 varying float vFade;
 
 const float PI = 3.14159265;
+
+/** 方格 → 圆盘：格子铺满整张唱片，中间的还在中间 */
+vec2 toDisc(vec2 a) {
+  return a * sqrt(1.0 - 0.5 * a.yx * a.yx);
+}
 
 float relAt(vec2 uv, float swap) {
   return mix(texture2D(uRelA, uv).r, texture2D(uRelB, uv).r, swap);
@@ -98,25 +116,38 @@ void main() {
   vec2 out2 = r > 0.001 ? c / length(c) : vec2(0.0);
   vec3 local = vec3(c * 2.0 + out2 * pop * 0.035 * (0.4 + aSeed), h);
 
-  // 打开时：沙粒从远处落回，中心先到，每粒错开一点点
-  float k = clamp(uIntro * 1.7 - r * 0.55 - aSeed * 0.15, 0.0, 1.0);
-  float ease = 1.0 - pow(1.0 - k, 3.0);
-  local.z -= (1.0 - ease) * (1.2 + r * 1.5);
-  local.xy *= mix(1.12, 1.0, ease);
+  // 每粒沙的行程：唱片外圈的先走，同一圈里再错开一点，看过去是一股一股散开的
+  vec2 disc = toDisc(c * 2.0);
+  float rr = length(disc);
+  float k = clamp(uFlow * 1.5 - (1.0 - rr) * 0.22 - aSeed * 0.28, 0.0, 1.0);
+  float ease = mix(1.0 - pow(1.0 - k, 3.0), k * k * (3.0 - 2.0 * k), uBack);
 
   // 边缘：越靠边沙粒越细，按各自的种子先后散掉，不是一刀切的方框
   float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  float keep = smoothstep(0.0, 0.05, edge - aSeed * 0.025);
+  float keep = mix(1.0, smoothstep(0.0, 0.05, edge - aSeed * 0.025), ease);
 
   vec4 mv = modelViewMatrix * vec4(local, 1.0);
-  float size = uPx * (2.0 / uGrid) * uDot / max(0.05, -mv.z);
+  float spread = 1.0;
+  if (uReflect <= 0.0 && ease < 1.0) {
+    // 唱片这一头：正对镜头的一张圆盘，离开的时候还带着转
+    float a = uSpin - ease * 0.6;
+    vec2 q = mat2(cos(a), sin(a), -sin(a), cos(a)) * disc;
+    vec3 from = uDiscAt + vec3(q * uDiscR, 0.0);
+    vec3 way = mv.xyz - from;
+    // 路上拱起一点弧，各走各的弧，是一条流动的沙带，不是一块布
+    float arc = sin(ease * PI) * (aSeed - 0.3) * 0.2;
+    mv.xyz = from + way * ease + vec3(-way.y, way.x, 0.0) * arc;
+    mv.z += sin(ease * PI) * 0.25 * aSeed;
+    spread = mix(uDiscR, 1.0, ease);
+  }
+  float size = uPx * (2.0 / uGrid) * uDot * spread / max(0.05, -mv.z);
   gl_PointSize = size * keep * (0.9 + 0.2 * aSeed) * (1.0 + pop * 0.35 + wave * 0.25);
   gl_Position = projectionMatrix * mv;
   vFade = 1.0;
   if (uReflect > 0.0) {
     // 倒影：离台面越远越淡，沙粒稍微化开一点，像光滑台面上的柔反射
     float below = uFloorY - (modelMatrix * vec4(local, 1.0)).y;
-    vFade = uReflect * exp(-max(below, 0.0) * 1.8);
+    vFade = uReflect * exp(-max(below, 0.0) * 1.8) * smoothstep(0.6, 1.0, ease);
     gl_PointSize *= 1.35;
   }
 
@@ -125,6 +156,22 @@ void main() {
   float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
   float glow = 1.0 + uKick * 0.05 + uHigh * 0.08 * smoothstep(0.45, 0.9, lum) + pop * 0.4 + wave * 0.15 + lift * 0.1;
   vColor = col * shade * glow * (0.95 + 0.1 * aSeed);
+  if (uHushK > 0.0 && uReflect <= 0.0) {
+    float up = (gl_Position.y / gl_Position.w - uHush.x) / max(uHush.y, 0.05);
+    float near = 1.0 - smoothstep(-0.2, 3.2, up);
+    float lum = dot(vColor, vec3(0.2126, 0.7152, 0.0722));
+    vColor *= 1.0 - uHushK * near * 0.7 * smoothstep(0.08, 0.5, lum);
+  }
+  if (ease < 1.0) {
+    // 还在唱片上时是唱片的颜色：标签是封面，外圈是黑胶和两束反光；离开了才慢慢显出自己那一格的颜色
+    vec3 label = texture2D(uColB, 0.5 + disc / ${LABEL.toFixed(2)} * 0.5).rgb;
+    // 反光不跟着唱片转
+    float ang = atan(disc.y, disc.x) + uSpin;
+    float sheen = pow(abs(cos(ang - 0.87)), 16.0) * 0.045 * smoothstep(${LABEL.toFixed(2)}, 0.7, rr);
+    vec3 vinyl = vec3(0.008 + sheen);
+    vec3 onDisc = mix(label, vinyl, smoothstep(${(LABEL - 0.012).toFixed(3)}, ${(LABEL + 0.012).toFixed(3)}, rr));
+    vColor = mix(onDisc, vColor, smoothstep(0.08, 0.6, ease));
+  }
 }
 `;
 
@@ -208,7 +255,13 @@ export class CoverField {
       uLevel: { value: 0 },
       uHigh: { value: 0 },
       uKick: { value: 0 },
-      uIntro: { value: 0 },
+      uFlow: { value: 1 },
+      uDiscAt: { value: new THREE.Vector3(0, 0, -5) },
+      uDiscR: { value: 0.4 },
+      uSpin: { value: 0 },
+      uBack: { value: 0 },
+      uHush: { value: new THREE.Vector2(0, 0.2) },
+      uHushK: { value: 0 },
       uGrid: { value: grid },
       uDot: { value: 1.5 },
       uPx: { value: 800 },

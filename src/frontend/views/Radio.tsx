@@ -52,7 +52,6 @@ function SportRadio() {
           <span className="sport-unit mono">BPM · {pace.label}</span>
         </div>
         <div className="sport-side">
-          <div className="kicker">跑步漫游</div>
           <h2 className="sport-title">跟着步子放歌</h2>
           <p className="muted">每分钟迈几步，就挑每分钟几拍的歌。选个配速，节奏相近的歌会连成一张歌单。</p>
           <div className="pace-chips" role="radiogroup" aria-label="配速">
@@ -63,7 +62,7 @@ function SportRadio() {
               </button>
             ))}
           </div>
-          <label className="sport-range">
+          <label className="sport-range" style={{ '--bpm': bpm } as React.CSSProperties}>
             <span className="sr-only">步频</span>
             <input type="range" min={BPM_RANGE.min} max={BPM_RANGE.max} step={BPM_RANGE.step} value={bpm} onChange={(e) => setBpm(Number(e.target.value))} />
             <span className="mono faint">
@@ -166,7 +165,6 @@ export function RadioView() {
   return (
     <div className="page radio">
       <header className="page-head reveal">
-        <div className="kicker">场景电台</div>
         <h1 className="page-title">电台</h1>
       </header>
       <SportRadio />

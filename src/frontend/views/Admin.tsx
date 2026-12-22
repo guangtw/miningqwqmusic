@@ -107,7 +107,6 @@ export function AdminView() {
   return (
     <div className="page">
       <header className="page-head reveal">
-        <div className="kicker">管理</div>
         <h1 className="page-title">会员管理</h1>
         <p className="muted small" style={{ marginTop: 14 }}>
           {tab === 'familiar'

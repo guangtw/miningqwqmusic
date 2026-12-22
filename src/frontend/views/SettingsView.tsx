@@ -47,7 +47,6 @@ export function SettingsView() {
   return (
     <div className="page">
       <header className="page-head reveal">
-        <div className="kicker">设置</div>
         <h1 className="page-title">唱机调校</h1>
       </header>
       <SettingsPanel />

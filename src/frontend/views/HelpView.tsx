@@ -104,7 +104,6 @@ export function HelpView({ topic }: { topic: string }) {
   return (
     <div className="page qa-page">
       <header className="page-head reveal">
-        <div className="kicker">Q&amp;A · 播放</div>
         <h1 className="page-title">放的歌不对？</h1>
         <p className="qa-lead">
           点开一首免费歌，放出来的却是翻唱、现场版、伴奏，或者干脆是另一首同名的歌。这一页说清楚它为什么会发生、什么时候最常见，以及怎么处理。

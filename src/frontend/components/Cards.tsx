@@ -1,11 +1,13 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { ArtistSearchItem, DiscoverItem, Playlist } from '../api';
 import { resolveDiscover } from '../lib/discover';
 import { heroStore, markHero, setPreview } from '../lib/motion';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
 import { playTrackById } from '../player/player';
+import { quickPlay, type QuickPlayType } from '../lib/quickPlay';
 import { Cover } from './Cover';
+import { Icon } from './Icon';
 import { Vinyl } from './Vinyl';
 
 interface CardProps {
@@ -19,13 +21,15 @@ interface CardProps {
   heroKey?: string;
   to?: string;
   onActivate?: () => void;
+  /** 有的话，指着封面时右下角多一颗播放键，不用点进去就能放 */
+  play?: { type: QuickPlayType; id: string };
   /** 入场动画的序号 */
   index?: number;
   className?: string;
 }
 
-/** 唱片封套卡片：封套后面藏着一张黑胶，悬停时滑出来 */
-export function Card({ title, subtitle, meta, coverUrl, round, heroKey, to, onActivate, index = 0, className = '' }: CardProps) {
+/** 唱片封套卡片：封套后面藏着一张黑胶，悬停时抽出来 */
+export function Card({ title, subtitle, meta, coverUrl, round, heroKey, to, onActivate, play, index = 0, className = '' }: CardProps) {
   const coverRef = useRef<HTMLDivElement>(null);
   const activeHero = useStore(heroStore, (s) => s.key);
   const isHero = !!heroKey && heroKey === activeHero;
@@ -42,7 +46,7 @@ export function Card({ title, subtitle, meta, coverUrl, round, heroKey, to, onAc
     }
   };
 
-  return (
+  const card = (
     <a
       className={`card reveal ${round ? 'card-round' : ''} ${className}`}
       style={{ '--i': index } as React.CSSProperties}
@@ -50,7 +54,7 @@ export function Card({ title, subtitle, meta, coverUrl, round, heroKey, to, onAc
       onClick={onClick}
     >
       <div className="sleeve-wrap">
-        {!round && <Vinyl cover={coverUrl} className="card-vinyl" labelPx={120} />}
+        {!round && <Vinyl cover={coverUrl} className="card-vinyl tucked" labelPx={120} />}
         <Cover ref={coverRef} src={coverUrl} alt="" className={`sleeve ${round ? 'round' : ''} ${isHero ? 'hero-active' : ''}`} />
       </div>
       <div className="card-text">
@@ -60,9 +64,30 @@ export function Card({ title, subtitle, meta, coverUrl, round, heroKey, to, onAc
       </div>
     </a>
   );
+  if (!play) return card;
+  // 链接里不能再套按钮，所以播放键是链接的兄弟，叠在封面上
+  return (
+    <div className={`card-cell ${round ? 'is-round' : ''}`}>
+      {card}
+      <CardPlay title={title} {...play} />
+    </div>
+  );
 }
 
-const no = (i: number) => String(i + 1).padStart(2, '0');
+function CardPlay({ title, type, id }: { title: string; type: QuickPlayType; id: string }) {
+  const [busy, setBusy] = useState(false);
+  const onClick = async () => {
+    if (busy) return;
+    setBusy(true);
+    await quickPlay(type, id);
+    setBusy(false);
+  };
+  return (
+    <button type="button" className="card-play" aria-label={`播放「${title}」`} aria-busy={busy} onClick={() => void onClick()}>
+      {busy ? <span className="spinner" /> : <Icon name="play" />}
+    </button>
+  );
+}
 
 export function DiscoverCard({ item, index }: { item: DiscoverItem; index: number }) {
   const action = resolveDiscover(item);
@@ -71,12 +96,12 @@ export function DiscoverCard({ item, index }: { item: DiscoverItem; index: numbe
       index={index}
       title={item.title}
       subtitle={item.subtitle}
-      meta={no(index)}
       coverUrl={item.coverUrl}
       round={item.type === 'artist'}
       heroKey={action.kind === 'link' ? action.heroKey : undefined}
       to={action.kind === 'link' ? action.to : action.kind === 'external' ? action.url : undefined}
       onActivate={discoverActivate(action)}
+      play={action.kind === 'link' && item.targetId ? { type: item.type as QuickPlayType, id: item.targetId } : undefined}
     />
   );
 }
@@ -105,6 +130,7 @@ export function PlaylistCard({ p, index }: { p: Playlist; index: number }) {
       coverUrl={p.coverUrl}
       heroKey={`playlist:${p.id}`}
       to={href.playlist(p.id)}
+      play={{ type: 'playlist', id: p.id }}
     />
   );
 }
@@ -119,6 +145,7 @@ export function ArtistCard({ a, index }: { a: ArtistSearchItem; index: number })
       round
       heroKey={`artist:${a.id}`}
       to={href.artist(a.id)}
+      play={{ type: 'artist', id: a.id }}
     />
   );
 }

@@ -64,6 +64,11 @@ export function installEdgeBack() {
     g.dx = dx;
     if (g.live) show(dx);
   };
+  // 被系统打断（来电、通知栏）的不算返回
+  const onCancel = () => {
+    if (g?.live) reset();
+    g = null;
+  };
   const onEnd = () => {
     const s = g;
     g = null;
@@ -75,12 +80,12 @@ export function installEdgeBack() {
   document.addEventListener('touchstart', onStart, { passive: true, capture: true });
   document.addEventListener('touchmove', onMove, { passive: true, capture: true });
   document.addEventListener('touchend', onEnd, { passive: true, capture: true });
-  document.addEventListener('touchcancel', onEnd, { passive: true, capture: true });
+  document.addEventListener('touchcancel', onCancel, { passive: true, capture: true });
   return () => {
     hint.remove();
     document.removeEventListener('touchstart', onStart, { capture: true });
     document.removeEventListener('touchmove', onMove, { capture: true });
     document.removeEventListener('touchend', onEnd, { capture: true });
-    document.removeEventListener('touchcancel', onEnd, { capture: true });
+    document.removeEventListener('touchcancel', onCancel, { capture: true });
   };
 }

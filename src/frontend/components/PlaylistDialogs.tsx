@@ -2,6 +2,7 @@ import { useBackClose } from '../lib/backstack';
 import { useEffect, useRef, useState } from 'react';
 import type { Playlist } from '../api';
 import { libraryStore } from '../lib/account';
+import { useDialogFocus } from '../lib/dialogFocus';
 import { usePresence } from '../lib/motion';
 import { createPlaylist, kindOf, linkPlaylist, resolvePlaylistInput, updatePlaylistInfo } from '../lib/playlists';
 import { href, navigate } from '../lib/router';
@@ -11,7 +12,7 @@ import { uiStore, type PlaylistDialog as PlaylistDialogState } from '../player/u
 import { Cover } from './Cover';
 import { Icon } from './Icon';
 
-/** 对话框外壳：遮罩、关闭按钮、Esc 关闭、打开时聚焦第一个输入框 */
+/** 对话框外壳：遮罩、关闭按钮、打开时聚焦第一个输入框、关掉后焦点还回去（Esc 见 backstack） */
 export function Shell({ open, onClose, labelledBy, className = '', children }: { open: boolean; onClose: () => void; labelledBy: string; className?: string; children: React.ReactNode }) {
   useBackClose(open, onClose);
   const { mounted, state } = usePresence(open, 220);
@@ -19,19 +20,16 @@ export function Shell({ open, onClose, labelledBy, className = '', children }: {
   useEffect(() => {
     if (!open) return;
     const t = setTimeout(() => {
-      if (!ref.current?.contains(document.activeElement)) ref.current?.querySelector<HTMLElement>('input, textarea')?.focus();
+      const box = ref.current;
+      if (box && (document.activeElement === box || !box.contains(document.activeElement))) box.querySelector<HTMLElement>('input, textarea')?.focus();
     }, 60);
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('keydown', onKey);
-    };
+    return () => clearTimeout(t);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useDialogFocus(open && mounted, ref);
   if (!mounted) return null;
   return (
     <>
-      <div className="scrim" data-state={state} onClick={onClose} style={{ zIndex: 55 }} />
+      <div className="scrim" data-state={state} onClick={onClose} style={{ zIndex: 'var(--z-dialog-scrim)' }} />
       <div ref={ref} className={`dialog ${className}`} data-state={state} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
         <button className="icon-btn close" onClick={onClose} aria-label="关闭">
           <Icon name="close" />

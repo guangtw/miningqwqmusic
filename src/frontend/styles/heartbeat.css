@@ -7,7 +7,7 @@
   --hb-deep: hsl(var(--accent-h) var(--accent-s) var(--accent-l));
   position: fixed;
   inset: 0;
-  z-index: 66;
+  z-index: var(--z-burst);
   pointer-events: none;
   overflow: hidden;
   contain: strict;

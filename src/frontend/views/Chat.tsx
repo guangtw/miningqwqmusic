@@ -83,7 +83,7 @@ export function ChatView({ peerId }: { peerId: string }) {
     setMissing(false);
     openThread(peerId).catch((e) => {
       if (e instanceof ApiError && e.code === 5802) setMissing(true);
-      else toast((e as Error).message);
+      else toast((e as Error).message, { tone: 'error' });
     });
     // 回到前台：补一下离开期间的消息（事件流断过也不怕）
     const back = () => document.visibilityState === 'visible' && void openThread(peerId).catch(() => undefined);
@@ -159,7 +159,7 @@ function ChatHead({ peerId, conversation, friendSince }: { peerId: string; conve
   const invite = () => {
     setInviting(true);
     inviteFriend(peerId)
-      .catch((e) => toast((e as Error).message))
+      .catch((e) => toast((e as Error).message, { tone: 'error' }))
       .finally(() => setInviting(false));
   };
 
@@ -194,7 +194,7 @@ function ChatHead({ peerId, conversation, friendSince }: { peerId: string; conve
                           toast(r.status === 'accepted' ? '你们成为好友了。' : '好友请求发出去了。');
                           void refreshSocial();
                         },
-                        (e) => toast((e as Error).message),
+                        (e) => toast((e as Error).message, { tone: 'error' }),
                       )
                     }
                   >
@@ -276,7 +276,7 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
         const m = mainEl();
         if (!e.isIntersecting || !m || !placed.current) return;
         anchor.current = { top: m.scrollTop, height: m.scrollHeight };
-        void loadOlder(peerId).catch((err) => toast((err as Error).message));
+        void loadOlder(peerId).catch((err) => toast((err as Error).message, { tone: 'error' }));
       },
       { root: mainEl(), rootMargin: '240px 0px 0px 0px' },
     );

@@ -3,7 +3,8 @@ import { startHeartbeat } from '../lib/heartMode';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { libraryStore } from '../lib/account';
-import { usePresence } from '../lib/motion';
+import { useDialogFocus } from '../lib/dialogFocus';
+import { safeTop, usePresence } from '../lib/motion';
 import { downloadTrack } from '../lib/download';
 import { hasOfflineAudio, supportsOfflineAudio } from '../lib/offlineAudio';
 import { addToPlaylist, isMine, playlistCover, removeFromPlaylist } from '../lib/playlists';
@@ -31,6 +32,8 @@ export function TrackMenu() {
   const all = useStore(libraryStore, (s) => s.importedPlaylists);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: 'hidden' });
+  // 摆好位置之前是 visibility: hidden，聚焦不上
+  useDialogFocus(!!live && mounted && pos.visibility !== 'hidden', ref, { menu: true });
   const [offline, setOffline] = useState(false);
   useEffect(() => {
     if (!live || live.addOnly || live.tracks.length !== 1) return;
@@ -50,7 +53,7 @@ export function TrackMenu() {
     const width = Math.min(W, vw - 24);
     const left = Math.max(12, Math.min(vw - width - 12, live.x - width));
     const top = live.below ? Math.min(live.y + 6, vh - h - 12) : Math.max(12, live.y - h - 6);
-    setPos({ left, top: Math.max(12, top), width, '--origin': `${live.x - left}px`, transformOrigin: `${live.x - left}px ${live.below ? '0' : '100%'}` } as React.CSSProperties);
+    setPos({ left, top: Math.max(12, safeTop(), top), width, '--origin': `${live.x - left}px`, transformOrigin: `${live.x - left}px ${live.below ? '0' : '100%'}` } as React.CSSProperties);
   }, [live, mounted, offline]);
 
   useEffect(() => {
@@ -60,15 +63,12 @@ export function TrackMenu() {
       const t = e.target as Node;
       if (!ref.current?.contains(t) && !live.anchor?.contains(t)) close();
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('keydown', onKey);
     window.addEventListener('hashchange', close);
     window.addEventListener('resize', close);
     document.querySelector('.main')?.addEventListener('scroll', close, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('keydown', onKey);
       window.removeEventListener('hashchange', close);
       window.removeEventListener('resize', close);
       document.querySelector('.main')?.removeEventListener('scroll', close);

@@ -1011,3 +1011,181 @@ test('the register dialog scrolls inside a short screen', async ({ page }) => {
   await expect(dialog.getByRole('button', { name: '注册并登录' })).toBeInViewport();
   expect(state.errors).toEqual([]);
 });
+
+/** 模拟刘海、状态栏和底部横条占掉的边 */
+async function safeArea(page: Page, insets: { top?: number; right?: number; bottom?: number; left?: number }) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setSafeAreaInsetsOverride' as never, { insets: { top: 0, right: 0, bottom: 0, left: 0, ...insets } } as never);
+}
+
+test('Escape closes one layer at a time, and focus goes back to what opened it', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-desktop', '键盘操作只验宽屏');
+  const state = await backend(page);
+  await page.goto('/#/playlist/p1');
+  await page.locator('.track').first().click();
+  await openNowPlaying(page);
+  const panel = page.locator('.nowplaying');
+  const queueButton = page.locator('.player').getByRole('button', { name: '播放队列' });
+  await queueButton.focus();
+  await page.keyboard.press('Enter');
+  const drawer = page.locator('.drawer');
+  await expect(drawer).toHaveAttribute('data-state', 'open');
+  await expect.poll(() => drawer.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  // Tab 走一圈也不跑到背后的页面
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab');
+    expect(await drawer.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await expect(panel).toHaveClass(/open/);
+  await expect(queueButton).toBeFocused();
+  // 连按两下也只收起正在播放页，不会把歌单页也退掉
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(panel).not.toHaveClass(/open/);
+  await page.waitForTimeout(300);
+  expect(new URL(page.url()).hash).toBe('#/playlist/p1');
+  expect(state.errors).toEqual([]);
+});
+
+test('shortcuts stay out of the way of dialogs and menus', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-desktop', '键盘操作只验宽屏');
+  const state = await backend(page);
+  await page.goto('/#/library');
+  await page.getByRole('button', { name: '登录后同步' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('textbox', { name: '邮箱' })).toBeFocused();
+  const tab = dialog.getByRole('tab').first();
+  await tab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.getByRole('tab').nth(1)).toBeFocused();
+  await page.keyboard.press('/');
+  await page.keyboard.press('l');
+  expect(new URL(page.url()).hash).toBe('#/library');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  await page.goto('/#/playlist/p1');
+  const more = page.locator('.track').first().getByRole('button', { name: '更多操作' });
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const items = page.getByRole('menu').getByRole('menuitem');
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(items.nth(1)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  // 没有东西盖着时照常
+  await page.keyboard.press('m');
+  await expect(page.getByRole('button', { name: '取消静音' })).toBeVisible();
+  await page.keyboard.press('/');
+  await expect(page).toHaveURL(/#\/search/);
+  expect(state.errors).toEqual([]);
+});
+
+test('clearing the queue can be undone', async ({ page }) => {
+  const state = await backend(page);
+  await page.goto('/#/playlist/p1');
+  await page.locator('.track').nth(1).click();
+  await openNowPlaying(page);
+  await page.locator('.player').getByRole('button', { name: '播放队列' }).click();
+  await page.locator('.drawer').getByRole('button', { name: '清空' }).click();
+  await expect(page.locator('.drawer')).toContainText('队列是空的');
+  await page.locator('.toast').getByRole('button', { name: '撤销' }).click();
+  await expect(page.locator('.drawer .q-item')).toHaveCount(2);
+  await expect(page.locator('.drawer .q-item.current')).toContainText('夜间列车');
+  expect(state.errors).toEqual([]);
+});
+
+test('phone pages run up to the status bar with no fixed bar on top, and nothing sits under the notch', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium-mobile', '只有手机有刘海');
+  const state = await backend(page);
+  await safeArea(page, { top: 59, bottom: 34 });
+  await page.goto('/#/playlist/p1');
+  const main = page.locator('.main');
+  const brand = page.locator('.brand');
+  const top = (l: ReturnType<Page['locator']>) => l.evaluate((el) => el.getBoundingClientRect().top);
+  expect(await top(main)).toBe(0);
+  await expect.poll(() => top(brand)).toBeGreaterThanOrEqual(59);
+  await main.evaluate((el) => {
+    el.firstElementChild!.nextElementSibling!.setAttribute('style', 'min-height: 2000px');
+    el.scrollTo(0, 300);
+  });
+  await expect(brand).not.toBeInViewport();
+  await expect(page.locator('.app')).toHaveAttribute('data-scrolled', '');
+  await main.evaluate((el) => el.scrollTo(0, 0));
+  await expect(brand).toBeInViewport();
+
+  await page.locator('.track').first().click();
+  await openNowPlaying(page);
+  const player = page.locator('.player');
+  await expect.poll(() => top(page.locator('.np-head'))).toBeGreaterThanOrEqual(59);
+  await expect.poll(() => player.evaluate((el) => innerHeight - el.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(34);
+  await player.getByRole('button', { name: '播放队列' }).click();
+  await expect.poll(() => page.locator('.drawer').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 59 && r.bottom <= document.querySelector('.player')!.getBoundingClientRect().top;
+  })).toBe(true);
+  expect(state.errors).toEqual([]);
+});
+
+test('the Android client is not pushed in twice, since its shell already clears the system bars', async ({ browser, baseURL }) => {
+  test.skip(test.info().project.name !== 'chromium-mobile', '安卓客户端');
+  const context = await browser.newContext({ ...devices['Pixel 7'], userAgent: `${devices['Pixel 7'].userAgent} MiningQwQMusicAndroid/1.0.15`, baseURL });
+  const page = await context.newPage();
+  await backend(page);
+  await safeArea(page, { top: 40, bottom: 24 });
+  await page.goto('/#/playlist/p1');
+  await expect(page.locator('.track').first()).toBeVisible();
+  expect(await page.locator('.brand').evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(30);
+  expect(await page.locator('.dock').evaluate((el) => innerHeight - el.getBoundingClientRect().bottom)).toBe(12);
+  await context.close();
+});
+
+test('corner cards stack instead of covering or hiding each other, and drawers go on top', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ ...devices['Pixel 7'], userAgent: `${devices['Pixel 7'].userAgent} MiningQwQMusicAndroid/1.0.3`, baseURL });
+  const page = await context.newPage();
+  const state = await backend(page);
+  await page.route('**/auth/refresh', (route) => route.fulfill({ json: { code: 0, message: 'ok', data: { accessToken: 'token', user } } }));
+  await page.route('**/listen/invites', (route) => route.fulfill({ json: { code: 0, message: 'ok', data: [{ id: 'i1', roomId: 'room9', inviter: friend, memberCount: 2, status: 'pending', createdAt: '', expiresAt: '' }] } }));
+  await page.goto('/#/playlist/p1');
+  const invite = page.locator('.invite-card').filter({ hasText: '邀请你一起听' });
+  const update = page.locator('.client-update');
+  await expect(invite).toBeVisible();
+  await expect(update).toBeVisible();
+  await expect.poll(async () => {
+    const [a, b] = [await invite.boundingBox(), await update.boundingBox()];
+    return !!a && !!b && (b.y + b.height <= a.y || a.y + a.height <= b.y);
+  }).toBe(true);
+  await page.locator('.track').first().click();
+  await openNowPlaying(page);
+  await page.locator('.player').getByRole('button', { name: '播放队列' }).click();
+  await expect(page.locator('.drawer')).toHaveAttribute('data-state', 'open');
+  await expect.poll(() => page.evaluate(() => {
+    const card = document.querySelector('.invite-card')!.getBoundingClientRect();
+    const hit = document.elementFromPoint(card.left + card.width / 2, card.top + card.height / 2);
+    return !!hit?.closest('.drawer, .scrim');
+  })).toBe(true);
+  expect(state.errors).toEqual([]);
+  await context.close();
+});
+
+test('the browser bar takes the colour of the screen in front', async ({ page }) => {
+  await backend(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/#/playlist/p1');
+  const colour = () => page.locator('meta[name="theme-color"]').evaluateAll((all) => [...new Set(all.map((m) => (m as HTMLMetaElement).content))].join());
+  await expect.poll(colour).toBe('#0d0d0e');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(colour).toBe('#f3f2ee');
+  await page.locator('.track').first().click();
+  await openNowPlaying(page);
+  await page.locator('.nowplaying').getByRole('button', { name: '沉浸', exact: true }).click();
+  await expect.poll(colour).toBe('#050404');
+  await page.keyboard.press('Escape');
+  await expect.poll(colour).toBe('#f3f2ee');
+});

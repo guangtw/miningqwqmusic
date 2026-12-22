@@ -108,9 +108,11 @@ export function App() {
     <RecordStoreShell overlays={
       <>
         <ListenDrawer />
-        <ListenInviteCard />
-        <DmNotice />
-        <ClientUpdateNotice />
+        <div className="notice-stack">
+          <ListenInviteCard />
+          <DmNotice />
+          <ClientUpdateNotice />
+        </div>
         <LoginDialog />
         <PlaylistDialog />
         <ImportDialog />

@@ -86,7 +86,7 @@ export function MembershipAdmin() {
       await setMembershipPolicy({ [key]: !state.policy[key] });
       load();
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(null);
     }
@@ -225,7 +225,7 @@ function usePaged<T extends { id: string }>(fetchPage: (cursor?: string) => Prom
         setRows((x) => [...(x ?? []), ...r]);
         setMore(r.length >= 50);
       },
-      (e) => toast((e as Error).message),
+      (e) => toast((e as Error).message, { tone: 'error' }),
     );
   };
   return { rows, more, error, reload, next };
@@ -251,7 +251,7 @@ function Applications({ onChange }: { onChange: () => void }) {
       reload();
       onChange();
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(null);
     }
@@ -346,7 +346,7 @@ function Mails({ onChange }: { onChange: () => void }) {
       reload();
       onChange();
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(null);
     }

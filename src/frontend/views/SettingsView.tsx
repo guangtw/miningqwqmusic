@@ -125,9 +125,17 @@ export function SettingsPanel() {
           <dd>后退 / 前进 5 秒</dd>
           <dt>Shift + ← →</dt>
           <dd>上一首 / 下一首</dd>
+          <dt>Shift + ↑ ↓</dt>
+          <dd>调大 / 调小音量</dd>
+          <dt>M</dt>
+          <dd>静音</dd>
+          <dt>Q</dt>
+          <dd>打开播放队列</dd>
           <dt>L</dt>
           <dd>打开唱机和歌词</dd>
           {!localOnly && <><dt>/</dt><dd>搜索</dd></>}
+          <dt>Esc</dt>
+          <dd>关掉最上面一层</dd>
         </dl>
       </section>
     </>

@@ -380,7 +380,7 @@ function SessionsField() {
       toast('所有设备都已退出。');
       navigate(href.home());
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       all.reset();
       setBusy(false);

@@ -389,7 +389,7 @@ export async function toggleFavorite(track: Track) {
     if (pendingFavorites[track.id] === !was) delete pendingFavorites[track.id];
     libraryStore.set({ revision: r.revision, pendingFavorites });
   } catch (e) {
-    toast(`云端同步失败：${(e as Error).message}`);
+    toast(`云端同步失败：${(e as Error).message}`, { tone: 'error' });
   }
 }
 

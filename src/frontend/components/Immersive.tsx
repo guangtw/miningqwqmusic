@@ -3,7 +3,7 @@ import { coverOf } from '../api/types';
 import type { StageInput, ImmersiveStage } from '../immersive/stage';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { sized } from '../lib/artwork';
-import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
+import { dropLayer, hasLayer, popLayer, pushLayer, softOpen } from '../lib/backstack';
 import { activeLineIndex, isUnsynced, type DisplayLine } from '../lib/lrc';
 import { useFrame } from '../lib/motion';
 import { DEFAULT_TINT, peekTint, tintOf } from '../lib/palette';
@@ -54,7 +54,8 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
   }, []);
   const exitFullscreen = useCallback(() => {
     if (layer.current != null && hasLayer(layer.current)) popLayer(layer.current);
-  }, []);
+    else leaveFullscreen();
+  }, [leaveFullscreen]);
   const enterFullscreen = useCallback(() => {
     if (layer.current != null) return;
     const id = pushLayer(leaveFullscreen);
@@ -105,13 +106,8 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       wake();
-      if (event.key === 'Escape' && layer.current != null) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        exitFullscreen();
-        return;
-      }
-      if (event.key.toLowerCase() !== 'f' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      // 队列、菜单、对话框开着时 F 是在里面按的
+      if (event.key.toLowerCase() !== 'f' || softOpen() || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')) return;
       event.preventDefault();
       toggleFullscreen();

@@ -4,6 +4,7 @@ import type { FamiliarChallengeView, FamiliarPeriodOption, FamiliarSlotAnswer } 
 import { ApiError } from '../api/http';
 import { authStore } from '../lib/account';
 import { dropLayer, popLayer, pushLayer } from '../lib/backstack';
+import { useDialogFocus } from '../lib/dialogFocus';
 import {
   answerIsEmpty,
   canSubmit,
@@ -467,11 +468,13 @@ function Quest({ onClose }: { onClose: () => void }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    root.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    // 状态栏换成门的颜色，全站快捷键让开；Esc 走返回栈（下面的 pushLayer）
+    document.documentElement.dataset.quest = '';
+    return () => {
+      delete document.documentElement.dataset.quest;
+    };
+  }, []);
+  useDialogFocus(true, root);
 
   const pick = async (id: string | null) => {
     if (busy) return;

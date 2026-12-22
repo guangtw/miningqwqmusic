@@ -40,6 +40,9 @@ function visibleTabs(): string[] {
     .map((a) => a.getAttribute('href') ?? '');
 }
 
+/** 主内容区里的那一页；手机上它前面还有一条跟着滚的顶栏 */
+const pageOf = (main: HTMLElement | null) => main?.querySelector<HTMLElement>(':scope > :not(.side)') ?? null;
+
 const currentHash = () => location.hash || '#/';
 
 let swipeTimer = 0;
@@ -55,7 +58,7 @@ export function useSwipeNav(mainRef: RefObject<HTMLElement>, path: string, enabl
   // 被拖动过的那一页：换页后如果还是同一个元素（没重新挂载），把位移清掉
   useLayoutEffect(() => {
     if (!enabled) return;
-    const page = mainRef.current?.firstElementChild as HTMLElement | null;
+    const page = pageOf(mainRef.current);
     if (page?.style.transform) {
       page.style.transition = '';
       page.style.transform = '';
@@ -119,7 +122,7 @@ export function useSwipeNav(mainRef: RefObject<HTMLElement>, path: string, enabl
         lastT: now,
         v: 0,
         mode: 'pending',
-        page: main.firstElementChild as HTMLElement | null,
+        page: pageOf(main),
         animate: motionEnabled(),
       };
     };

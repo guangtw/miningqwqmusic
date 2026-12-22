@@ -71,7 +71,7 @@ function OfflineRow({ entry, number, generation }: { entry: OfflineEntry; number
       if (retry) await enqueueOfflineDownload(offlineEntryTrack(entry), entry.quality);
       else await removeOfflineAudio(entry.id);
     } catch (e) {
-      if (generation === offlineAccountGeneration()) toast(offlineAudioError(e));
+      if (generation === offlineAccountGeneration()) toast(offlineAudioError(e), { tone: 'error' });
     } finally {
       setBusy(false);
     }

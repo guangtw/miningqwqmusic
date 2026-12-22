@@ -11,6 +11,8 @@ body,
 }
 body {
   margin: 0;
+  /* 页面内容让开刘海和状态栏；铺满屏幕的浮层各自让（底边由播放台、底栏让） */
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--sans);
@@ -112,7 +114,7 @@ img {
 .page {
   max-width: 1480px;
   margin: 0 auto;
-  padding: 36px var(--gutter) calc(var(--deck-h) + var(--deck-gap) * 2 + 56px);
+  padding: 36px var(--gutter) calc(var(--deck-clear) + 56px);
 }
 
 /* ============ 侧栏 ============ */
@@ -120,7 +122,7 @@ img {
   display: flex;
   flex-direction: column;
   /* 底部的账号卡和播放台同高、底边对齐，并排成一条 */
-  padding: 28px 18px var(--deck-gap) 22px;
+  padding: 28px 18px var(--edge-bottom) 22px;
   min-height: 0;
 }
 .brand {
@@ -1925,13 +1927,13 @@ mark.hl {
   position: fixed;
   /* 从侧栏右边开始，和左下角的账号卡并排；大屏上限宽、在内容区里居中，不拉成一长条。
      打开正在播放页时侧栏被盖住，播放台滑回窗口正中 */
-  left: var(--sidebar);
-  right: var(--deck-gap);
+  left: calc(var(--sidebar) + var(--safe-left));
+  right: var(--edge-right);
   max-width: 1240px;
   margin-inline: auto;
-  bottom: var(--deck-gap);
+  bottom: var(--edge-bottom);
   height: var(--deck-h);
-  z-index: 40;
+  z-index: var(--z-player);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr);
   align-items: center;
@@ -2138,7 +2140,7 @@ mark.hl {
 /* ---- 弹出面板：磨砂玻璃 + 细颗粒 + 顶部一道反光 ---- */
 .q-panel {
   position: fixed;
-  z-index: 60;
+  z-index: var(--z-pop);
   padding: 18px 16px 14px;
   border-radius: 24px;
   background: var(--q-glass);
@@ -2634,7 +2636,9 @@ mark.hl {
 .nowplaying {
   position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: var(--z-np);
+  /* 底色、虚化封面、沉浸舞台照样铺满，内容让开四边 */
+  padding: var(--safe-top) var(--safe-right) calc(var(--edge-bottom) - var(--deck-gap)) var(--safe-left);
   background: var(--bg);
   display: flex;
   flex-direction: column;
@@ -2976,15 +2980,24 @@ mark.hl {
   position: fixed;
   inset: 0;
   background: var(--scrim);
-  z-index: 44;
+  z-index: var(--z-scrim);
+}
+/* 播放台上沿：正在播放页开着时，手机上的播放台展开成两行；沉浸页换成舞台自己的走带键 */
+@media (max-width: 860px) {
+  .nowplaying.open ~ * {
+    --deck-clear: calc(88px + var(--edge-bottom) + var(--deck-gap));
+  }
+}
+html[data-immersive] .nowplaying.open ~ * {
+  --deck-clear: calc(96px + max(18px, var(--safe-bottom)) + var(--deck-gap));
 }
 .drawer {
   position: fixed;
-  top: var(--deck-gap);
-  right: var(--deck-gap);
-  bottom: calc(var(--deck-h) + var(--deck-gap) * 2);
-  width: min(400px, calc(100% - var(--deck-gap) * 2));
-  z-index: 45;
+  top: var(--edge-top);
+  right: var(--edge-right);
+  bottom: var(--deck-clear);
+  width: min(400px, calc(100% - var(--edge-left) - var(--edge-right)));
+  z-index: var(--z-drawer);
   display: flex;
   flex-direction: column;
   border-radius: 24px;
@@ -3050,13 +3063,14 @@ mark.hl {
 }
 .dialog {
   position: fixed;
-  z-index: 60;
-  top: 50%;
+  z-index: var(--z-dialog);
+  /* 在让开刘海和横条之后的那块地方居中 */
+  top: calc(50% + (var(--safe-top) - var(--safe-bottom)) / 2);
   left: 50%;
-  width: min(400px, calc(100% - 32px));
+  width: min(400px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
   /* 矮屏、横屏装不下时在里面滚，关闭和提交都够得着 */
-  max-height: calc(100vh - 32px);
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100vh - 32px - var(--safe-top) - var(--safe-bottom));
+  max-height: calc(100dvh - 32px - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
   translate: -50% -50%;
@@ -3130,13 +3144,17 @@ mark.hl {
   color: #d64545;
   margin-top: -4px;
 }
+/* 播报区常驻，自己不占地方 */
+.toast-region {
+  display: contents;
+}
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--deck-h) + var(--deck-gap) * 2 + 4px);
+  bottom: calc(var(--deck-clear) + 4px);
   translate: -50% 0;
-  z-index: 70;
-  max-width: calc(100% - 32px);
+  z-index: var(--z-toast);
+  max-width: calc(100% - 32px - var(--safe-left) - var(--safe-right));
   padding: 11px 20px;
   border-radius: 999px;
   background: var(--ink);
@@ -3144,6 +3162,31 @@ mark.hl {
   font-size: 14px;
   font-weight: 500;
   box-shadow: var(--shadow-2);
+}
+.toast.has-action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-right: 8px;
+}
+.toast-action {
+  flex: none;
+  height: 30px;
+  margin: -4px 0;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--on-ink) 16%, transparent);
+  color: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.2s;
+}
+.toast-action:hover {
+  background: color-mix(in srgb, var(--on-ink) 26%, transparent);
+}
+.toast-action:focus-visible {
+  outline: 2px solid var(--on-ink);
+  outline-offset: 1px;
 }
 
 /* ============ 设置 ============ */
@@ -5101,15 +5144,27 @@ mark.hl {
   margin: 0 -10px;
 }
 
-.invite-card {
+/* 右下角的卡片（一起听邀请、新私信、客户端更新）从下往上摞，谁来了都不盖住、不挤掉别人 */
+.notice-stack {
   position: fixed;
-  right: var(--deck-gap);
-  bottom: calc(var(--deck-h) + var(--deck-gap) * 2);
-  z-index: 46;
+  right: var(--edge-right);
+  bottom: var(--deck-clear);
+  z-index: var(--z-notice);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 10px;
+  width: min(380px, calc(100% - var(--edge-left) - var(--edge-right)));
+  pointer-events: none;
+}
+.notice-stack > * {
+  pointer-events: auto;
+}
+.invite-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  width: min(380px, calc(100% - var(--deck-gap) * 2));
+  width: 100%;
   padding: 14px 14px 14px 16px;
   border-radius: 20px;
   background: var(--surface);
@@ -5123,7 +5178,7 @@ mark.hl {
 .client-update {
   display: grid;
   gap: 10px;
-  width: min(320px, calc(100% - var(--deck-gap) * 2));
+  width: min(320px, 100%);
   padding: 16px;
 }
 .update-heading { display: flex; align-items: center; gap: 10px; }
@@ -5150,10 +5205,6 @@ mark.hl {
 }
 .client-update progress::-webkit-progress-bar { background: var(--line); }
 .client-update progress::-webkit-progress-value { background: var(--accent); }
-.invite-card ~ .client-update,
-.dm-notice ~ .client-update {
-  display: none;
-}
 .invite-text {
   flex: 1;
   min-width: 0;
@@ -5197,7 +5248,7 @@ html {
 }
 /* 打开正在播放页时侧栏被盖住，播放台滑回窗口正中 */
 .player.np-open {
-  left: var(--deck-gap);
+  left: var(--edge-left);
 }
 
 /* 账号卡上的未登录提示（手机上从右上角冒出来） */
@@ -5394,8 +5445,8 @@ html {
 
   /* ---- 播放台：平时只有唱片、歌名、播放、下一首 ---- */
   .player {
-    left: var(--deck-gap);
-    right: var(--deck-gap);
+    left: var(--edge-left);
+    right: var(--edge-right);
   }
   .t-side,
   .t-prev {
@@ -5711,6 +5762,16 @@ html {
   }
   .np-name-row .heart {
     display: inline-grid !important;
+  }
+}
+/* 横放的手机：两边让开刘海后播放台只剩五六百宽，音量条会压到队列按钮——手机用机身音量键，这里收起。
+   封面和标题改成顶端对齐，标题折行时不把封面挤下去 */
+@media (min-width: 861px) and (max-height: 480px) and (pointer: coarse) {
+  .player .tools {
+    display: none;
+  }
+  .detail-head {
+    align-items: start;
   }
 }
 
@@ -6059,7 +6120,7 @@ html {
 }
 .chat-fresh {
   position: sticky;
-  bottom: calc(var(--deck-h) + var(--deck-gap) * 2 + 92px);
+  bottom: calc(var(--deck-clear) + 92px);
   z-index: 2;
   align-self: center;
   display: inline-flex;
@@ -6086,7 +6147,7 @@ html {
   bottom: 0;
   z-index: 3;
   margin-top: 14px;
-  padding: 22px 0 calc(var(--deck-h) + var(--deck-gap) * 2);
+  padding: 22px 0 var(--deck-clear);
   background: linear-gradient(color-mix(in srgb, var(--bg) 0%, transparent), var(--bg) 22px);
 }
 .chat-quota {
@@ -6640,13 +6701,9 @@ html {
 
 /* 新私信卡片：和一起听的邀请卡在同一个角落，两张都在时私信叠在上面 */
 .dm-notice {
-  position: fixed;
-  right: var(--deck-gap);
-  bottom: calc(var(--deck-h) + var(--deck-gap) * 2);
-  z-index: 47;
   display: flex;
   align-items: center;
-  width: min(360px, calc(100% - var(--deck-gap) * 2));
+  width: min(360px, 100%);
   border-radius: 20px;
   background:
     radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 60%),
@@ -6655,9 +6712,6 @@ html {
   box-shadow: var(--shadow-2);
   transform-origin: 100% 100%;
   animation: dm-notice-in 0.55s var(--ease-spring) both;
-}
-.invite-card + .dm-notice {
-  bottom: calc(var(--deck-h) + var(--deck-gap) * 2 + 82px);
 }
 .dm-notice[data-state='closing'] {
   animation: dm-notice-out 0.26s var(--ease-soft) both;
@@ -7141,7 +7195,7 @@ html {
 
 /* ============ 分享给好友 ============ */
 .dialog.share-dialog {
-  width: min(440px, calc(100% - 32px));
+  width: min(440px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
 }
 .share-dialog h2 {
   margin-top: 8px;
@@ -7179,6 +7233,11 @@ html {
   background: var(--bg);
   border: 1px solid var(--line);
   color: var(--ink-3);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.share-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 .share-search input {
   flex: 1;

@@ -101,7 +101,7 @@ function Policy({ onChange }: { onChange: () => void }) {
         setState(s);
         setSlots(s.policy.ordinaryReservedNormalSlots == null ? '' : String(s.policy.ordinaryReservedNormalSlots));
       },
-      (e) => toast((e as Error).message),
+      (e) => toast((e as Error).message, { tone: 'error' }),
     );
   }, []);
   useEffect(load, [load]);
@@ -114,7 +114,7 @@ function Policy({ onChange }: { onChange: () => void }) {
       load();
       onChange();
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(null);
     }
@@ -264,7 +264,7 @@ function Periods({ periods, versions, onChange }: { periods: FamiliarAdminPeriod
       onChange();
       toast('时期存好了。');
     } catch (err) {
-      toast((err as Error).message);
+      toast((err as Error).message, { tone: 'error' });
     } finally {
       setBusy(false);
     }
@@ -437,7 +437,7 @@ function Questions({ periods, versions, onChange, onAffected }: { periods: Famil
       toast(all ? '整道题停用了，用到它的未完成挑战也作废了。' : '这个版本停用了。');
       onChange();
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     }
   };
 
@@ -555,7 +555,7 @@ function QuestionEditor({ draft, setDraft, periods, onSaved }: { draft: Question
       setDraft(null);
       onSaved();
     } catch (err) {
-      toast((err as Error).message);
+      toast((err as Error).message, { tone: 'error' });
     } finally {
       setBusy(false);
     }
@@ -726,11 +726,11 @@ function Recognitions({ filter, onClearFilter }: { filter: FamiliarQuestionView 
         setRows((x) => [...(x ?? []), ...r]);
         setMore(r.length >= 50);
       },
-      (e) => toast((e as Error).message),
+      (e) => toast((e as Error).message, { tone: 'error' }),
     );
   };
   const open = (userId: string) =>
-    adminRecognitionDetail(userId).then(setDetail, (e) => toast((e as Error).message));
+    adminRecognitionDetail(userId).then(setDetail, (e) => toast((e as Error).message, { tone: 'error' }));
 
   return (
     <section className="madmin-sec reveal" style={{ '--i': 3 } as React.CSSProperties}>
@@ -813,7 +813,7 @@ function RecognitionDetail({ detail, setDetail, onChange }: { detail: FamiliarAd
       onChange();
       toast(action === 'grant' ? '授予了资格（不会开通会员）。' : action === 'revoke' ? '撤销了。未兑换的熟人优先码同时作废，已兑换的会员保留。' : '解除了，对方以后可以再自行答题。');
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(false);
     }

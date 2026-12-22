@@ -1,9 +1,10 @@
 import { useBackClose } from '../lib/backstack';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { coverOf } from '../api';
 import { authStore, displayName } from '../lib/account';
 import { socialStore } from '../lib/friends';
 import { acceptInvite, createRoom, inviteFriend, joinRoom, leaveRoom, listenStore, rejectInvite } from '../lib/listen';
+import { useDialogFocus } from '../lib/dialogFocus';
 import { usePresence } from '../lib/motion';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
@@ -25,7 +26,7 @@ async function attempt(work: () => Promise<unknown>, done?: string) {
     await work();
     if (done) toast(done);
   } catch (e) {
-    toast((e as Error).message);
+    toast((e as Error).message, { tone: 'error' });
   }
 }
 
@@ -206,20 +207,15 @@ export function ListenDrawer() {
   const status = useStore(authStore, (s) => s.status);
   const room = useStore(listenStore, (s) => s.room);
   const close = () => uiStore.set({ listen: false });
-  useBackClose(open, close);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useBackClose(open, close, 'drawer');
+  const boxRef = useRef<HTMLElement>(null);
+  useDialogFocus(open && mounted, boxRef);
 
   if (!mounted) return null;
   return (
     <>
       <div className="scrim" data-state={state} onClick={close} />
-      <aside className="drawer listen-drawer" data-state={state} aria-label="一起听">
+      <aside ref={boxRef} className="drawer listen-drawer" data-state={state} aria-label="一起听">
         <div className="drawer-head">
           <h2>一起听</h2>
           {room && <span className="listen-live mono">LIVE</span>}

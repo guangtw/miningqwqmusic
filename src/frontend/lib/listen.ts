@@ -182,7 +182,7 @@ function send(type: PlayerAction | 'progress') {
 function handleError(e: unknown, id: string) {
   if (e instanceof ApiError && GONE.has(e.code)) {
     if (roomId() === id) {
-      toast(e.message);
+      toast(e.message, { tone: 'error' });
       end();
     }
   }

@@ -47,7 +47,7 @@ function CacheControls({ library, generation, whenRead }: { library: OfflineLibr
       if (generation !== offlineAccountGeneration()) return;
       if (savedLimit) setDraft(null);
     } catch (e) {
-      if (generation === offlineAccountGeneration()) toast(offlineAudioError(e));
+      if (generation === offlineAccountGeneration()) toast(offlineAudioError(e), { tone: 'error' });
     } finally {
       setBusy(false);
     }

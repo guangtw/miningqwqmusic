@@ -262,7 +262,7 @@ describe('song menu download', () => {
     const download = vi.spyOn(music, 'downloadUrl').mockResolvedValue(source);
     updateSettings({ sound: 'mining', quality: 'hires' });
     await downloadTrack(track);
-    expect(toastStore.get().message).toMatch(/Mining/);
+    expect(toastStore.get().current?.text).toMatch(/Mining/);
     expect(download).not.toHaveBeenCalled();
     expect(request.mock.calls.map(([command]) => command)).not.toContain('start');
   });

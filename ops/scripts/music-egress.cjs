@@ -153,12 +153,24 @@ class EgressGate {
     active: this.active, queued: this.queue.length, cooldowns: [...this.health].filter(([, h]) => h.until > Date.now()).length }; }
 }
 
+// Node 24.24 (also 22.24 and 26.15) gave https.Agent its own addRequest, which
+// tags per-request identity checks and then delegates to http.Agent. Probe the
+// call path instead of the prototype shape; the probe agent cannot open sockets.
+function reachesHttpAgent(marker) {
+  const agent = new https.Agent();
+  agent.createConnection = () => { throw Error('Music egress probe must not connect'); };
+  try { agent.addRequest(marker, { host: 'music.163.com', port: 443, path: '/api/egress-probe' }); } catch { return false; }
+  return marker.intercepted === true;
+}
+
 function install(options = {}) {
   const context = new AsyncLocalStorage();
   const gate = new EgressGate(options);
   const seen = new WeakSet();
   const originalAdd = http.Agent.prototype.addRequest;
+  const probe = { intercepted: false, onSocket() {}, destroy() {} };
   const addRequest = function (req, ...args) {
+    if (req === probe) { probe.intercepted = true; return; }
     const settings = args[0] || {};
     const hostname = String(settings.hostname || settings.host || '').replace(/:\d+$/, '');
     if (seen.has(req) || /^(localhost|127\.0\.0\.1|::1)$/.test(hostname)) return originalAdd.call(this, req, ...args);
@@ -233,8 +245,12 @@ function install(options = {}) {
       .finally(() => { req.destroy = originalDestroy; ctx?.signal.removeEventListener('abort', abort); controller.signal.removeEventListener('abort', destroy); req.removeListener('close', closed); });
   };
   http.Agent.prototype.addRequest = addRequest;
-  // HTTPS Agent inherits addRequest, as do the keep-alive agents used by ncm-api.
-  if (Object.hasOwn(https.Agent.prototype, 'addRequest')) throw Error('Unsupported HTTPS Agent implementation');
+  // HTTPS Agent inherits or delegates to addRequest, as do the keep-alive agents
+  // used by ncm-api. Refuse to run if HTTPS traffic would bypass admission.
+  if (!reachesHttpAgent(probe)) {
+    http.Agent.prototype.addRequest = originalAdd;
+    throw Error('Unsupported HTTPS Agent implementation');
+  }
   const originalEmit = http.Server.prototype.emit;
   http.Server.prototype.emit = function (event, ...args) {
     if (event !== 'request') return originalEmit.call(this, event, ...args);

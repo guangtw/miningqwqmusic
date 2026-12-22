@@ -656,14 +656,15 @@ html[data-device='iphone'] .np-art {
 
 /* ---- 手机 ---- */
 @media (max-width: 860px) {
-  /* 顶栏：左边「收起」，右边第几首 */
-  .np-head > .btn {
-    order: -1;
-    margin-left: -10px;
-  }
-  /* 全屏歌词：左上角已经有「返回唱机」，不再另放一个收起 */
-  .np-focus .np-head > .btn {
+  /* 全屏歌词、内页、评论：左上角已经有「返回唱机」，右边的开关和收起都让开，歌名能写全 */
+  .np-focus .np-head-tools {
     display: none;
+  }
+  .np-focus .np-mini {
+    max-width: 100%;
+  }
+  .np-head-tools .btn {
+    margin-right: -10px;
   }
   @supports (height: 1cqh) {
     .np-deck-col .deck {

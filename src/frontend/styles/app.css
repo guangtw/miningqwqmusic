@@ -1404,14 +1404,19 @@ img {
   align-items: center;
   height: 24px;
 }
+.track .no:focus-visible {
+  outline-offset: 0;
+}
 .track .no .play-hint {
   display: none;
   color: var(--ink);
 }
-.track:hover .no .label {
+.track:hover .no .label,
+.track .no:focus-visible .label {
   display: none;
 }
-.track:hover .no .play-hint {
+.track:hover .no .play-hint,
+.track .no:focus-visible .play-hint {
   display: inline-grid;
 }
 .track .no svg {
@@ -1443,7 +1448,12 @@ img {
 .track .cell a:hover {
   color: var(--accent);
 }
+/* 时长和「⋯」叠在同一格：平时露时长，指着、键盘走到、菜单开着时换成「⋯」。
+   「⋯」只是透明，不是 display: none，键盘才走得到 */
 .track .dur {
+  display: grid;
+  align-items: center;
+  justify-items: end;
   font-family: var(--mono);
   font-size: 12px;
   color: var(--ink-3);
@@ -1453,13 +1463,30 @@ img {
   display: flex;
   justify-content: center;
 }
+.track .dur > * {
+  grid-area: 1 / 1;
+}
 .track .more {
-  display: none;
-  margin-left: auto;
+  opacity: 0;
 }
 .track:hover .more,
+.track .more:focus-visible,
 .track .more[aria-expanded='true'] {
-  display: inline-grid;
+  opacity: 1;
+}
+.track:hover .hide-on-hover,
+.track .more:focus-visible + .hide-on-hover,
+.track .more[aria-expanded='true'] + .hide-on-hover {
+  visibility: hidden;
+}
+/* 手机、平板上没有悬停：时长换成常驻的「⋯」 */
+@media (max-width: 860px), (hover: none) {
+  .track .more {
+    opacity: 1;
+  }
+  .track .hide-on-hover {
+    visibility: hidden;
+  }
 }
 /* 带封面的列表：艺人挪到曲名下面，省掉艺人这一列 */
 .tracks.with-covers .tracks-head,
@@ -1512,9 +1539,6 @@ img {
 }
 .track.drop-after {
   box-shadow: inset 0 -2px 0 var(--accent);
-}
-.track:hover .hide-on-hover {
-  display: none;
 }
 .track .icon-btn {
   width: 30px;
@@ -2661,6 +2685,12 @@ mark.hl {
   padding: 18px clamp(var(--gutter), 5vw, 140px) 0;
   color: var(--ink-2);
 }
+.np-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 .np-body {
   position: relative;
   z-index: 1;
@@ -3024,6 +3054,11 @@ mark.hl {
   top: 50%;
   left: 50%;
   width: min(400px, calc(100% - 32px));
+  /* 矮屏、横屏装不下时在里面滚，关闭和提交都够得着 */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   translate: -50% -50%;
   border-radius: 28px;
   background: var(--surface);
@@ -3339,14 +3374,6 @@ mark.hl {
   }
   .track .col-artist {
     display: none !important;
-  }
-  /* 手机上没有悬停：时长换成常驻的「⋯」 */
-  .track .more {
-    display: inline-grid;
-  }
-  .track .hide-on-hover,
-  .track:hover .hide-on-hover {
-    display: none;
   }
   .field {
     grid-template-columns: minmax(0, 1fr);
@@ -5531,8 +5558,10 @@ html {
     line-height: 1.32;
     overflow: hidden;
   }
-  .nowplaying:not(.np-focus) .notes {
-    margin-top: 16px;
+  .np-focus .notes {
+    margin-top: 0;
+    padding: 12px 0 18vh;
+    animation: np-lyrics-in 0.5s var(--ease-out) both;
   }
   /* 从全屏歌词回到唱机：唱机重新浮上来 */
   .np-return .np-deck-col,
@@ -6174,7 +6203,8 @@ html {
   .person .btn-label {
     display: none;
   }
-  .person .btn.sm {
+  /* 只收带图标的那两颗；「通过」「邀请」这些只有字的照常按字宽 */
+  .person .btn.sm.fold {
     width: 34px;
     padding: 0;
   }
@@ -7112,9 +7142,6 @@ html {
 /* ============ 分享给好友 ============ */
 .dialog.share-dialog {
   width: min(440px, calc(100% - 32px));
-  max-height: calc(100svh - 32px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .share-dialog h2 {
   margin-top: 8px;
@@ -7325,7 +7352,8 @@ html {
   background: transparent;
   color: transparent;
   caret-color: transparent;
-  font-size: 1px;
+  /* 小于 16px 时 iPhone 一聚焦就把整页放大 */
+  font-size: 16px;
   outline: none;
   -webkit-text-fill-color: transparent;
 }
@@ -8921,5 +8949,19 @@ html {
   .mode-switch button {
     gap: 5px;
     padding: 0 9px 0 8px;
+  }
+}
+
+/* 手机上输入框的字不小于 16px：再小，iPhone 一聚焦就把整页放大，收起键盘也不缩回来 */
+@media (max-width: 860px) {
+  .float input,
+  .float textarea,
+  .member-input,
+  .acct-input,
+  .people-search input,
+  .share-search input,
+  .admin-search input,
+  .chat-box textarea {
+    font-size: 16px;
   }
 }

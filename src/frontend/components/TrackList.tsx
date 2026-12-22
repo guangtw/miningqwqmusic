@@ -8,7 +8,7 @@ import { href, useRoute } from '../lib/router';
 import { useStore } from '../lib/store';
 import { movePlaylistTrack } from '../lib/playlists';
 import { currentTrack, playerStore, playList, toggle } from '../player/player';
-import { openTrackMenu } from '../player/ui';
+import { openTrackMenu, uiStore } from '../player/ui';
 import { Cover } from './Cover';
 import { Equalizer } from './Equalizer';
 import { Highlight } from './Highlight';
@@ -58,6 +58,11 @@ export function TrackList({ tracks, sides = false, showAlbum = true, playlistId,
   // 拖动排序：拖起的行和当前要插到哪一行前面
   const [drag, setDrag] = useState<Drag | null>(null);
   const shown = useProgressiveCount(tracks.length);
+  // 哪一行的「⋯」正开着菜单：那颗按钮要一直露着
+  const boxRef = useRef<HTMLDivElement>(null);
+  const menuRow = useRef(-1);
+  const menuAnchor = useStore(uiStore, (s) => s.menu?.anchor);
+  const openRow = menuAnchor && boxRef.current?.contains(menuAnchor) ? menuRow.current : -1;
 
   // 行组件 memo 住，回调从 ref 里读最新状态、自身保持不变：播放暂停、换歌时只重画相关的那一两行，不是整张歌单
   const live = useRef({ tracks, current, drag, playlistId });
@@ -71,6 +76,7 @@ export function TrackList({ tracks, sides = false, showAlbum = true, playlistId,
       },
       menu: (i, e) => {
         const { tracks, playlistId } = live.current;
+        menuRow.current = i;
         openTrackMenu(e, [tracks[i]], playlistId ? { from: { playlistId, index: i } } : {});
       },
       dragStart: (i, e) => {
@@ -98,7 +104,7 @@ export function TrackList({ tracks, sides = false, showAlbum = true, playlistId,
   );
 
   return (
-    <div className={`tracks ${showAlbum ? '' : 'no-album'} ${covers ? 'with-covers' : ''}`} role="list">
+    <div className={`tracks ${showAlbum ? '' : 'no-album'} ${covers ? 'with-covers' : ''}`} role="list" ref={boxRef}>
       <div className="tracks-head mono" aria-hidden="true">
         <span>{sides ? '面' : '序'}</span>
         <span>{covers ? '曲名 / 艺人' : '曲名'}</span>
@@ -130,6 +136,7 @@ export function TrackList({ tracks, sides = false, showAlbum = true, playlistId,
               covers={covers}
               showAlbum={showAlbum}
               highlight={highlight}
+              menuOpen={i === openRow}
               on={on}
             />
           </Fragment>
@@ -173,10 +180,11 @@ interface RowProps {
   covers: boolean;
   showAlbum: boolean;
   highlight?: string;
+  menuOpen: boolean;
   on: RowHandlers;
 }
 
-const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, draggable, dragClass, covers, showAlbum, highlight, on }: RowProps) {
+const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, draggable, dragClass, covers, showAlbum, highlight, menuOpen, on }: RowProps) {
   return (
     <div
       role="listitem"
@@ -190,7 +198,8 @@ const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, dr
       onDrop={(e) => on.drop(i, e)}
       onDragEnd={on.dragEnd}
     >
-      <span className="no">
+      {/* 整行都能点；这颗按钮给键盘和读屏用，点击冒泡到行上 */}
+      <button type="button" className="no" aria-label={`${playing ? '暂停' : '播放'} ${t.name}`}>
         {isCur ? (
           <Equalizer playing={playing} />
         ) : (
@@ -201,7 +210,7 @@ const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, dr
             </span>
           </>
         )}
-      </span>
+      </button>
       {covers ? (
         <span className="name">
           <Cover src={t.coverUrl ?? t.album?.coverUrl} alt="" size={96} className="track-cover" />
@@ -241,7 +250,7 @@ const TrackRow = memo(function TrackRow({ t, i, label, isCur, playing, liked, dr
         <HeartButton liked={liked} onToggle={() => toggleFavorite(t)} />
       </span>
       <span className="dur">
-        {process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && <button className="icon-btn more" aria-label="更多操作" aria-haspopup="menu" title="下一首播放、加到歌单…" onClick={(e) => on.menu(i, e)}>
+        {process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1' && <button className="icon-btn more" aria-label="更多操作" aria-haspopup="menu" aria-expanded={menuOpen} title="下一首播放、加到歌单…" onClick={(e) => on.menu(i, e)}>
           <Icon name="more" />
         </button>}
         <span className={process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1' ? undefined : "hide-on-hover"}>{formatTime(t.durationMs)}</span>

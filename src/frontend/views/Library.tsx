@@ -1,5 +1,5 @@
 import { deviceLibrary, deviceTracks } from '../lib/deviceLibrary';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Track } from '../api';
 import { Avatar } from '../components/Avatar';
 import { Card } from '../components/Cards';
@@ -15,6 +15,7 @@ import { tintVars, useTint } from '../lib/palette';
 import { heartStore, startHeartbeat } from '../lib/heartMode';
 import { kindOf, playlistCover } from '../lib/playlists';
 import { href } from '../lib/router';
+import { keepInPlace } from '../lib/steadyList';
 import { useStore } from '../lib/store';
 import { currentTrack, playerStore, playList } from '../player/player';
 import { uiStore } from '../player/ui';
@@ -133,12 +134,17 @@ export function Library() {
     else void pullLibrary();
   }, [localOnly]);
 
-  // 进入页面时固定一次顺序，取消收藏不会让行立刻消失
-  const [favSnapshot] = useState(() => order.map((id) => favorites[id]).filter(Boolean));
-  const favList = !localOnly && favSnapshot.length ? favSnapshot : order.map((id) => favorites[id]).filter(Boolean);
-  const list = tab === 'device' ? files : tab === 'favorites' ? favList : recent;
+  // 取消收藏不会让行立刻消失（还能点回来）；别处新收藏的、云端同步来的照常出现。换账号就重来
+  const liked = useMemo(() => order.map((id) => favorites[id]).filter(Boolean), [order, favorites]);
+  const owner = user?.id ?? '';
+  const steady = useRef({ owner, liked, rows: liked });
+  if (steady.current.owner !== owner) steady.current = { owner, liked, rows: liked };
+  else if (steady.current.liked !== liked) steady.current = { owner, liked, rows: keepInPlace(steady.current.rows, liked) };
+  const rows = tab === 'device' ? files : tab === 'favorites' ? (localOnly ? liked : steady.current.rows) : recent;
+  // 数目、「全部播放」这些只算还收藏着的
+  const list = tab === 'favorites' ? rows.filter((t) => t.id in favorites) : rows;
 
-  const shelf = localOnly ? files : favList.length ? favList : recent;
+  const shelf = localOnly ? files : liked.length ? liked : recent;
   const tint = useTint(shelf[0]?.coverUrl ?? shelf[0]?.album?.coverUrl);
   const tabs: { key: Tab; label: string; n: number }[] = [
     ...(localOnly ? [{ key: 'device' as const, label: '本地音乐', n: files.length }] : []),
@@ -224,12 +230,12 @@ export function Library() {
         )
       ) : !localOnly && tab === 'playlists' ? (
         <Playlists />
-      ) : list.length === 0 ? (
+      ) : rows.length === 0 ? (
         <Empty title={tab === 'device' ? '唱片架还是空的' : tab === 'favorites' ? '还没有收藏' : '还没听过歌'}>
           <p className="muted">{tab === 'device' ? '从设备导入音乐，放上第一张唱片。' : tab === 'favorites' ? '在任意曲目旁点一下心形，它就会摆到这里。' : '放一首歌，这里就会记下来。'}</p>
         </Empty>
       ) : (
-        <TrackList key={tab} tracks={list} showAlbum={!localOnly} covers />
+        <TrackList key={tab} tracks={rows} showAlbum={!localOnly} covers />
       )}
     </div>
   );

@@ -867,3 +867,147 @@ test('native Windows and Android clients hide installer entries and get only the
     } finally { await shell.close(); }
   }
 });
+
+test('phone liner notes and comments open full screen, and back returns to the turntable', async ({ page }, info) => {
+  test.skip(!info.project.name.includes('mobile'), '宽屏上内页在右栏，不进全屏');
+  const state = await backend(page);
+  await page.goto('/#/album/b1');
+  await page.locator('.track .t').first().click();
+  await openNowPlaying(page);
+  // 收起时面板带 aria-hidden，按角色就找不到了
+  const panel = page.locator('.nowplaying');
+  const deck = panel.locator('.deck');
+  await expect(deck).toBeInViewport();
+  const size = await deck.evaluate((el) => el.clientWidth);
+  await panel.getByRole('button', { name: /^(?:唱片\s*)?内页$/ }).click();
+  await expect(panel).toHaveClass(/np-focus/);
+  await expect(panel.locator('.notes-credits')).toContainText('某人');
+  // 左上角只留一条回去的路，不和「普通 / 沉浸」「收起」挤在一起
+  await expect(panel.getByRole('button', { name: '返回唱机' })).toBeVisible();
+  await expect(panel.locator('.np-head-tools')).toBeHidden();
+  await page.evaluate(() => history.back());
+  await expect(panel).not.toHaveClass(/np-focus/);
+  await expect(panel).toHaveClass(/open/);
+  await expect(panel.locator('.notes')).toHaveCount(0);
+  await expect.poll(() => deck.evaluate((el) => el.clientWidth)).toBe(size);
+  // 在评论里直接收起，下次打开从唱机开始
+  await panel.getByRole('button', { name: /评论/ }).click();
+  await expect(panel.locator('.comments')).toBeVisible();
+  await page.evaluate(() => history.go(-2));
+  await expect(panel).not.toHaveClass(/open/);
+  await openNowPlaying(page);
+  await expect(panel.locator('.comments')).toHaveCount(0);
+  await expect(deck).toBeInViewport();
+  expect(state.errors).toEqual([]);
+});
+
+test('"play next" on an empty turntable starts the song, and the queue opens at the current row', async ({ page }) => {
+  const state = await backend(page);
+  await page.goto('/#/album/b1');
+  await page.locator('.track').first().hover();
+  await page.locator('.track').first().getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: /下一首播放/ }).click();
+  await expect(page.locator('.player .np-text')).toContainText('晨光唱片');
+  await expect(page.locator('.player').getByRole('button', { name: '暂停', exact: true })).toBeAttached();
+  // 换一条长队列，停在第 141 首
+  await page.evaluate((base) => {
+    const queue = Array.from({ length: 200 }, (_, i) => ({ ...base, id: String(5000 + i), name: `排队 ${i}` }));
+    window.addEventListener('pagehide', () => localStorage.setItem('cph.player.v2', JSON.stringify({ queue, index: 140, volume: 0.8, mode: 'order' })));
+  }, tracks[0]);
+  await page.reload();
+  await openNowPlaying(page);
+  await page.getByRole('button', { name: '播放队列', exact: true }).click();
+  await expect(page.locator('.q-item.current')).toBeInViewport();
+  await expect(page.locator('.q-item.current .t')).toHaveText('排队 140');
+  expect(state.errors).toEqual([]);
+});
+
+test('switching between own playlists drops the armed delete', async ({ page }) => {
+  const state = await backend(page);
+  await page.addInitScript((track) => {
+    const pl = (id: string, name: string) => ({ id, name, sourceUrl: `local://playlist/${id}`, tracks: [track], createdAt: 1, updatedAt: 1 });
+    localStorage.setItem('cph.library', JSON.stringify({ favorites: {}, favoriteOrder: [], recent: [], importedPlaylists: { A: pl('A', '甲歌单'), B: pl('B', '乙歌单') } }));
+  }, tracks[0]);
+  await page.goto('/#/mine/A');
+  await expect(page.locator('.detail-title')).toHaveText('甲歌单');
+  await page.getByRole('button', { name: '删除', exact: true }).click();
+  await expect(page.getByRole('button', { name: '确认删除' })).toBeVisible();
+  await page.evaluate(() => { location.hash = '#/mine/B'; });
+  await expect(page.locator('.detail-title')).toHaveText('乙歌单');
+  expect(await page.getByRole('button', { name: '确认删除' }).count()).toBe(0);
+  expect(state.errors).toEqual([]);
+});
+
+test('unfavoriting in the library keeps the row but not the count, and later favorites show up', async ({ page }) => {
+  const state = await backend(page);
+  await page.addInitScript((list) => {
+    if (localStorage.getItem('cph.library')) return;
+    localStorage.setItem('cph.library', JSON.stringify({ favorites: Object.fromEntries(list.map((t) => [t.id, t])), favoriteOrder: list.map((t) => t.id), recent: [], importedPlaylists: {} }));
+  }, tracks);
+  await page.goto('/#/library');
+  await expect(page.locator('.track .t')).toHaveText(['晨光唱片', '夜间列车']);
+  await page.locator('.track').first().getByRole('button', { name: /收藏/ }).click();
+  await expect(page.locator('.shelf-bar .mono')).toContainText('1 首');
+  await expect(page.locator('.track .t')).toHaveText(['晨光唱片', '夜间列车']);
+  await page.getByRole('button', { name: '全部播放' }).click();
+  await expect(page.locator('.player .np-text')).toContainText('夜间列车');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cph.player.v2')!).queue.length)).toBe(1);
+  // 再点回来，还在原位
+  await page.locator('.track').first().getByRole('button', { name: /收藏/ }).click();
+  await expect(page.locator('.shelf-bar .mono')).toContainText('2 首');
+  await expect(page.locator('.track .t')).toHaveText(['晨光唱片', '夜间列车']);
+  expect(state.errors).toEqual([]);
+});
+
+test('clearing the search box keeps suggestions working', async ({ page }) => {
+  const state = await backend(page);
+  await page.goto('/#/search');
+  const box = page.getByRole('combobox');
+  await box.fill('晨');
+  await expect(page.locator('.suggest')).toBeVisible();
+  await page.getByRole('button', { name: '清空' }).click();
+  await expect(box).toBeFocused();
+  // 旧的失焦定时器是 120ms，等它过去
+  await page.waitForTimeout(250);
+  await expect(page.locator('.search-box')).toHaveClass(/focus/);
+  await box.pressSequentially('晨光');
+  await expect(page.locator('.suggest')).toBeVisible();
+  expect(state.errors).toEqual([]);
+});
+
+test('tracks play from the keyboard and the row menu is reachable by touch on a tablet', async ({ page, browser, baseURL }) => {
+  const state = await backend(page);
+  await page.goto('/#/album/b1');
+  const play = page.getByRole('button', { name: '播放 夜间列车', exact: true });
+  await play.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.player .np-text')).toContainText('夜间列车');
+  await expect(page.getByRole('button', { name: '暂停 夜间列车', exact: true })).toBeVisible();
+  expect(state.errors).toEqual([]);
+  const tablet = await browser.newContext({ baseURL, viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+  const other = await tablet.newPage();
+  await backend(other);
+  await other.goto('/#/album/b1');
+  const more = other.locator('.track').first().getByRole('button', { name: '更多操作' });
+  await expect(more).toHaveCSS('opacity', '1');
+  await more.tap();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await expect(other.getByRole('menuitem', { name: /下一首播放/ })).toBeVisible();
+  await tablet.close();
+});
+
+test('the register dialog scrolls inside a short screen', async ({ page }) => {
+  const state = await backend(page);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto('/#/library');
+  await page.getByRole('button', { name: '登录后同步' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('tab', { name: /注册/ }).click();
+  await expect.poll(() => dialog.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight;
+  })).toBe(true);
+  await dialog.getByRole('button', { name: '注册并登录' }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole('button', { name: '注册并登录' })).toBeInViewport();
+  expect(state.errors).toEqual([]);
+});

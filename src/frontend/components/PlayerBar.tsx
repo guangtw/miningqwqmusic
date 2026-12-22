@@ -271,15 +271,15 @@ export function PlayerBar() {
       </div>
 
       <div className="tools">
-        <button className="icon-btn" onClick={toggleMute} aria-label={muted ? '取消静音' : '静音'}>
+        <button className="icon-btn" onClick={toggleMute} aria-label={muted || volume === 0 ? '取消静音' : '静音'}>
           <Icon name={muted || volume === 0 ? 'mute' : 'volume'} />
         </button>
         <Slider
           className="volume"
           value={muted ? 0 : volume}
           max={1}
-          onCommit={setVolume}
-          onInput={setVolume}
+          onCommit={(v) => setVolume(v)}
+          onInput={(v) => setVolume(v, true)}
           label="音量"
           format={(v) => `${Math.round(v * 100)}%`}
         />

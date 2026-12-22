@@ -41,19 +41,20 @@ function ClientDownloadRoute({ topic }: { topic: string }) {
 
 function View({ route }: { route: Route }) {
   const [section, id] = route.parts;
+  // 详情页都按 id 给 key：从歌单 A 直接换到 B 时整页重来，A 上的「再点一次删除」、没提交的顺序不会带到 B
   switch (section) {
     case undefined:
       return <Home />;
     case 'playlist':
-      return <PlaylistView id={id} source="playlist" />;
+      return <PlaylistView key={`playlist:${id}`} id={id} source="playlist" />;
     case 'mine':
-      return <MyPlaylistView id={id} />;
+      return <MyPlaylistView key={id} id={id} />;
     case 'toplist':
-      return <PlaylistView id={id} source="toplist" />;
+      return <PlaylistView key={`toplist:${id}`} id={id} source="toplist" />;
     case 'album':
-      return <AlbumView id={id} />;
+      return <AlbumView key={id} id={id} />;
     case 'artist':
-      return <ArtistView id={id} />;
+      return <ArtistView key={id} id={id} />;
     case 'search':
       return <SearchView q={route.query.get('q') ?? ''} type={route.query.get('type') ?? ''} />;
     case 'charts':

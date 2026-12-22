@@ -4,8 +4,8 @@
   "description": "面向私人网易云风格音源的现代网页音乐播放器。",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f3f2ee",
-  "theme_color": "#f3f2ee",
+  "background_color": "#f6f6f4",
+  "theme_color": "#f6f6f4",
   "lang": "zh-CN",
   "icons": [
     {

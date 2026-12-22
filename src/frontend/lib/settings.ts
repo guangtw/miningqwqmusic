@@ -20,11 +20,13 @@ export interface Settings {
   motion: 'full' | 'reduced';
   /** 正在播放页：普通唱机页（默认）或沉浸播放 */
   npMode: 'immersive' | 'classic';
+  /** 电脑端侧栏：展开，或收成一列图标。只由用户点按钮切换 */
+  side: 'open' | 'folded';
 }
 
 const KEY = 'cph.settings.v2';
 
-const defaults: Settings = { quality: defaultQuality, sound: 'original', eq: false, preferUnblock: false, theme: 'auto', motion: 'full', npMode: 'classic' };
+const defaults: Settings = { quality: defaultQuality, sound: 'original', eq: false, preferUnblock: false, theme: 'auto', motion: 'full', npMode: 'classic', side: 'open' };
 
 /** 环绕声、母带这几档前端不再提供：旧偏好恢复为 Hi-Res 原声，EQ 偏好照旧 */
 export const RETIRED_QUALITIES: readonly PlayQualityLevel[] = ['jyeffect', 'sky', 'dolby', 'jymaster'];

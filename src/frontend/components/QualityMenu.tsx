@@ -60,7 +60,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
   }, [open, track, avail]);
 
   // 面板对准标签的正上方，贴着窗口边时往里收。上方放不下（比如唱机下面那枚铭牌）就往下弹；
-  // 上下都放不下（手机上铭牌在屏幕中间、面板又高）就在屏幕里尽量贴着标签往下放，再不够就面板里面滚动
+  // 上下都放不下（手机上铭牌在屏幕中间、面板又高）就压矮一点放在下面，面板里面滚动；连三百来像素都没有才盖住标签
   const place = useCallback(() => {
     const r = chipRef.current?.getBoundingClientRect();
     if (!r) return;
@@ -73,6 +73,9 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
     const height = panelRef.current?.scrollHeight ?? 420;
     if (height <= r.top - 26) return setPos({ left, bottom: vh - r.top + 14, width, origin });
     const least = Math.max(12, safeTop());
+    // 差一点放不下：高度让一让，面板里滚动，标签始终露着，再点一下就能收起
+    const below = vh - 12 - (r.bottom + 12);
+    if (below < height && below >= 320) return setPos({ left, top: r.bottom + 12, width, origin, maxHeight: below });
     const maxHeight = vh - 12 - least;
     const top = Math.max(least, Math.min(r.bottom + 12, vh - Math.min(height, maxHeight) - 12));
     setPos({ left, top, width, origin, maxHeight });

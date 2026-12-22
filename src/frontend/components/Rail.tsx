@@ -45,7 +45,7 @@ export function useRail({ expandable = true } = {}) {
     ref,
     expanded,
     scrollable,
-    className: `rail ${expanded ? 'expanded' : ''} ${edge.start ? '' : 'fade-l'} ${edge.end ? '' : 'fade-r'}`,
+    className: `rail ${expanded ? 'expanded' : ''}`,
     controls: (
       <RailControls
         expanded={expanded}

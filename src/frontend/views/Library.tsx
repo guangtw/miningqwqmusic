@@ -11,7 +11,7 @@ import { useOfflineLibrary } from '../lib/useOfflineLibrary';
 import { TrackList } from '../components/TrackList';
 import { Vinyl } from '../components/Vinyl';
 import { authStore, displayName, libraryStore, pullLibrary } from '../lib/account';
-import { tintVars, useTint } from '../lib/palette';
+import { useRoomLight } from '../lib/roomLight';
 import { heartStore, startHeartbeat } from '../lib/heartMode';
 import { kindOf, playlistCover } from '../lib/playlists';
 import { href } from '../lib/router';
@@ -145,7 +145,7 @@ export function Library() {
   const list = tab === 'favorites' ? rows.filter((t) => t.id in favorites) : rows;
 
   const shelf = localOnly ? files : liked.length ? liked : recent;
-  const tint = useTint(shelf[0]?.coverUrl ?? shelf[0]?.album?.coverUrl);
+  useRoomLight(shelf[0]?.coverUrl ?? shelf[0]?.album?.coverUrl);
   const tabs: { key: Tab; label: string; n: number }[] = [
     ...(localOnly ? [{ key: 'device' as const, label: '本地音乐', n: files.length }] : []),
     { key: 'favorites', label: '收藏', n: order.length },
@@ -157,10 +157,8 @@ export function Library() {
 
   return (
     <div className="page">
-      <header className={`page-head shelf-head reveal ${tint ? 'tinted' : ''}`} style={tintVars(tint)}>
-        <div className="detail-band" aria-hidden="true" />
+      <header className="page-head shelf-head reveal">
         <div className="shelf-intro">
-          <div className="kicker">唱片架 · Shelf</div>
           <h1 className="page-title">{user ? displayName(user) : '我的唱片架'}</h1>
         </div>
         <Crate tracks={shelf.slice(0, 4)} />
@@ -189,8 +187,8 @@ export function Library() {
       <div className="shelf-tabs" role="tablist" style={{ '--at': at, '--n': tabs.length } as React.CSSProperties}>
         {tabs.map((t) => (
           <button key={t.key} role="tab" aria-label={`${t.label} ${t.n}`} aria-selected={tab === t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
-            <span className="shelf-n">{String(t.n).padStart(2, '0')}</span>
             <span className="shelf-l">{t.label}</span>
+            <span className="shelf-n">{t.n}</span>
           </button>
         ))}
       </div>

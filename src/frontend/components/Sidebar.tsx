@@ -1,14 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { nav, site } from '../config/site';
 import { authStore, displayName } from '../lib/account';
 import { socialStore } from '../lib/friends';
 import { messagesStore, unreadTotal } from '../lib/messages';
 import { shortDate } from '../lib/format';
 import { href, useRoute } from '../lib/router';
+import { getSettings, motionEnabled, subscribeSettings, updateSettings } from '../lib/settings';
 import { useStore } from '../lib/store';
 import { uiStore } from '../player/ui';
 import { Avatar } from './Avatar';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
+
+/** 和手机底栏用同一套图标 */
+const NAV_ICON: Record<string, IconName> = { '': 'disc', search: 'search', charts: 'chart', radio: 'radio', library: 'shelf', settings: 'tune' };
 
 const HINT_KEY = 'qwq-login-hint-shown';
 
@@ -33,6 +38,18 @@ function useLoginHint(show: boolean) {
   return [on, () => setOn(false)] as const;
 }
 
+/** 收起 / 展开侧栏。版面一步到位，再让内容和播放台从原来的位置滑过去，途中不反复重排 */
+function toggleSide() {
+  const moved = ['.main', '.player'].map((s) => document.querySelector<HTMLElement>(s)).filter((el): el is HTMLElement => !!el);
+  const before = moved.map((el) => el.getBoundingClientRect().left);
+  flushSync(() => updateSettings({ side: getSettings().side === 'folded' ? 'open' : 'folded' }));
+  if (!motionEnabled()) return;
+  moved.forEach((el, i) => {
+    const dx = before[i] - el.getBoundingClientRect().left;
+    if (dx) el.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 560, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+  });
+}
+
 const SECTION_ALIAS: Record<string, string> = { mine: 'library', friends: 'inbox', chat: 'inbox', help: 'settings', download: 'settings' };
 
 export function Sidebar() {
@@ -47,6 +64,7 @@ export function Sidebar() {
   const [hint, hideHint] = useLoginHint(!localOnly && status === 'guest');
   // 自建歌单归在唱片架下
   const section = localOnly && route.parts[0] !== 'settings' ? 'library' : SECTION_ALIAS[route.parts[0] ?? ''] ?? route.parts[0] ?? '';
+  const folded = useSyncExternalStore(subscribeSettings, () => getSettings().side === 'folded');
   const navRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
 
@@ -84,13 +102,17 @@ export function Sidebar() {
           <span className="brand-small">{site.brand.small}</span>
         </span>
       </a>
+      <button className="side-fold" onClick={toggleSide} aria-expanded={!folded} aria-label={folded ? '展开侧栏' : '收起侧栏'} title={folded ? '展开侧栏' : '收起侧栏'}>
+        <Icon name="side" />
+      </button>
       <div className="brand-sub mono">{shortDate()}</div>
 
       <div className="nav" ref={navRef}>
         <span className="nav-pill" ref={pillRef} aria-hidden="true" />
         {(localOnly ? nav.filter(n => n.key === 'library' || n.key === 'settings') : nav).map((n) => (
-          <a key={n.key} href={n.to} data-key={n.key || 'home'} className={section === n.key ? 'on' : ''} aria-current={section === n.key ? 'page' : undefined}>
-            {n.label}
+          <a key={n.key} href={n.to} data-key={n.key || 'home'} className={section === n.key ? 'on' : ''} aria-current={section === n.key ? 'page' : undefined} title={folded ? n.label : undefined}>
+            <Icon name={NAV_ICON[n.key] ?? 'disc'} />
+            <span className="nav-label">{n.label}</span>
           </a>
         ))}
       </div>

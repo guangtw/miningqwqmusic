@@ -5,17 +5,16 @@ import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
-import { useBakedArt } from '../lib/bakedArt';
 import { activeLineIndex, canUseWordTiming, displayLines, isUnsynced, splitCredits } from '../lib/lrc';
 import { tweenScroll, useFrame, useMedia } from '../lib/motion';
 import { heartStore, startHeartbeat, stopHeartbeat } from '../lib/heartMode';
-import { getSettings, motionEnabled, subscribeSettings } from '../lib/settings';
+import { getSettings, subscribeSettings } from '../lib/settings';
 import { openShare } from '../lib/share';
-import { tintVars, useTint } from '../lib/palette';
 import { href, navigate } from '../lib/router';
 import { useStore } from '../lib/store';
 import { audioTime, currentTrack, playerStore, seek, swapDirection, toggle } from '../player/player';
 import { openTrackMenu, uiStore } from '../player/ui';
+import { Backdrop } from './Backdrop';
 import { Comments } from './Comments';
 import { sized } from './Cover';
 import { HeartButton } from './HeartButton';
@@ -42,32 +41,12 @@ export function NowPlaying() {
   const allowWords = useStore(playerStore, (s) => canUseWordTiming(s, currentTrack(s)?.durationMs ?? 0));
   const heart = useStore(heartStore, (s) => s.phase !== 'off');
   const position = useStore(playerStore, (s) => s.position);
-  const tint = useTint(track ? coverOf(track) : undefined);
-  // 背景光斑换色：新旧两套光斑交叉淡化，颜色直接融过去（CSS 见 motion.css）。
-  // 新的一套先以透明挂上，下一帧再去掉 in，透明度过渡才会播；旧的一套淡完再卸掉。
-  // 面板收着时直接换，不演
-  const [glows, setGlows] = useState(() => [{ key: 0, tint, phase: 'on' as 'in' | 'on' | 'out' }]);
-  useEffect(() => {
-    setGlows((prev) => {
-      const cur = prev[prev.length - 1];
-      if (cur.tint?.h === tint?.h && cur.tint?.s === tint?.s) return prev;
-      if (!open || !motionEnabled()) return [{ key: cur.key + 1, tint, phase: 'on' }];
-      // 连着切歌时，还在淡出的那几套接着淡，不要一下子消失
-      return [...prev.map((g) => ({ ...g, phase: 'out' as const })), { key: cur.key + 1, tint, phase: 'in' }];
-    });
-  }, [tint]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (glows.some((g) => g.phase === 'in')) {
-      const id = requestAnimationFrame(() => requestAnimationFrame(() => setGlows((p) => p.map((g) => (g.phase === 'in' ? { ...g, phase: 'on' } : g)))));
-      return () => cancelAnimationFrame(id);
-    }
-    if (!glows.some((g) => g.phase === 'out')) return;
-    const t = setTimeout(() => setGlows((p) => p.filter((g) => g.phase !== 'out')), 1300);
-    return () => clearTimeout(t);
-  }, [glows]);
   // 未设置模式时使用普通唱机；切换后沿用已保存的模式
   const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode === 'immersive', () => false);
   const prep = useStore(uiStore, (s) => !localOnly && s.npPrep);
+  // 普通 ⇄ 沉浸换到一半（stageMove.ts）：唱机留在底下，沙在上面散开或收回来
+  const swap = useStore(uiStore, (s) => s.npSwap);
+  const classic = !immersive || swap === 'in';
   useEffect(() => {
     const root = document.documentElement;
     if (open && immersive && track) root.dataset.immersive = '';
@@ -225,9 +204,6 @@ export function NowPlaying() {
   }, [track, open]);
 
   const close = () => toggleNowPlaying(false);
-  // 虚化封面：预先糊好的小图（bakedArt.ts），算好之前退回 CSS 滤镜
-  const artUrl = track ? sized(coverOf(track), 160) : undefined;
-  const baked = useBakedArt(artUrl);
 
   // 面板里的歌手 / 专辑链接：先退掉面板那条历史记录，再跳过去，返回时不会回到一条空记录上
   const go = (e: React.MouseEvent, to: string) => {
@@ -243,25 +219,14 @@ export function NowPlaying() {
       ref={panelRef}
     >
       {/* 沉浸播放与普通唱机共用此面板的入口及返回记录。 */}
-      {/* 从普通切过来时舞台先在唱机后面看不见地搭好（preparing），搭好了才交叉淡化过去 */}
-      {(immersive || prep) && track && <Immersive open={open && immersive} preparing={!immersive} lines={lines} hasLyric={!!lyric} />}
-      {/* 整页铺一层放大、虚化的封面，颜色比光斑更饱满；封面只取小图，反正要糊掉 */}
-      {!immersive && track && artUrl && (
-        <div
-          className={`np-art ${baked ? 'baked' : ''}`}
-          key={coverOf(track)}
-          style={{ backgroundImage: `url("${baked ?? artUrl}")` }}
-          aria-hidden="true"
-        />
+      {/* 从普通切过来时舞台先在唱机后面看不见地搭好（preparing），搭好了唱片才化成沙 */}
+      {(immersive || prep || swap === 'out') && track && (
+        <Immersive open={open && immersive} preparing={!immersive && swap !== 'out'} leaving={!immersive && swap === 'out'} lines={lines} hasLyric={!!lyric} />
       )}
-      {!immersive && glows.map((g) => (
-        <div key={g.key} className={`np-glow ${g.phase === 'on' ? '' : g.phase}`} style={tintVars(g.tint)} aria-hidden="true">
-          <i />
-          <i />
-        </div>
-      ))}
-      {!immersive && (
-      <header className="np-head">
+      {/* 整页铺一层化开的封面；封面只取小图，反正要糊掉 */}
+      {classic && track && <Backdrop cover={coverOf(track)} live={open} place="np" />}
+      {classic && (
+      <header className="np-head" aria-hidden={immersive || undefined}>
         {focus && track ? (
           <button className="np-mini" onClick={exitFocus} aria-label="返回唱机">
             <span className="np-mini-back" aria-hidden="true">
@@ -272,7 +237,7 @@ export function NowPlaying() {
           </button>
         ) : (
           <span className="mono">
-            {String(index + 1).padStart(2, '0')} / {String(total).padStart(2, '0')}
+            {index + 1} / {total}
           </span>
         )}
         <span className="np-head-tools">
@@ -284,8 +249,8 @@ export function NowPlaying() {
       </header>
       )}
 
-      {!immersive && track && (
-        <div className="np-body">
+      {classic && track && (
+        <div className="np-body" aria-hidden={immersive || undefined}>
           <div className="np-deck-col">
             <div className="np-deck-stack">
               <Turntable vtName={open ? 'np-disc' : undefined} open={open} active={open && !(narrow && focus)} />

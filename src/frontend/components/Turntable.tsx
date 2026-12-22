@@ -18,6 +18,12 @@ const INNER = 37;
 /** 唱针尖相对支点的位置（唱臂竖直时），落针的涟漪从这里漾开 */
 const TIP = { x: -4.6, y: 70.5 };
 
+// 唱臂以支点为原点、竖直向下画：细直管，到头轻轻一弯接唱头，唱头再偏 28°
+const AT_PIVOT = `translate(${PIVOT.x} ${PIVOT.y})`;
+const TUBE = 'M0 -6V50C0 57 -0.2 60.4 -1.7 64';
+const SHELL = 'M-4.1 62.6h2q0.6 0 0.7 0.6l0.3 2v5.6q0 1 -1 1h-2q-1 0 -1 -1v-5.6l0.3 -2q0.1 -0.6 0.7 -0.6z';
+const HEAD_TURN = 'rotate(28 -3.2 68)';
+
 const angleFor = (progress: number) => OUTER + (INNER - OUTER) * Math.min(1, Math.max(0, progress));
 
 // 唱臂的两根弹簧：角度偏「重」，摆过去略带一点过冲；抬落偏「轻」，落针时会在唱片上弹一下
@@ -289,22 +295,27 @@ export function Turntable({ vtName, active = true, open = active }: { vtName?: s
       {/* 唱臂整套（臂座、影子、臂、轴帽）压在所有唱片上面；收起唱机时整套单独成一层（见 motion.css 的 np-arm） */}
       <div className="tonearm">
         <svg className="arm-base-layer" viewBox="0 0 100 100" aria-hidden="true">
-          <circle cx={PIVOT.x} cy={PIVOT.y} r="6.2" className="arm-base" />
+          <circle cx={PIVOT.x} cy={PIVOT.y} r="4.7" className="arm-base" />
         </svg>
         {/* 影子是同一根唱臂的半透明副本，按抬起高度往右下错开；不用 CSS 滤镜，滤镜每帧重绘在 Safari 上很贵 */}
         <div className="arm-shadow" ref={shadowRef} aria-hidden="true">
           <svg viewBox="0 0 100 100">
-            <rect x={PIVOT.x - 2.4} y={PIVOT.y - 11} width="4.8" height="7" rx="1.2" />
-            <line x1={PIVOT.x} y1={PIVOT.y} x2={PIVOT.x} y2={PIVOT.y + 58} />
-            <line x1={PIVOT.x} y1={PIVOT.y + 58} x2={PIVOT.x - 3.2} y2={PIVOT.y + 66} />
-            <rect x={PIVOT.x - 6.6} y={PIVOT.y + 63} width="7" height="10" rx="1.6" transform={`rotate(28 ${PIVOT.x - 3.2} ${PIVOT.y + 68})`} />
+            <g transform={AT_PIVOT}>
+              <rect x="-1.9" y="-10.4" width="3.8" height="6" rx="1.2" />
+              <path d={TUBE} />
+              <path d={SHELL} transform={HEAD_TURN} className="arm-shadow-shell" />
+            </g>
           </svg>
         </div>
         <div className="arm-swing" ref={armRef}>
           <svg viewBox="0 0 100 100" aria-hidden="true">
-            <rect x={PIVOT.x - 2.4} y={PIVOT.y - 11} width="4.8" height="7" rx="1.2" className="arm-weight" />
-            <line x1={PIVOT.x} y1={PIVOT.y} x2={PIVOT.x} y2={PIVOT.y + 58} className="arm-tube" />
-            <line x1={PIVOT.x} y1={PIVOT.y + 58} x2={PIVOT.x - 3.2} y2={PIVOT.y + 66} className="arm-tube" />
+            <g transform={AT_PIVOT}>
+              {/* 管子叠两层：一层金属、一道细高光，弯过去的地方也是圆的 */}
+              <path d={TUBE} className="arm-tube" />
+              <path d={TUBE} className="arm-tube shine" transform="translate(-0.18 0)" />
+              <rect x="-1.9" y="-10.4" width="3.8" height="6" rx="1.2" className="arm-weight" />
+              <rect x="-1.1" y="-10.1" width="0.7" height="5.4" rx="0.35" className="arm-shine" />
+            </g>
             <g
               className="arm-head"
               role="slider"
@@ -325,17 +336,18 @@ export function Turntable({ vtName, active = true, open = active }: { vtName?: s
               }}
               onPointerCancel={() => setDrag(null)}
             >
-              {/* 唱头：浅色金属壳 + 强调色的唱头芯，压在黑胶上也看得清 */}
-              <g transform={`rotate(28 ${PIVOT.x - 3.2} ${PIVOT.y + 68})`}>
-                <rect x={PIVOT.x - 6.6} y={PIVOT.y + 63} width="7" height="10" rx="1.6" className="arm-shell" />
-                <rect x={PIVOT.x - 5.3} y={PIVOT.y + 67.6} width="4.4" height="4.2" rx="0.8" className="arm-cartridge" />
+              {/* 唱头：一小片浅色金属，尖上一点强调色 */}
+              <g transform={`${AT_PIVOT} ${HEAD_TURN}`}>
+                <rect x="-4.1" y="71" width="2" height="1.7" rx="0.4" className="arm-cartridge" />
+                <path d={SHELL} className="arm-shell" />
+                <path d="M-3.1 65.4v3.6" className="arm-slot" />
               </g>
               <circle cx={PIVOT.x - 3.2} cy={PIVOT.y + 68} r="9" className="arm-grab" />
             </g>
           </svg>
         </div>
         <svg className="arm-cap-layer" viewBox="0 0 100 100" aria-hidden="true">
-          <circle cx={PIVOT.x} cy={PIVOT.y} r="2.4" className="arm-cap" />
+          <circle cx={PIVOT.x} cy={PIVOT.y} r="1.7" className="arm-cap" />
         </svg>
       </div>
       <div className="deck-touch" ref={touchRef} aria-hidden="true" />

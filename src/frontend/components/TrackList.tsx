@@ -125,7 +125,7 @@ export function TrackList({ tracks, sides = false, showAlbum = true, playlistId,
             <TrackRow
               t={t}
               i={i}
-              label={sides ? sideLabel(i, tracks.length) : String(start + i + 1).padStart(2, '0')}
+              label={sides ? sideLabel(i, tracks.length) : String(start + i + 1)}
               isCur={isCur}
               playing={isCur && playing}
               liked={t.id in favorites}

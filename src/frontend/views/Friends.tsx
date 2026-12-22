@@ -345,7 +345,6 @@ export function FriendsView() {
   return (
     <div className="page">
       <header className="page-head reveal">
-        <div className="kicker">好友</div>
         <h1 className="page-title">一起听歌的人</h1>
         <p className="muted acct-sub">加了好友就能互相邀请进房间，一边放一边听；想说点什么，就发私信。</p>
       </header>

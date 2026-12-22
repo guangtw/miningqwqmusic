@@ -8,6 +8,7 @@ import { activeLineIndex, isUnsynced, type DisplayLine } from '../lib/lrc';
 import { useFrame } from '../lib/motion';
 import { DEFAULT_TINT, peekTint, tintOf } from '../lib/palette';
 import { motionEnabled } from '../lib/settings';
+import { registerStage } from '../lib/stageMove';
 import { useStore } from '../lib/store';
 import { audioTime, currentTrack, jumpTo, next, playerStore, prev, toggle } from '../player/player';
 import { uiStore } from '../player/ui';
@@ -24,12 +25,14 @@ import { SeekBar } from './SeekBar';
 const IDLE_MS = 3200;
 const NO_LINES: DisplayLine[] = [];
 
+const HINT_KEY = 'cph.immersive.hint';
+
 /**
  * 沉浸播放：一个可以转动的 3D 场景——点阵封面随歌律动，3D 歌词浮在它前面，
  * 远处是点阵地形和发光的地平线。控件在不动的时候淡出，一动就回来，功能一样不少。
  * 场景（three.js）按需加载，不进主包；设备没有 WebGL 时退回纯文字歌词。
  */
-export function Immersive({ open, lines, hasLyric, preparing = false }: { open: boolean; lines: DisplayLine[]; hasLyric: boolean; preparing?: boolean }) {
+export function Immersive({ open, lines, hasLyric, preparing = false, leaving = false }: { open: boolean; lines: DisplayLine[]; hasLyric: boolean; preparing?: boolean; leaving?: boolean }) {
   const track = useStore(playerStore, currentTrack);
   const playing = useStore(playerStore, (s) => s.playing);
   const liked = useStore(libraryStore, (s) => !!track && track.id in s.favorites);
@@ -77,6 +80,17 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
 
   // ---------- 控件自动隐藏 ----------
   const [idle, setIdle] = useState(false);
+  // 怎么玩只在头三次进来时说一句，知道了就不再说
+  const [hint, setHint] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let seen = 3;
+    try {
+      seen = Number(localStorage.getItem(HINT_KEY)) || 0;
+      if (seen < 3) localStorage.setItem(HINT_KEY, String(seen + 1));
+    } catch { /* 存不了就不提示 */ }
+    setHint(seen < 3);
+  }, [open]);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const swallow = useRef(false);
@@ -135,6 +149,7 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
     let disposed = false;
     let stage: ImmersiveStage | null = null;
     let ro: ResizeObserver | null = null;
+    let unregister: (() => void) | null = null;
     void import('../immersive/stage').then((mod) => {
       if (disposed) return;
       if (!mod.webglAvailable()) {
@@ -171,10 +186,16 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
         return;
       }
       stageRef.current = stage;
-      // 先画一帧把着色器都编译掉，再告诉外面可以开始过渡了：编译那几百毫秒落在过渡之前，不卡在动画里
-      stage.prewarm();
+      const built = stage;
+      // 先画一帧把着色器都编译掉、等封面铺进沙里，再告诉外面可以开始了：编译那几百毫秒落在过渡之前，不卡在动画里
+      built.prewarm();
       setGl('on');
-      immersiveReady();
+      void built.dressed().then(() => {
+        if (disposed) return;
+        built.prewarm();
+        unregister = registerStage(built);
+        immersiveReady();
+      });
       ro = new ResizeObserver(() => stage?.resize());
       ro.observe(host);
     }).catch(() => {
@@ -184,58 +205,25 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
     return () => {
       disposed = true;
       ro?.disconnect();
+      unregister?.();
       stage?.dispose();
       stageRef.current = null;
     };
   }, []);
 
-  // 面板收起、页面切到后台时停表。每次从收着到打开，场景重演一段短的入场（沙聚拢、镜头推近），
-  // 和面板升起同时发生，不是一张停住的旧画面滑上来
-  const wasOpen = useRef(open);
-  useLayoutEffect(() => {
-    const opened = open && !wasOpen.current;
-    wasOpen.current = open;
-    if (opened) stageRef.current?.enter(0.3);
-  }, [open]);
+  // 面板收起、页面切到后台时停表。进出那一段（唱片化成沙、沙收成唱片）由 stageMove.ts 开始和收尾，
+  // 收的时候面板已经算关了，舞台等收完才停
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     const sync = () => {
       if (open && !document.hidden) stage.start();
-      else stage.stop();
+      else if (!stage.leaving || document.hidden) stage.stop();
     };
     sync();
     document.addEventListener('visibilitychange', sync);
     return () => document.removeEventListener('visibilitychange', sync);
   }, [open, gl]);
-
-  // 小唱片的落点：开合面板时播放台上的小唱片飞到沙雕中间一块唱片大小的地方（收起时从这里飞回去），
-  // 这块本身是空的，唱片一路放大一路淡掉，像是化进了正在聚拢的沙里。只在面板开着时挂名字，
-  // 免得和播放台上的小唱片同名
-  const discRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = discRef.current;
-    if (!el) return;
-    const place = () => {
-      const r = open && !preparing ? stageRef.current?.coverRect() : null;
-      if (!r) {
-        el.style.viewTransitionName = '';
-        return;
-      }
-      const d = Math.min(r.w, r.h) * 0.42;
-      Object.assign(el.style, {
-        left: `${r.x + r.w / 2 - d / 2}px`,
-        top: `${r.y + r.h / 2 - d / 2}px`,
-        width: `${d}px`,
-        height: `${d}px`,
-        viewTransitionName: 'np-disc',
-      });
-    };
-    place();
-    if (!open) return;
-    window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
-  }, [open, gl, preparing]);
 
   // 换歌：封面换形、标题行重建
   const cover = track ? sized(coverOf(track), 512) : undefined;
@@ -263,8 +251,8 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
   return (
     <section
       ref={sectionRef}
-      className={`immersive ${fullscreen ? 'bare' : ''} ${idle ? 'idle' : ''} ${preparing ? 'preparing' : ''} gl-${gl}`}
-      aria-hidden={preparing || undefined}
+      className={`immersive ${fullscreen ? 'bare' : ''} ${idle ? 'idle' : ''} ${preparing ? 'preparing' : ''} ${leaving ? 'leaving' : ''} gl-${gl}`}
+      aria-hidden={preparing || leaving || undefined}
       aria-label="沉浸播放"
       onPointerMove={(e) => { if (e.pointerType === 'mouse') wake(); }}
       onPointerDownCapture={(e) => {
@@ -281,7 +269,6 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
       onFocus={wake}
     >
       <div className="im-stage" ref={hostRef} />
-      <div className="im-disc" ref={discRef} aria-hidden="true" />
 
       <section className={`im-lyrics${unsynced ? ' im-plain' : ''}`} aria-label="歌词" aria-live="off" tabIndex={unsynced ? 0 : undefined}>
         {lines.length === 0 ? (
@@ -320,7 +307,6 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
 
         {!fullscreen && (
           <div className={`im-title ${titleInScene ? 'yield' : ''}`}>
-            <span className="im-kicker">正在播放 · 沉浸</span>
             <h2>{track.name}</h2>
             <p className="im-artists">{artists}</p>
           </div>
@@ -344,7 +330,7 @@ export function Immersive({ open, lines, hasLyric, preparing = false }: { open: 
             </div>
           </footer>
         )}
-        <p className="im-hint" aria-hidden="true">拖动转视角 · 滚轮缩放 · 点封面荡开涟漪 · 双击全屏</p>
+        {hint && gl === 'on' && <p className="im-hint" aria-hidden="true">拖动可以换个角度看，双击进全屏</p>}
       </div>
     </section>
   );

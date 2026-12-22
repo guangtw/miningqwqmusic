@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import "@fontsource-variable/space-grotesk";
-import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource-variable/hanken-grotesk";
+import "@/src/frontend/assets/fonts/glow-sans-sc/index.css";
 import "@fontsource/great-vibes/400.css";
 import "@fontsource/bodoni-moda/600.css";
 import "@/src/frontend/styles/tokens.css";
@@ -10,6 +10,7 @@ import "@/src/frontend/styles/familiar.css";
 import "@/src/frontend/styles/refresh.css";
 import "@/src/frontend/styles/immersive.css";
 import "@/src/frontend/styles/heartbeat.css";
+import "@/src/frontend/styles/light.css";
 import { ServiceWorkerRegister } from "@/src/components/sw-register";
 
 const siteUrl = "https://echo.miningqwq.cn";
@@ -64,7 +65,7 @@ export const viewport: Viewport = {
   viewportFit: "cover",
   // 首屏先按系统深浅给，之后跟着页面走（src/frontend/lib/themeColor.ts）
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f3f2ee" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f6f4" },
     { media: "(prefers-color-scheme: dark)", color: "#0d0d0e" }
   ]
 };

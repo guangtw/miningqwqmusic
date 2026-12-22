@@ -6,10 +6,12 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { DisplayLine } from '../lib/lrc';
+import type { Disc } from '../lib/stageMove';
 import { Backdrop } from './backdrop';
 import { UpNextCards, type UpNext } from './cards';
 import { loadCoverArt, type CoverPalette } from './cover';
 import { CoverField } from './field';
+import { inkReady, loadInk } from './ink';
 import { LyricLine3D, type RunSpec } from './lyrics';
 import { PulseDriver } from './pulse';
 
@@ -88,6 +90,10 @@ const finalShader = {
     tDiffuse: { value: null },
     uTime: { value: 0 },
     uVignette: { value: 0.9 },
+    /** 进出时露出来的那一圈：圆心（uv）、半径、边缘有多软（都以画面高度为 1） */
+    uLit: { value: new THREE.Vector4(0.5, 0.5, 9, 1) },
+    uLitK: { value: 1 },
+    uAspect: { value: 1 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -97,6 +103,9 @@ const finalShader = {
     uniform sampler2D tDiffuse;
     uniform float uTime;
     uniform float uVignette;
+    uniform vec4 uLit;
+    uniform float uLitK;
+    uniform float uAspect;
     varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     void main() {
@@ -104,7 +113,13 @@ const finalShader = {
       vec2 q = vUv - 0.5;
       float v = 1.0 - smoothstep(0.32, 0.92, length(q * vec2(1.0, 1.15))) * 0.6 * uVignette;
       float g = (hash(vUv * 1024.0 + fract(uTime * 7.0) * 61.0) - 0.5) * 0.035;
-      gl_FragColor = vec4(c.rgb * v + g, c.a);
+      // 进来时光从唱片那里漾开，离开时收回到唱片上；圈外是透明的，底下的页面原样露着
+      float a = 1.0;
+      if (uLitK < 1.0) {
+        float d = length((vUv - uLit.xy) * vec2(uAspect, 1.0));
+        a = (1.0 - smoothstep(uLit.z - uLit.w, uLit.z + uLit.w, d)) * smoothstep(0.0, 0.45, uLitK);
+      }
+      gl_FragColor = vec4((c.rgb * v + g) * a, a);
     }
   `,
 };
@@ -146,20 +161,37 @@ export class ImmersiveStage {
   private readonly cards: UpNextCards;
   private readonly lyricRoot = new THREE.Group();
   private readonly pulse: PulseDriver;
-  private readonly fonts: { display: string; didone: string; mono: string };
+  private readonly fonts: { display: string };
 
   private layout: Layout | null = null;
   private raf = 0;
   private last = 0;
   private time = 0;
   private real = 0;
-  private intro = 0;
+  /** 0 = 沙还叠成一张唱片，1 = 铺成了封面。见 pour / gather */
+  private flow = 1;
+  private flowTo = 1;
+  private flowMs = 1;
+  private disc: Disc | null = null;
+  /** 正在收回去：外面已经关了，等收完才停表 */
+  leaving = false;
+  /** 光漾开了多少：0 = 只剩唱片那一点，1 = 铺满整屏 */
+  private lit = 1;
+  private litWait = 0;
+  private litMs = 1;
+  /** 歌词等沙铺得差不多了再出来（this.real 的时刻） */
+  private lyricsFrom = 0;
   private running = false;
   private disposed = false;
   private dpr = 1;
   private dprCap = 2;
   private software = false;
   private slowFor = 0;
+  private back = 0;
+  private readonly v = new THREE.Vector3();
+  private readonly v2 = new THREE.Vector3();
+  /** 空间的亮度：播放时 1，暂停时收暗 */
+  private lamp = 1;
   private frameMs = 16;
   /** 每帧最多推进的秒数；软件渲染截图时调大，让动画能走完 */
   maxDt = 0.1;
@@ -199,7 +231,7 @@ export class ImmersiveStage {
     quads: [0, 1, 2, 3].map(() => new THREE.Color(0.03, 0.025, 0.025)),
   };
   private readonly glow = new THREE.Color(1, 0.62, 0.42);
-  private readonly dim = new THREE.Color(0.8, 0.72, 0.66);
+  private readonly dim = new THREE.Color(0.78, 0.78, 0.8);
 
   // 歌词
   private items: LyricItem[] = [];
@@ -212,8 +244,8 @@ export class ImmersiveStage {
     this.canvas.setAttribute('aria-hidden', 'true');
     host.appendChild(this.canvas);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
-    this.renderer.setClearColor(0x050404, 1);
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setClearColor(0x0a0a0b, 1);
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     // 显卡被浏览器拉黑时会退到软件渲染（SwiftShader / llvmpipe）：效果一样不少，只把内部分辨率降一半、不做多重采样，
@@ -240,17 +272,13 @@ export class ImmersiveStage {
     // 画布上没有 CSS 的逐字回退链那么聪明：在 system-ui 之前补上常见的思源/Noto 名字，免得落到楷体
     const cjkSans = `'Noto Sans CJK SC', 'Source Han Sans SC'`;
     const display = cssVar('--display', 'system-ui, sans-serif').replace(/\bsystem-ui\b/, `${cjkSans}, system-ui`);
-    this.fonts = {
-      display,
-      didone: `${cssVar('--didone', 'Georgia, serif')}, ${cssVar('--serif-sc', 'serif')}`,
-      mono: cssVar('--mono', 'monospace'),
-    };
+    this.fonts = { display };
 
     const mobile = Math.min(window.innerWidth, window.innerHeight) < 600;
     // 细沙的密度：远看是那张封面，近看是一粒粒沙
     this.field = new CoverField(mobile ? 124 : 168);
     this.backdrop = new Backdrop();
-    this.cards = new UpNextCards({ display: this.fonts.display, mono: this.fonts.mono });
+    this.cards = new UpNextCards({ display: this.fonts.display });
     this.pulse = new PulseDriver(opts.tap);
 
     this.scene.add(this.backdrop.sky, this.field.reflection, this.field.mesh, this.lyricRoot, this.cards.group);
@@ -270,9 +298,9 @@ export class ImmersiveStage {
     const loop = (now: number) => {
       if (!this.running) return;
       this.raf = requestAnimationFrame(loop);
-      const dt = Math.min(this.maxDt, (now - this.last) / 1000);
+      const real = (now - this.last) / 1000;
       this.last = now;
-      this.frame(dt);
+      this.frame(Math.min(this.maxDt, real), real);
     };
     this.raf = requestAnimationFrame(loop);
   }
@@ -292,35 +320,111 @@ export class ImmersiveStage {
   }
 
   /**
-   * 每次进入（打开面板、从普通切过来）都重演一段入场：沙从深处聚拢、镜头从远处推近、空间从暗里亮起来。
-   * from 是入场从哪儿开始（0 = 从头，越大越短）；正在入场的不往回倒
+   * 进来：沙先叠成屏幕上那张唱片（播放台的小唱片，或者唱机上的大唱片），再散开铺成封面，镜头同时推近一点。
+   * 没有唱片可接的时候，就从封面中间的一张唱片散开
    */
-  enter(from = 0) {
-    if (this.opts.reducedMotion) return;
-    this.intro = Math.min(this.intro, from);
+  pour(from: Disc | null) {
+    // 正收着又回来：从收到的这一步接着散开，不先跳回唱片
+    const resume = this.leaving && this.flow > 0;
+    this.leaving = false;
+    this.start();
+    if (this.opts.reducedMotion) {
+      this.flow = this.flowTo = this.lit = 1;
+      return;
+    }
+    this.flowTo = 1;
+    this.flowMs = 1250;
+    this.litWait = 0;
+    this.litMs = 640;
+    if (resume) {
+      this.lyricsFrom = this.real + 0.5 * (1 - this.flow);
+      return;
+    }
+    this.disc = from;
+    this.flow = 0;
+    this.lit = 0;
+    this.back = 0;
+    // 停着的时候换过歌：颜色直接就位，不在眼前慢慢变过来
+    if (this.palette) this.backdrop.tint(this.tintTarget, 1);
+    this.lyricsFrom = this.real + 0.5;
+    this.cards.presence = 0;
+    for (const it of this.items) if (it.exitAt < 0) it.line.uniforms.uEnterAt.value = this.lyricsFrom;
   }
 
-  /** 沙雕停稳时在屏幕上占的矩形（CSS 像素，相对画布）：小唱片从播放台飞进来就落在这里 */
-  coverRect(): { x: number; y: number; w: number; h: number } | null {
-    const L = this.layout;
-    const w = this.host.clientWidth;
-    const h = this.host.clientHeight;
-    if (!L || !w || !h) return null;
-    const cam = this.camera.clone();
-    const pitch = 0.1;
-    cam.position.set(L.target.x, L.target.y + Math.sin(pitch) * L.dist, L.target.z + Math.cos(pitch) * L.dist);
-    cam.lookAt(L.target);
-    cam.updateMatrixWorld();
-    this.field.mesh.updateMatrixWorld();
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const [cx, cy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const v = new THREE.Vector3(cx, cy, 0).applyMatrix4(this.field.mesh.matrixWorld).project(cam);
-      const px = (v.x * 0.5 + 0.5) * w;
-      const py = (0.5 - v.y * 0.5) * h;
-      x0 = Math.min(x0, px); x1 = Math.max(x1, px);
-      y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+  /** 离开：歌词先散，沙收拢成那张唱片。正散到一半时从那一半收回去 */
+  gather(to: Disc | null, ms: number) {
+    this.leaving = true;
+    this.start();
+    this.disc = to;
+    this.flowTo = 0;
+    // 沙先落回唱片，光最后才灭
+    this.flowMs = ms * 0.86;
+    this.litWait = ms * 0.12;
+    this.litMs = ms * 0.88;
+    for (const it of this.items) this.retire(it);
+  }
+
+  /** 收完了：停表，场景留在铺好的样子，下次打开再从唱片散开 */
+  rest() {
+    if (!this.leaving) return;
+    this.leaving = false;
+    this.stop();
+    this.flow = this.flowTo = this.lit = 1;
+    this.back = 0;
+    this.rebuildLyrics();
+  }
+
+  /** 唱片在镜头坐标里的位置：正对镜头、和沙雕差不多远的一张圆盘，不管镜头怎么动都压在屏幕上同一处 */
+  private placeDisc(dist: number) {
+    const u = this.field.uniforms;
+    const w = Math.max(1, this.host.clientWidth);
+    const h = Math.max(1, this.host.clientHeight);
+    const unit = (2 * TAN * dist) / h;
+    if (this.disc) {
+      (u.uDiscAt.value as THREE.Vector3).set((this.disc.x - w / 2) * unit, (h / 2 - this.disc.y) * unit, -dist);
+      u.uDiscR.value = (this.disc.d / 2) * unit;
+      return;
     }
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    (u.uDiscAt.value as THREE.Vector3).setFromMatrixPosition(this.field.mesh.matrixWorld).applyMatrix4(this.camera.matrixWorldInverse);
+    u.uDiscR.value = 0.42;
+  }
+
+  /** 封面从唱到的那一行往下渐渐收暗，只收亮的沙：白封面上白字也读得清，暗封面不受影响 */
+  private hush(dt: number) {
+    const u = this.field.uniforms;
+    const box = u.uHush.value as THREE.Vector2;
+    const it = this.items.find((i) => i.slot === 0 && i.exitAt < 0);
+    const on = it && this.flow > 0.5 ? 1 : 0;
+    u.uHushK.value += (on - (u.uHushK.value as number)) * (1 - Math.exp(-dt * 3.5));
+    if (!it) return;
+    it.group.updateWorldMatrix(true, false);
+    const at = this.v.setFromMatrixPosition(it.group.matrixWorld);
+    const depth = Math.max(0.1, -this.v2.copy(at).applyMatrix4(this.camera.matrixWorldInverse).z);
+    at.project(this.camera);
+    const k = u.uHushK.value < 0.05 ? 1 : 1 - Math.exp(-dt * 5);
+    const hy = (it.line.height * it.pose.scale) / 2 / (TAN * depth);
+    box.x += (at.y - box.x) * k;
+    box.y += (hy - box.y) * k;
+  }
+
+  /** 光圈：从唱片的边沿开始往外漾，越大边越软，直到盖过最远的那个角 */
+  private shine(ms: number) {
+    const u = this.final.uniforms;
+    if (this.flowTo > 0) this.lit = Math.min(1, this.lit + ms / this.litMs);
+    else if ((this.litWait -= ms) <= 0) this.lit = Math.max(0, this.lit - ms / this.litMs);
+    u.uLitK.value = this.lit;
+    if (this.lit >= 1) return;
+    const w = Math.max(1, this.host.clientWidth);
+    const h = Math.max(1, this.host.clientHeight);
+    const x = this.disc?.x ?? w / 2;
+    const y = this.disc?.y ?? h / 2;
+    const r0 = (this.disc?.d ?? 0) / 2 / h;
+    const far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) / h;
+    // 起头慢、收尾也慢：离开时光先走远处，最后才轻轻落在唱片上
+    const e = Math.pow(this.lit * this.lit * (3 - 2 * this.lit), 1.35);
+    const soft = 0.004 + 0.5 * Math.min(1, e * 2.4);
+    u.uAspect.value = w / h;
+    (u.uLit.value as THREE.Vector4).set(x / w, 1 - y / h, r0 + soft + (far - r0) * e, soft);
   }
 
   dispose() {
@@ -447,11 +551,24 @@ export class ImmersiveStage {
         return;
       }
       this.field.setArt(art, !first);
+      const fresh = !this.palette;
       this.setPalette(art.palette);
+      if (fresh) this.backdrop.tint(this.tintTarget, 1);
+      this.artIn();
       this.host.dataset.cover = art.real ? 'image' : 'tint';
     });
     // 标题行跟着新歌重建
     this.items.filter((i) => i.title).forEach((i) => this.retire(i));
+  }
+
+  private artIn: () => void = () => {};
+  /** 第一张封面已经铺进沙里（或者等够了 ms）：进场第一帧就该是这张唱片的颜色 */
+  dressed(ms = 700) {
+    if (this.palette) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.artIn = () => { clearTimeout(timer); resolve(); };
+    });
   }
 
   private setPalette(p: CoverPalette) {
@@ -474,7 +591,7 @@ export class ImmersiveStage {
     p.quads.forEach((q, i) => this.tintTarget.quads[i].copy(atLum(q, 0.07, 0.8)));
     this.glow.setHSL(hsl.h, Math.min(0.75, hsl.s), 0.6);
     this.glow.copy(atLum(this.glow, 0.32));
-    this.dim.setRGB(0.86, 0.8, 0.72).lerp(new THREE.Color().setHSL(hsl.h, 0.35, 0.72), 0.28);
+    this.dim.setRGB(0.8, 0.8, 0.82).lerp(new THREE.Color().setHSL(hsl.h, Math.min(0.4, hsl.s), 0.74), 0.35);
   }
 
   private retire(item: LyricItem) {
@@ -497,7 +614,7 @@ export class ImmersiveStage {
   private makeLine(key: string, index: number, runs: RunSpec[], title: boolean): LyricItem {
     const L = this.layout!;
     const line = new LyricLine3D(runs, L.lyricMax);
-    line.uniforms.uEnterAt.value = this.real;
+    line.uniforms.uEnterAt.value = Math.max(this.real, this.lyricsFrom);
     line.uniforms.uCurve.value = title ? 0.42 : L.wide ? 0.3 : 0.22;
     const group = new THREE.Group();
     group.add(line.mesh);
@@ -521,24 +638,24 @@ export class ImmersiveStage {
     const L = this.layout!;
     const t = this.track!;
     return [
-      { text: t.name, weight: 'italic 600', family: this.fonts.didone, size: L.lyricSize * 1.12 },
+      { text: t.name, weight: '600', family: this.fonts.display, size: L.lyricSize * 1.12 },
       { text: t.artists, weight: '500', family: this.fonts.display, size: L.lyricSize * 0.42 },
     ];
   }
 
-  /** 每句的落点：单双句左右错开、各自带一点倾角；下一句更小更远、略失焦 */
+  /** 每句的落点：单双句左右错开、各自朝里转一点，字的底边始终是平的；下一句更小更远、略失焦 */
   private slotPose(item: LyricItem, slot: number): Pose {
     const L = this.layout!;
     const even = item.index % 2 === 0;
     const side = L.wide ? (even ? -1 : 1) : 0;
     if (item.title) {
-      return { x: L.wide ? -0.05 : 0, y: 0.12, z: 0, rotY: L.wide ? 0.16 : 0, rotZ: L.wide ? 0.07 : 0.03, scale: 1, opacity: 1, blur: 0 };
+      return { x: L.wide ? -0.05 : 0, y: 0.12, z: 0, rotY: L.wide ? 0.1 : 0, rotZ: 0, scale: 1, opacity: 1, blur: 0 };
     }
     if (slot === 0) {
       return {
         x: side * 0.18, y: 0, z: 0,
-        rotY: L.wide ? (even ? 0.13 : -0.09) : 0,
-        rotZ: L.wide ? (even ? 0.035 : -0.025) : 0,
+        rotY: L.wide ? (even ? 0.1 : -0.08) : 0,
+        rotZ: 0,
         scale: 1, opacity: 1, blur: 0,
       };
     }
@@ -546,7 +663,7 @@ export class ImmersiveStage {
       x: -side * 0.3, y: -0.6 - (item.line.height - L.lyricSize * 1.2) * 0.5, z: -0.5,
       rotY: L.wide ? (even ? 0.15 : -0.15) : 0,
       rotZ: 0,
-      scale: 0.6, opacity: 0.55, blur: 1.1,
+      scale: 0.6, opacity: 0.62, blur: 0.3,
     };
   }
 
@@ -556,11 +673,13 @@ export class ImmersiveStage {
       this.linesRef = input.lines;
       for (const it of this.items) if (!it.title) this.retire(it);
       this.generation++;
+      // 整首歌的字一次要齐，唱到哪句都不用等
+      void loadInk(`600 40px ${this.fonts.display}`, input.lines.map((l) => l.text + (l.translation ?? '')).join(''));
     }
     const lines = input.lines;
     const gen = this.generation;
     const want: { key: string; index: number; slot: number; title: boolean }[] = [];
-    if (!input.plainLyrics) {
+    if (!input.plainLyrics && !this.leaving) {
       if (input.active < 0 || !lines.length) {
         want.push({ key: `title:${this.track.id}`, index: -1, slot: 0, title: true });
         if (lines.length) want.push({ key: `${gen}:0`, index: 0, slot: 1, title: false });
@@ -575,6 +694,7 @@ export class ImmersiveStage {
       let it = this.items.find((i) => i.key === w.key && i.exitAt < 0);
       if (!it) {
         const runs = w.title ? this.titleRuns() : this.runsFor(lines[w.index]);
+        if (!runs.every((r) => inkReady(`${r.weight} 40px ${r.family}`, r.text))) continue;
         it = this.makeLine(w.key, w.index, runs, w.title);
         it.slot = w.slot;
         // 新出现在「下一句」位置的直接从那里入场；直接出现在当前位置的也就地入场
@@ -745,7 +865,8 @@ export class ImmersiveStage {
 
   // ---------- 每帧 ----------
 
-  private frame(dt: number) {
+  /** real 是这一帧真正过去的秒数：进出的行程按它走，机器再慢也和外面的淡入淡出同时结束 */
+  private frame(dt: number, real = dt) {
     const L = this.layout;
     if (!L) return;
     const input = this.opts.read();
@@ -754,7 +875,8 @@ export class ImmersiveStage {
     // 暂停时场景放慢但不停：还在呼吸
     const speed = input.playing ? 1 : 0.3;
     this.time += dt * speed;
-    this.intro = Math.min(1, this.intro + dt / 1.9);
+    const step = (real * 1000) / this.flowMs;
+    this.flow = this.flowTo > this.flow ? Math.min(this.flowTo, this.flow + step) : Math.max(this.flowTo, this.flow - step);
     this.idleFor += dt;
 
     const p = this.pulse.update(dt, input);
@@ -785,7 +907,8 @@ export class ImmersiveStage {
     // 镜头只有极慢的漂移和一点指针视差；不跟拍子推拉，免得整个画面跟着晃
     const yaw = this.yaw + Math.sin(this.real * 0.09) * 0.025 * sway + this.hx * 0.04 * sway;
     const pitch = 0.1 + this.pitch + Math.sin(this.real * 0.06 + 1) * 0.012 * sway - this.hy * 0.025 * sway;
-    const dist = L.dist * this.zoom * (1 + (1 - this.easeIntro()) * 0.35);
+    const settled = 1 - Math.pow(1 - this.flow, 3);
+    const dist = L.dist * this.zoom * (1 + (1 - settled) * 0.14);
     this.camera.position.set(
       L.target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
       L.target.y + Math.sin(pitch) * dist,
@@ -798,7 +921,16 @@ export class ImmersiveStage {
     // 封面点阵
     const fu = this.field.uniforms;
     fu.uTime.value = this.time;
-    fu.uIntro.value = this.intro;
+    fu.uFlow.value = this.flow;
+    // 散到一半又收回去时，步子也是渐渐换过来的，沙不会跳
+    this.back += ((this.leaving ? 1 : 0) - this.back) * (1 - Math.exp(-real * 14));
+    if (this.flow < 1) {
+      fu.uBack.value = this.back;
+      // 和页面上那张唱片转到同一个角度，交接的时候对得上
+      fu.uSpin.value = -(this.disc?.turn() ?? 0);
+      this.placeDisc(dist);
+    }
+    this.shine(real * 1000);
     fu.uLevel.value = p.level;
     fu.uHigh.value = p.high;
     fu.uKick.value = p.kick * (reduced ? 0.4 : 1);
@@ -813,8 +945,9 @@ export class ImmersiveStage {
     this.backdrop.tint(this.tintTarget, 1 - Math.exp(-dt * 1.4));
     const su = this.backdrop.skyUniforms;
     su.uLevel.value = p.level;
-    // 空间比沙先亮起来：入场走到三成多时背景已经全亮，从普通唱机交叉淡化过来时不会先沉到一片黑里
-    su.uFade.value = Math.min(1, this.easeIntro() * 1.6);
+    // 暂停时整个空间收暗一点，像关小了灯；继续放再亮回来
+    this.lamp += ((input.playing ? 1 : 0.72) - this.lamp) * (1 - Math.exp(-dt * 1.6));
+    su.uFade.value = this.lamp;
     su.uTime.value = this.real;
 
     // 歌词：整组略微转向镜头，转视角时能看到它的立体感又不至于读不了
@@ -822,9 +955,12 @@ export class ImmersiveStage {
     this.lyricRoot.rotation.y = toCam * 0.55;
     this.lyricRoot.rotation.x = -pitch * 0.4;
     this.updateLyrics(dt, input, p.kick);
+    this.hush(dt);
 
     // 接下来
     this.cards.set(input.upNext);
+    const show = this.leaving ? 0 : this.flow > 0.55 ? 1 : 0;
+    this.cards.presence += (show - this.cards.presence) * (1 - Math.exp(-dt * (show ? 3 : 14)));
     this.cards.update(dt, this.real);
 
     this.final.uniforms.uTime.value = this.real;
@@ -832,10 +968,6 @@ export class ImmersiveStage {
     this.composer.render(dt);
     this.adapt(dt);
     if (!this.host.dataset.ready) this.host.dataset.ready = '1';
-  }
-
-  private easeIntro() {
-    return 1 - Math.pow(1 - this.intro, 3);
   }
 
   /** 只降分辨率保帧率，不砍效果；只改像素比，不动版面和歌词 */

@@ -588,11 +588,6 @@ img {
   gap: 14px;
   margin-bottom: 26px;
 }
-.section-no {
-  font-family: var(--mono);
-  font-size: 13px;
-  color: var(--accent);
-}
 .section-head h2 {
   font-size: 28px;
   font-weight: 700;
@@ -668,19 +663,6 @@ img {
   padding-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
-.mast-figure {
-  display: flex;
-  align-items: flex-start;
-  font-family: var(--display);
-  font-size: 34px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.04em;
-  font-feature-settings: 'tnum';
-  color: var(--ink);
-  white-space: nowrap;
-  transition: color 0.35s var(--ease-soft);
-}
 .mast-mark {
   font-size: 10px;
   font-weight: 400;
@@ -688,12 +670,6 @@ img {
   line-height: 1;
   margin: 2px 5px 0 0;
   color: var(--accent);
-}
-.mast-figure:not(:disabled):hover {
-  color: var(--accent);
-}
-.mast-figure.is-loading .mast-digits {
-  visibility: hidden;
 }
 /* 卷首语：时刻右边的引文，左侧一道强调色细线；一行句子 + 一行出处 */
 .epigraph {
@@ -816,23 +792,6 @@ img {
   gap: 56px;
   align-items: center;
   padding: 40px 0 0;
-}
-.feature::before {
-  content: '';
-  position: absolute;
-  left: -10%;
-  top: 0;
-  width: 70%;
-  height: 100%;
-  background: radial-gradient(closest-side, var(--tint), transparent);
-  filter: blur(20px);
-  z-index: -1;
-  opacity: 0;
-  transition: opacity 0.9s var(--ease-soft);
-}
-/* 颜色算出来之前不显示光晕，避免先闪默认色再变 */
-.feature.tinted::before {
-  opacity: 1;
 }
 .feature-art {
   position: relative;
@@ -1123,10 +1082,6 @@ img {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.shelf-head .detail-band {
-  inset: -120px calc(var(--gutter) * -1) -40px;
-  background: radial-gradient(60% 100% at 82% 30%, var(--tint), transparent 70%);
-}
 
 /* 唱片箱：封套边长 = 箱宽的 58%，唱片从封套右边探出来，后面几张绕底边斜靠 */
 .crate {
@@ -1277,18 +1232,6 @@ img {
   align-items: end;
   padding: 8px 0 40px;
   margin-bottom: 8px;
-}
-.detail-band {
-  position: absolute;
-  inset: -80px calc(var(--gutter) * -1) 0;
-  background: radial-gradient(70% 90% at 18% 10%, var(--tint), transparent 72%);
-  z-index: -1;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 1s var(--ease-soft);
-}
-.detail-head.tinted .detail-band {
-  opacity: 1;
 }
 .detail-art {
   position: relative;
@@ -2652,31 +2595,6 @@ mark.hl {
   visibility: visible;
   transition: transform 0.6s var(--ease-out);
 }
-.np-glow {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-}
-.np-glow i {
-  position: absolute;
-  width: 62vmax;
-  height: 62vmax;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, var(--tint), transparent);
-  will-change: transform;
-}
-.np-glow i:first-child {
-  left: -16vmax;
-  top: -20vmax;
-  animation: drift-a 22s ease-in-out infinite alternate;
-}
-.np-glow i:last-child {
-  right: -22vmax;
-  bottom: -28vmax;
-  opacity: 0.7;
-  animation: drift-b 28s ease-in-out infinite alternate;
-}
 .np-head {
   position: relative;
   z-index: 1;
@@ -3368,9 +3286,6 @@ html[data-immersive] .nowplaying.open ~ * {
     grid-column: 1 / -1;
     align-items: flex-start;
     text-align: left;
-  }
-  .mast-figure {
-    font-size: 28px;
   }
   .epigraph {
     padding-left: 14px;
@@ -5363,16 +5278,7 @@ html {
   transition: none;
 }
 
-/* 背景光斑：面板收起时不动；触屏设备上干脆不飘（几块全屏大的渐变层一直动，手机 GPU 吃不消） */
-.nowplaying:not(.open) .np-glow i {
-  animation-play-state: paused;
-}
-
 @media (pointer: coarse) {
-  .np-glow i {
-    animation: none;
-    will-change: auto;
-  }
   /* 歌词逐行模糊在手机上太贵（每换一行所有行都要重算滤镜），只留透明度和缩放 */
   .lyric-line,
   .lyric-line:hover {
@@ -5690,64 +5596,6 @@ html {
   }
 }
 
-/* 宽屏左下角的账号卡：和播放台同一套玻璃质感，带一点跟着封面走的强调色，
-   右边露出半张唱片的纹路，和唱片行的主题呼应 */
-@media (min-width: 861px) {
-  .side .who {
-    position: relative;
-    overflow: hidden;
-    isolation: isolate;
-    background:
-      radial-gradient(130% 160% at 0% 0%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 62%),
-      var(--glass-solid);
-    border-color: color-mix(in srgb, var(--accent) 16%, var(--line));
-    box-shadow: var(--shadow-2), inset 0 1px 0 var(--q-sheen);
-    transition: border-color 0.3s, transform 0.35s var(--ease-spring), box-shadow 0.3s;
-  }
-  .side .who::after {
-    content: '';
-    position: absolute;
-    z-index: -1;
-    top: 50%;
-    right: -40px;
-    width: 84px;
-    height: 84px;
-    margin-top: -42px;
-    border-radius: 50%;
-    background:
-      radial-gradient(circle, color-mix(in srgb, var(--accent) 70%, transparent) 0 15%, transparent 16%),
-      repeating-radial-gradient(circle, color-mix(in srgb, var(--ink) 9%, transparent) 0 1px, transparent 1.2px 3.6px);
-    opacity: 0.7;
-    transition: transform 0.6s var(--ease-out);
-  }
-  .side .who:hover {
-    border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
-    transform: translateY(-1px);
-  }
-  .side .who:hover::after {
-    transform: rotate(40deg) translateX(-4px);
-  }
-  .side .who-avatar .avatar,
-  .side .who-guest {
-    box-shadow: 0 0 0 2px var(--glass-solid), 0 0 0 3.5px color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-  .side .who-guest {
-    border-color: transparent;
-    color: var(--accent);
-    opacity: 1;
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-  .side .who-sub {
-    font-family: var(--mono);
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    color: color-mix(in srgb, var(--accent) 65%, var(--ink-3));
-  }
-  .side .who.on {
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-}
-
 /* 中等宽度（小笔记本、分屏）：中间一排按钮变多了，给它定宽，两边让一让；收藏挪到正在播放页里点 */
 @media (min-width: 861px) and (max-width: 1180px) {
   .player {
@@ -5805,12 +5653,6 @@ html {
   }
   .side .who-sub {
     font-size: 10.5px;
-  }
-  .side .who::after {
-    right: -32px;
-    width: 64px;
-    height: 64px;
-    margin-top: -32px;
   }
 }
 
@@ -8940,12 +8782,12 @@ html {
   flex-shrink: 0;
 }
 .mode-switch.dark {
-  --ms-thumb: rgba(255, 240, 224, 0.13);
-  --ms-thumb-edge: rgba(255, 232, 208, 0.22);
+  --ms-thumb: rgba(255, 255, 255, 0.16);
+  --ms-thumb-edge: rgba(255, 255, 255, 0.1);
   border-color: var(--im-edge, var(--line));
   background: var(--im-glass, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
 }
 .ms-thumb {
   position: absolute;

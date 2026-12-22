@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { heroStore, transitionSettled } from '../lib/motion';
-import { tintVars, useTint } from '../lib/palette';
+import { useRoomLight } from '../lib/roomLight';
 import { motionEnabled } from '../lib/settings';
 import { useStore } from '../lib/store';
 import { Cover } from './Cover';
@@ -25,11 +25,11 @@ interface Props {
 
 /**
  * 详情页头部：左边封套 + 滑出一半的黑胶，右边大标题。
- * 背景色带取封面主色。封面与上一页的卡片共享 view-transition-name，会「飞」过来。
+ * 这一页的光从这张封面里来（lib/roomLight.ts）。封面与上一页的卡片共享 view-transition-name，会「飞」过来。
  */
 export function DetailHeader({ heroKey, kind, title, coverUrl, byline, description, meta, actions, tools, round, pending: loading }: Props) {
   const hero = useStore(heroStore, (s) => s.key);
-  const tint = useTint(coverUrl);
+  useRoomLight(coverUrl);
   const [descOpen, setDescOpen] = useState(false);
   const long = (description?.length ?? 0) > 110;
 
@@ -52,7 +52,7 @@ export function DetailHeader({ heroKey, kind, title, coverUrl, byline, descripti
   const textRef = useRef<HTMLDivElement>(null);
   const before = useRef<number[] | null>(null);
   useLayoutEffect(() => {
-    const els = [artRef.current, ...Array.from(textRef.current?.children ?? []).slice(0, 3)] as HTMLElement[];
+    const els = [artRef.current, ...Array.from(textRef.current?.children ?? []).slice(0, 2)] as HTMLElement[];
     const tops = els.map((e) => e?.offsetTop ?? 0);
     if (pending) {
       before.current = tops;
@@ -74,14 +74,12 @@ export function DetailHeader({ heroKey, kind, title, coverUrl, byline, descripti
   }, [pending]);
 
   return (
-    <header className={`detail-head ${pending ? 'pending' : ''} ${tint ? 'tinted' : ''}`} style={tintVars(tint)}>
-      <div className="detail-band" aria-hidden="true" />
+    <header className={`detail-head ${pending ? 'pending' : ''}`}>
       <div ref={artRef} className={`detail-art ${round ? 'round' : ''}`}>
-        {!round && <Vinyl cover={coverUrl} className="detail-vinyl" labelPx={300} />}
+        {!round && <Vinyl cover={coverUrl} className="detail-vinyl tucked" labelPx={300} />}
         <Cover src={coverUrl} alt="" size={600} className={`sleeve ${round ? 'round' : ''} ${hero === heroKey ? 'hero-active' : ''}`} />
       </div>
       <div ref={textRef} className="detail-text">
-        <div className="kicker">{kind}</div>
         <h1 className="detail-title">{title}</h1>
         {byline && <div className="byline">{byline}</div>}
         {!pending && (
@@ -96,13 +94,11 @@ export function DetailHeader({ heroKey, kind, title, coverUrl, byline, descripti
                 )}
               </>
             )}
-            {meta && (
-              <div className="meta-row mono">
-                {meta.filter(Boolean).map((m) => (
-                  <span key={m as string}>{m}</span>
-                ))}
-              </div>
-            )}
+            <div className="meta-row mono">
+              {[kind, ...(meta ?? [])].filter(Boolean).map((m) => (
+                <span key={m as string}>{m}</span>
+              ))}
+            </div>
             {actions && <div className="actions">{actions}</div>}
             {tools && <div className="detail-tools">{tools}</div>}
           </div>

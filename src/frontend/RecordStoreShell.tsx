@@ -17,7 +17,8 @@ import { TabBar } from './components/TabBar';
 import { useSwipeNav } from './lib/swipeNav';
 import { installShortcuts } from './lib/shortcuts';
 import { installEdgeBack } from './lib/systemBack';
-import { watchThemeColor } from './lib/themeColor';
+import { RoomLight } from './components/Backdrop';
+import { setNowPlayingOpen, watchThemeColor } from './lib/themeColor';
 import { useMedia } from './lib/motion';
 
 const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
@@ -63,6 +64,8 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
   useEffect(() => installEdgeBack(), []);
   useEffect(() => installShortcuts(), []);
   useEffect(() => watchThemeColor(), []);
+  const playing = useStore(uiStore, (s) => s.nowPlaying);
+  useEffect(() => setNowPlayingOpen(playing), [playing]);
   // 离开页首后，状态栏底下才浮出一层渐隐（refresh.css）
   useEffect(() => {
     const main = mainRef.current;
@@ -79,6 +82,21 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
     else root.dataset.theme = settings.theme;
     root.dataset.motion = settings.motion;
   }, [settings.theme, settings.motion]);
+  // 放在 layout effect 里：收着侧栏的人刷新页面，第一眼就是收着的
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-side-folded', settings.side === 'folded');
+  }, [settings.side]);
+
+  // 滚动条占了多宽（各系统不一样，有的不占）：播放台要和正文的右边对齐
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = mainRef.current;
+      if (el) document.documentElement.style.setProperty('--sbar', `${el.offsetWidth - el.clientWidth}px`);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
 
   // 切页时回到顶部（返回时回到离开时的位置），收起浮层。
   // 用 layout effect：要在视图过渡拍新快照之前滚好
@@ -90,6 +108,7 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
   return (
     <div className="app">
       <GlobalTint />
+      <RoomLight />
       {!flowing && <Sidebar />}
       <main className="main" ref={mainRef}>
         {flowing && <Sidebar />}

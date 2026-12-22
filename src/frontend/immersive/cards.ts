@@ -1,8 +1,9 @@
+import { loadInk } from './ink';
 import * as THREE from 'three';
 
 /**
  * 「接下来」卡片：队列里接下来的几首，竖着排在场景右侧、一张比一张更远，
- * 像唱片行墙上斜插的唱片封套。指上去会滑出来，点一下就跳到那首。
+ * 只露封面和名字。指上去会迎出来，点一下就跳到那首。
  */
 
 export interface UpNext {
@@ -44,41 +45,34 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, max: number) {
   return chars.join('') + '…';
 }
 
-async function paint(item: UpNext, order: number, fonts: { display: string; mono: string }): Promise<HTMLCanvasElement> {
+async function paint(item: UpNext, order: number, fonts: { display: string }): Promise<HTMLCanvasElement> {
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d')!;
-  roundRect(ctx, 2, 2, W - 4, H - 4, 22);
-  ctx.fillStyle = 'rgba(22, 17, 15, 0.86)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 226, 196, 0.16)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  const img = item.cover ? await loadImage(item.cover) : null;
+  const [img] = await Promise.all([item.cover ? loadImage(item.cover) : null, loadInk(`500 24px ${fonts.display}`, `接下来${item.name}${item.artists}`), loadInk(`400 24px ${fonts.display}`, item.artists)]);
+  // 只有一张封面和两行字，不套框：封面自己就是一张封套
   ctx.save();
-  roundRect(ctx, 22, 22, W - 44, W - 44, 12);
+  roundRect(ctx, 0, 0, W, W, 18);
   ctx.clip();
   if (img) {
     const s = Math.min(img.naturalWidth, img.naturalHeight) || 1;
-    ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 22, 22, W - 44, W - 44);
+    ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, W, W);
   } else {
     const g = ctx.createLinearGradient(0, 0, W, W);
-    g.addColorStop(0, '#5a3a2c');
-    g.addColorStop(1, '#1a1210');
+    g.addColorStop(0, '#4a4a4e');
+    g.addColorStop(1, '#1a1a1c');
     ctx.fillStyle = g;
-    ctx.fillRect(22, 22, W - 44, W - 44);
+    ctx.fillRect(0, 0, W, W);
   }
   ctx.restore();
-  ctx.fillStyle = 'rgba(255, 236, 214, 0.55)';
-  ctx.font = `500 24px ${fonts.mono}`;
-  ctx.fillText(`接下来 · ${String(order + 1).padStart(2, '0')}`, 26, W + 14);
-  ctx.fillStyle = '#fff3e4';
-  ctx.font = `600 34px ${fonts.display}`;
-  ctx.fillText(ellipsize(ctx, item.name, W - 52), 26, W + 52);
-  ctx.fillStyle = 'rgba(255, 236, 214, 0.62)';
-  ctx.font = `400 24px ${fonts.display}`;
-  ctx.fillText(ellipsize(ctx, item.artists, W - 52), 26, W + 88);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `500 34px ${fonts.display}`;
+  ctx.fillText(ellipsize(ctx, item.name, W - 8), 2, W + 52);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+  ctx.font = `400 27px ${fonts.display}`;
+  // 「接下来」只在第一张上说一次
+  ctx.fillText(ellipsize(ctx, order === 0 ? `接下来 · ${item.artists}` : item.artists, W - 8), 2, W + 92);
   return canvas;
 }
 
@@ -97,9 +91,11 @@ export class UpNextCards {
   private cards: Card[] = [];
   private signature = '';
   private hovered: Card | null = null;
-  private readonly geo = new THREE.PlaneGeometry(0.62, 0.62 * (H / W));
+  /** 整组露出来多少：沙铺开之后才浮出来，离开时先收 */
+  presence = 1;
+  private readonly geo = new THREE.PlaneGeometry(0.46, 0.46 * (H / W));
 
-  constructor(private readonly fonts: { display: string; mono: string }) {}
+  constructor(private readonly fonts: { display: string }) {}
 
   set(items: UpNext[]) {
     const sig = items.map((i) => `${i.index}:${i.id}`).join('|');
@@ -127,7 +123,7 @@ export class UpNextCards {
 
   /** 射线命中的卡片；没有返回 null */
   pick(ray: THREE.Raycaster): UpNext | null {
-    if (!this.group.visible) return null;
+    if (!this.group.visible || this.presence < 0.5) return null;
     const live = this.cards.filter((c) => !c.gone && c.shown > 0.5).map((c) => c.mesh);
     const hit = ray.intersectObjects(live, false)[0];
     const card = (hit?.object.userData.card as Card | undefined) ?? null;
@@ -147,9 +143,9 @@ export class UpNextCards {
       const i = c.order;
       const s = c.shown;
       const bob = Math.sin(time * 0.6 + i * 1.3) * 0.012;
-      c.mesh.position.set(-c.hover * 0.12 + (1 - s) * 0.4 + i * 0.06, 0.78 - i * 0.84 + bob, -i * 0.36 + c.hover * 0.18);
-      c.mesh.rotation.set(0, -0.62 + c.hover * 0.22, 0.02 * (i - 1));
-      c.mesh.material.opacity = s * (0.86 - i * 0.16 + c.hover * 0.14);
+      c.mesh.position.set(-c.hover * 0.06 + (1 - s) * 0.3, 0.7 - i * 0.7 + bob, -i * 0.12 + c.hover * 0.14);
+      c.mesh.rotation.set(0, -0.34 + c.hover * 0.2, 0);
+      c.mesh.material.opacity = this.presence * s * (0.9 - i * 0.24 + c.hover * (0.1 + i * 0.24));
       if (c.gone && s < 0.01) {
         this.group.remove(c.mesh);
         c.mesh.material.map?.dispose();

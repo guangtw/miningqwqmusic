@@ -1,10 +1,11 @@
+import { useSyncExternalStore } from 'react';
 import { coverOf } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
 import { artistNames } from '../lib/format';
 import { dropLayer, hasLayer, popAbove, popLayer, pushLayer } from '../lib/backstack';
-import { isIPhone } from '../lib/device';
-import { snap, transition, transitionSettled } from '../lib/motion';
-import { getSettings, motionEnabled, updateSettings, type Settings } from '../lib/settings';
+import { snap, transition } from '../lib/motion';
+import { getSettings, motionEnabled, subscribeSettings, updateSettings, type Settings } from '../lib/settings';
+import { closeStage, endStageMove, midSwap, openStage, swapFromStage, swapToStage } from '../lib/stageMove';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
 import { currentTrack, cycleMode, MODE_LABEL, next, playerStore, prev, setVolume, swapDirection, toggle, toggleMute } from '../player/player';
@@ -28,7 +29,11 @@ let npLayer = 0;
 export function toggleNowPlaying(open = !uiStore.get().nowPlaying, then?: () => void) {
   if (open) {
     if (!currentTrack() || uiStore.get().nowPlaying) return;
-    stageMark(() => transition(() => uiStore.set({ nowPlaying: true, queue: false, listen: false }), 'np-open'));
+    // 只收起这一刻开着的抽屉：过渡要先拍快照、晚一点才真正换页面，这中间刚点开的队列不能跟着被关掉
+    const { queue, listen } = uiStore.get();
+    const update = () => uiStore.set({ nowPlaying: true, ...(queue && { queue: false }), ...(listen && { listen: false }) });
+    if (stageUp()) openStage(update);
+    else transition(update, 'np-open');
     npLayer = pushLayer(closeNowPlaying);
   } else if (hasLayer(npLayer)) popLayer(npLayer, then);
   else {
@@ -43,7 +48,7 @@ export function toggleNowPlaying(open = !uiStore.get().nowPlaying, then?: () => 
  * 这样换完以后系统返回只剩「收起正在播放页」这一步，不会退回到另一种样子或一层看不见的浮层上。
  *
  * 切到沉浸时舞台得现搭（three.js、着色器编译要几百毫秒）。先把它挂在唱机后面、看不见地搭好，
- * 第一帧画完再交叉淡化过去——卡的那一下落在动画开始之前（开关上的滑块已经先滑过去了），不落在动画中间
+ * 第一帧画完唱片再化成沙——卡的那一下落在动画开始之前（开关上的滑块已经先滑过去了），不落在动画中间
  */
 let prepTimer: ReturnType<typeof setTimeout> | null = null;
 let prepDone: (() => void) | null = null;
@@ -63,7 +68,7 @@ export function immersiveReady() {
   prepDone = null;
   if (prepTimer) clearTimeout(prepTimer);
   prepTimer = null;
-  // 等这一帧画上屏再开始拍快照
+  // 等这一帧画上屏再开始
   requestAnimationFrame(() => done());
 }
 
@@ -80,12 +85,12 @@ export function setNowPlayingMode(mode: Settings['npMode']) {
       uiStore.set({ npPrep: false });
     };
     if (!uiStore.get().nowPlaying) return update();
-    // iPhone 上 WebKit 给整块面板拍快照要卡两百多毫秒：直接换（舞台照样先搭好，换过去时已经在动了）
-    const swap = () => (isIPhone() ? update() : transition(update, 'np-mode'));
-    if (mode !== 'immersive') return swap();
+    if (mode !== 'immersive') return swapFromStage(update);
+    if (midSwap()) return swapToStage(update);
+    endStageMove();
     prepDone = () => {
       prepDone = null;
-      if (uiStore.get().nowPlaying) swap();
+      if (uiStore.get().nowPlaying) swapToStage(update);
       else update();
     };
     prepTimer = setTimeout(() => prepDone?.(), PREP_MAX_MS);
@@ -99,7 +104,12 @@ function closeNowPlaying(instant: boolean) {
   if (!uiStore.get().nowPlaying) return;
   cancelPrep();
   const update = () => uiStore.set({ nowPlaying: false });
-  if (instant) return snap(update);
+  if (instant) {
+    endStageMove();
+    return snap(update);
+  }
+  if (stageUp()) return closeStage(update);
+  endStageMove();
   // 收起过渡里唱臂单独一层跟着面板往下沉，沉到播放台上沿就被裁掉，看起来是钻到了播放台后面
   // （motion.css 的 np-arm）。裁剪线和下沉距离要按这一刻的布局算
   const arm = document.querySelector('.nowplaying .tonearm')?.getBoundingClientRect();
@@ -109,22 +119,11 @@ function closeNowPlaying(instant: boolean) {
     root.setProperty('--arm-clip', `${Math.round(bar.top - arm.top)}px`);
     root.setProperty('--np-h', `${window.innerHeight}px`);
   }
-  stageMark(() => transition(update, 'np-close'));
+  transition(update, 'np-close');
 }
 
-/**
- * 开合的是沉浸舞台时在根元素上做个记号（motion.css 里 data-vt-stage），过渡这零点几秒里：
- * 播放台等面板让开了再浮出来，不和舞台底部那排走带键叠在一起
- */
-function stageMark(run: () => void) {
-  const root = document.documentElement;
-  if (!document.querySelector('.nowplaying .immersive:not(.preparing)')) return run();
-  root.dataset.vtStage = '';
-  run();
-  const settled = transitionSettled();
-  if (settled) void settled.then(() => delete root.dataset.vtStage);
-  else delete root.dataset.vtStage;
-}
+/** 正在播放页现在是不是沉浸舞台：它的开合由沙来演，不走面板升降 */
+const stageUp = () => !!document.querySelector('.nowplaying .immersive:not(.preparing, .leaving)');
 
 // 换页等别的途径关掉了面板：那条历史记录不再代表它。
 // 只看「开 → 关」这一下：打开时面板状态要等视图过渡的回调才改，中间别的字段变化不能误判成关了
@@ -162,7 +161,11 @@ export function PlayerBar() {
   const mode = useStore(playerStore, (s) => s.mode);
   const queueLen = useStore(playerStore, (s) => s.queue.length);
   const liked = useStore(libraryStore, (s) => (track ? track.id in s.favorites : false));
-  const npOpen = useStore(uiStore, (s) => s.nowPlaying);
+  const nowPlaying = useStore(uiStore, (s) => s.nowPlaying);
+  // 沉浸舞台有自己的走带键，播放台在它底下是隐着的：留在原来的位置和样子，离开时小唱片还在老地方接沙
+  const immersive = useSyncExternalStore(subscribeSettings, () => !localOnly && getSettings().npMode === 'immersive', () => false);
+  const swapping = useStore(uiStore, (s) => s.npSwap === 'in');
+  const npOpen = nowPlaying && (!immersive || swapping);
   const qOpen = useStore(uiStore, (s) => s.queue);
   const lOpen = useStore(uiStore, (s) => s.listen);
   const listeners = useStore(listenStore, (s) => s.room?.members.length ?? 0);
@@ -182,7 +185,7 @@ export function PlayerBar() {
                 labelPx={96}
                 ref={(el) => {
                   // 正在播放页打开时，这张小唱片「飞」成唱机上的大唱片
-                  if (el) el.style.viewTransitionName = npOpen ? '' : 'np-disc';
+                  if (el) el.style.viewTransitionName = nowPlaying ? '' : 'np-disc';
                 }}
               />
             </button>

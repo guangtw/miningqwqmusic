@@ -4,18 +4,6 @@
    2. 正在播放 / 歌词：歌词占满一整栏，当前句逐字点亮，署名单独成行，背后铺一层虚化的封面
    改动只用 transform / opacity / 少量静态滤镜，不在动画里改布局 */
 
-:root {
-  --np-art-a: 0.22;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='paper']) {
-    --np-art-a: 0.46;
-  }
-}
-:root[data-theme='night'] {
-  --np-art-a: 0.46;
-}
-
 /* ============ 1. 手机导航：Apple Music 式底栏 ============
    整条底栏只有一个胶囊和一个圆，排成一行（TabBar.tsx）：
    平时  [ 本期 榜单 电台 唱片架 搜索 ]( 唱片 )   右边的圆是缩起来的迷你播放台
@@ -56,12 +44,6 @@
   html body {
     padding: 0;
   }
-  .detail-band {
-    inset: calc(-80px - var(--safe-top)) calc(-1 * (var(--gutter) + var(--safe-right))) 0 calc(-1 * (var(--gutter) + var(--safe-left)));
-  }
-  .shelf-head .detail-band {
-    inset: calc(-120px - var(--safe-top)) calc(-1 * (var(--gutter) + var(--safe-right))) -40px calc(-1 * (var(--gutter) + var(--safe-left)));
-  }
   .main {
     padding: 0 var(--safe-right) 0 var(--safe-left);
     scroll-padding-top: calc(var(--safe-top) + 12px);
@@ -79,7 +61,7 @@
     inset: 0 0 auto;
     z-index: 28;
     height: calc(var(--safe-top) + 26px);
-    background: linear-gradient(var(--bg), color-mix(in srgb, var(--bg) 78%, transparent) 45%, color-mix(in srgb, var(--bg) 0%, transparent));
+    background: linear-gradient(var(--room-top, var(--bg)), color-mix(in srgb, var(--room-top, var(--bg)) 78%, transparent) 45%, color-mix(in srgb, var(--room-top, var(--bg)) 0%, transparent));
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.3s var(--ease-soft);
@@ -548,29 +530,6 @@
   .page {
     padding-bottom: calc(var(--dock-full) + 48px);
   }
-}
-
-/* ============ 2. 正在播放 / 歌词 ============ */
-
-/* 虚化的封面：比两团光斑颜色更饱满，整页都染上这张唱片的颜色 */
-.np-art {
-  position: absolute;
-  inset: -12%;
-  z-index: 0;
-  pointer-events: none;
-  background: center / cover no-repeat;
-  filter: blur(72px) saturate(1.6);
-  opacity: var(--np-art-a);
-  animation: fade-in 1.2s var(--ease-soft) both;
-}
-/* 预先糊好的小图（bakedArt.ts）：拉伸铺满同一个盒子，不再挂滤镜（#22） */
-.np-art.baked {
-  background-size: 100% 100%;
-  filter: none;
-}
-.nowplaying:not(.open) .np-art,
-html[data-device='iphone'] .np-art {
-  display: none;
 }
 
 /* 署名：作词、作曲……从歌词里拆出来，排成歌手下面一行小字 */

@@ -17,6 +17,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [前端接入](frontend-integration.md) | 前端来源、目录与集成约定 |
+| [前端交互审计与交接](frontend-ux-audit-claude-handoff.md) | 全量交互缺陷清单、全局底座与发散提案（交接 Claude） |
 | [音乐上游协议](upstream-contract.md) | BFF 与网易云 API 风格服务的约定 |
 | [音源偏好](playback-source-preference.md) | 音质、分类与音源切换 |
 | [音乐请求保护](music-upstream-protection.md) | 调度、合并、限流与指标 |

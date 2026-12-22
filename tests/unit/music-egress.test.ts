@@ -52,6 +52,20 @@ it("enforces admission on actual HTTP sockets and drops cancelled queued transpo
   expect(result.stdout).toContain("EGRESS_SOCKET_SMOKE_PASSED");
 });
 
+it.each([
+  ["inherited", "delete https.Agent.prototype.addRequest;", "installed"],
+  ["delegating", "https.Agent.prototype.addRequest = function (...args) { return http.Agent.prototype.addRequest.apply(this, args); };", "installed"],
+  ["bypassing", "const native = http.Agent.prototype.addRequest; https.Agent.prototype.addRequest = function (...args) { return native.apply(this, args); };", "Unsupported HTTPS Agent implementation; restored"],
+])("installs only when an %s HTTPS agent reaches admission", async (_name, setup, expected) => {
+  const script = `const http = require("node:http"), https = require("node:https"); ${setup}
+    const original = http.Agent.prototype.addRequest;
+    const { install } = require("./ops/scripts/music-egress.cjs");
+    try { install(); console.log("RESULT installed"); }
+    catch (error) { console.log("RESULT " + error.message + (http.Agent.prototype.addRequest === original ? "; restored" : "")); }`;
+  const result = await promisify(execFile)(process.execPath, ["-e", script], { cwd: process.cwd(), timeout: 15000 });
+  expect(result.stdout).toContain(`RESULT ${expected}\n`);
+});
+
 it("retains rate-limit deadlines across process restarts without retaining credentials", async () => {
   vi.useFakeTimers();
   const directory = mkdtempSync(join(tmpdir(), "echo-egress-test-"));

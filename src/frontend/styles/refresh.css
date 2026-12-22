@@ -34,11 +34,12 @@
   :root {
     --dock-h: 62px;
     --dock-gap: 10px;
-    --dock-left: max(12px, var(--harmony-safe-left, 0px));
-    --dock-right: max(12px, var(--harmony-safe-right, 0px));
-    --dock-bottom: calc(var(--harmony-safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px);
+    --dock-left: max(12px, var(--safe-left));
+    --dock-right: max(12px, var(--safe-right));
+    --dock-bottom: calc(var(--safe-bottom) + 12px);
     /* 底栏整块占的高度，页面底部要留出来 */
     --dock-full: calc(var(--dock-bottom) + var(--dock-h));
+    --deck-clear: calc(var(--dock-full) + var(--dock-gap));
     --dock-ease: cubic-bezier(0.3, 1.25, 0.4, 1);
     /* 底栏整行的宽，和展开时长条（胶囊 / 播放台）的长度。手机上没有滚动条，100vw 就是这一行所在的宽度；
        不用容器查询单位：容器查询会让里面的样式计算和布局交错进行，滑动时更贵 */
@@ -46,10 +47,61 @@
     --dock-long: calc(var(--dock-span) - var(--dock-h) - var(--dock-gap));
   }
 
-  /* 顶栏：站标 ·（空）· 私信 头像。导航整排挪到底部 */
+  /* 顶上没有单独的一条栏：页面一直铺到状态栏底下，站标 ·（空）· 私信 头像 放在页面最上面，跟着一起滚走
+     （RecordStoreShell 把它放进 .main）。导航整排在底部 */
+  .app {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  /* 上边和两边由页面自己让，封面的光晕才能铺到屏幕边。多写一个 html：鸿蒙外壳会注入同名的 body 规则 */
+  html body {
+    padding: 0;
+  }
+  .detail-band {
+    inset: calc(-80px - var(--safe-top)) calc(-1 * (var(--gutter) + var(--safe-right))) 0 calc(-1 * (var(--gutter) + var(--safe-left)));
+  }
+  .shelf-head .detail-band {
+    inset: calc(-120px - var(--safe-top)) calc(-1 * (var(--gutter) + var(--safe-right))) -40px calc(-1 * (var(--gutter) + var(--safe-left)));
+  }
+  .main {
+    padding: 0 var(--safe-right) 0 var(--safe-left);
+    scroll-padding-top: calc(var(--safe-top) + 12px);
+  }
   .side {
-    padding-top: 10px;
+    position: relative;
+    z-index: 5;
+    padding-top: calc(var(--safe-top) + 10px);
     padding-bottom: 8px;
+  }
+  /* 滚起来以后内容从状态栏底下过：顶上一层渐隐，时间和电量看得清，又没有一刀切的边 */
+  .app::before {
+    content: '';
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 28;
+    height: calc(var(--safe-top) + 26px);
+    background: linear-gradient(var(--bg), color-mix(in srgb, var(--bg) 78%, transparent) 45%, color-mix(in srgb, var(--bg) 0%, transparent));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s var(--ease-soft);
+  }
+  .app[data-scrolled]::before {
+    opacity: 1;
+  }
+  /* 吸顶的标题停在状态栏下面，上面那一截补上底色 */
+  .chat-head {
+    top: calc(var(--safe-top) - 18px);
+    box-shadow: 2px 0 var(--bg), -2px 0 var(--bg);
+  }
+  .arrange-bar {
+    top: var(--safe-top);
+  }
+  :is(.chat-head, .arrange-bar)::before {
+    content: '';
+    position: absolute;
+    /* 多盖一点：高分屏上半个像素的缝会露出底下气泡的边 */
+    inset: auto -2px calc(100% - 1px);
+    height: calc(var(--safe-top) + 1px);
+    background: var(--bg);
   }
   .side .nav {
     display: none;
@@ -67,7 +119,7 @@
     right: var(--dock-right);
     bottom: var(--dock-bottom);
     /* 在正在播放页（30）之下：打开唱机时被整页盖住；在播放台（40）之下 */
-    z-index: 29;
+    z-index: var(--z-dock);
     display: block;
     height: var(--dock-h);
     pointer-events: none;
@@ -82,7 +134,7 @@
     height: var(--dock-full);
     contain: size layout style;
     pointer-events: none;
-    z-index: 40;
+    z-index: var(--z-player);
   }
   .player-slot > .player {
     pointer-events: auto;
@@ -842,7 +894,7 @@ html[data-device='iphone'] .np-art {
   position: fixed;
   left: 0;
   top: 0;
-  z-index: 200;
+  z-index: var(--z-edge-back);
   width: 36px;
   height: 36px;
   display: grid;

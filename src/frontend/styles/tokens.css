@@ -74,12 +74,49 @@
   --sidebar: 220px;
   --deck-h: 76px;
   --deck-gap: 16px;
+
+  /* 刘海、状态栏、底部横条占掉的边。鸿蒙外壳给的是 --harmony-safe-*，别处用浏览器自己的；
+     安卓客户端的外壳已经把网页让开了，这里归零（见下面 data-shell），免得让两遍 */
+  --safe-top: max(var(--harmony-safe-top, 0px), env(safe-area-inset-top, 0px));
+  --safe-right: max(var(--harmony-safe-right, 0px), env(safe-area-inset-right, 0px));
+  --safe-bottom: max(var(--harmony-safe-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --safe-left: max(var(--harmony-safe-left, 0px), env(safe-area-inset-left, 0px));
+  /* 贴边浮着的东西离屏幕边多远 */
+  --edge-top: max(var(--deck-gap), var(--safe-top));
+  --edge-right: max(var(--deck-gap), var(--safe-right));
+  --edge-bottom: max(var(--deck-gap), var(--safe-bottom));
+  --edge-left: max(var(--deck-gap), var(--safe-left));
+  /* 播放台上沿再空一格：抽屉、提示、角落卡片都从这里往上摆。
+     手机底栏、展开的播放台、沉浸页的走带键各有各的高度，见 app.css「播放台上沿」和 refresh.css */
+  --deck-clear: calc(var(--deck-h) + var(--edge-bottom) + var(--deck-gap));
+
+  /* 叠放顺序，从低到高。新加浮层先在这里找位置，不要另写数字 */
+  --z-dock: 29;
+  --z-np: 30;
+  --z-player: 40;
+  --z-notice: 42;
+  --z-scrim: 44;
+  --z-drawer: 45;
+  --z-pop: 50;
+  --z-dialog-scrim: 55;
+  --z-dialog: 60;
+  --z-burst: 66;
+  --z-quest: 90;
+  --z-toast: 95;
+  --z-edge-back: 200;
   --radius: 14px;
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
   color-scheme: light;
+}
+
+:root[data-shell='android'] {
+  --safe-top: 0px;
+  --safe-right: 0px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
 }
 
 /* 含 var() 的自定义属性在声明处就算好了值，子元素改 --tint-h 不会影响继承下来的 --tint，

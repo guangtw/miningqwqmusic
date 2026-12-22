@@ -36,7 +36,7 @@ function SportRadio() {
       setMix({ bpm, tracks });
       playList(tracks);
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(false);
     }

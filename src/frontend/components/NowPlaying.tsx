@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { coverOf, hasId } from '../api';
 import { libraryStore, toggleFavorite } from '../lib/account';
-import { closeTopSoft, dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
+import { dropLayer, hasLayer, popLayer, pushLayer } from '../lib/backstack';
 import { downloadTrack } from '../lib/download';
 import { formatCount, formatTime } from '../lib/format';
 import { useInsight } from '../lib/insight';
@@ -219,17 +219,6 @@ export function NowPlaying() {
   };
   useFrame(syncLyric, open && playing && !immersive && view === 'lyrics');
   useLayoutEffect(syncLyric, [open, immersive, view, playing, position, lines, unsynced, peek]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || uiStore.get().menu || more || closeTopSoft()) return;
-      if (focus) exitFocus();
-      else toggleNowPlaying(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, focus, more]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!track && open) uiStore.set({ nowPlaying: false });

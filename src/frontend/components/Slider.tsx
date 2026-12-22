@@ -45,6 +45,10 @@ export function Slider({ value, max, onCommit, onInput, label, className = '', f
     const step = max / 20;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') onCommit(Math.min(max, value + step));
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') onCommit(Math.max(0, value - step));
+    else if (e.key === 'PageUp') onCommit(Math.min(max, value + step * 2));
+    else if (e.key === 'PageDown') onCommit(Math.max(0, value - step * 2));
+    else if (e.key === 'Home') onCommit(0);
+    else if (e.key === 'End') onCommit(max);
     else return;
     e.preventDefault();
     e.stopPropagation();

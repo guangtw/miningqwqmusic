@@ -36,7 +36,7 @@
   --hand: 'Familiar Hand', 'Kaiti SC', 'STKaiti', 'KaiTi', var(--serif-sc);
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-quest);
   color: var(--door-ink);
   overflow: hidden;
   outline: none;
@@ -106,7 +106,7 @@
 .fq-leave {
   position: absolute;
   z-index: 3;
-  top: max(14px, env(safe-area-inset-top));
+  top: max(14px, var(--safe-top));
   right: 16px;
   padding: 7px 14px;
   border-radius: 99px;
@@ -142,7 +142,7 @@
   width: min(100%, 680px);
   min-height: 100%;
   margin: 0 auto;
-  padding: max(40px, env(safe-area-inset-top)) 16px max(22px, env(safe-area-inset-bottom));
+  padding: max(40px, var(--safe-top)) 16px max(22px, var(--safe-bottom));
 }
 /* 敲门：门跟着咚咚震三下 */
 .fq[data-scene='knock'] .fq-host {
@@ -1553,6 +1553,10 @@
   background: none;
   font-size: 30px;
   color: #1f2c44;
+  transition: border-color 0.2s;
+}
+.fq-note-line input:focus {
+  border-bottom-color: var(--seal);
 }
 
 /* ---------- 落针 ---------- */
@@ -2229,7 +2233,7 @@
 
 @media (max-width: 560px) {
   .fq-stage {
-    padding-top: max(46px, env(safe-area-inset-top));
+    padding-top: max(46px, var(--safe-top));
     gap: 12px;
   }
   .fq .fq-hatch:not(.small) {

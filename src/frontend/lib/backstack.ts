@@ -14,11 +14,15 @@ interface Layer {
 }
 
 const layers: Layer[] = [];
-const soft: { close: () => void }[] = [];
+/** drawer：抽屉，背后的播放还能用键盘控制；modal：菜单和对话框，全站快捷键都让开 */
+type SoftKind = 'drawer' | 'modal';
+const soft: { close: () => void; kind: SoftKind }[] = [];
 // 编号随时间递增：刷新页面后历史里还留着旧记录的编号，新开的浮层编号要比它们大
 let seq = Date.now();
 /** 自己调 history.back() 关浮层时，关完要接着做的事（例如跳到别的页面） */
 let after: (() => void) | null = null;
+/** 自己发起的后退还没落地：连按两下 Esc 不能退两步，把页面也退掉 */
+let leavingAt = -Infinity;
 let uaTransitionAt = -Infinity;
 let edgeTouchAt = -Infinity;
 
@@ -33,6 +37,7 @@ window.addEventListener(
 );
 
 function onPopState(e: PopStateEvent) {
+  leavingAt = -Infinity;
   const ua = (e as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition;
   const instant = !!ua || (isIOS() && performance.now() - edgeTouchAt < 1200);
   if (instant) uaTransitionAt = performance.now();
@@ -73,6 +78,7 @@ export function popLayer(id: number, then?: () => void) {
   // 只能退最上面的；它上面还压着别的浮层就一起退掉
   const steps = layers.length - at;
   after = then ?? null;
+  leavingAt = performance.now();
   history.go(-steps);
 }
 
@@ -98,6 +104,7 @@ export function popAbove(id: number, then: () => void) {
 export function closeTopLayer(): boolean {
   const top = layers[layers.length - 1];
   if (!top) return false;
+  if (performance.now() - leavingAt < 400) return true;
   popLayer(top.id);
   return true;
 }
@@ -113,18 +120,21 @@ export function closeTopSoft(): boolean {
   return true;
 }
 
-/** 菜单 / 抽屉 / 对话框：开着时登记成轻浮层，系统返回先关它 */
-export function useBackClose(open: boolean, close: () => void) {
+/** 现在有没有轻浮层开着；只要有一个是对话框或菜单就算 modal */
+export const softOpen = (): SoftKind | null => (soft.some((s) => s.kind === 'modal') ? 'modal' : soft.length ? 'drawer' : null);
+
+/** 菜单 / 抽屉 / 对话框：开着时登记成轻浮层，系统返回和 Esc 先关它（Esc 见 shortcuts.ts，组件不用自己监听） */
+export function useBackClose(open: boolean, close: () => void, kind: SoftKind = 'modal') {
   const ref = useRef(close);
   ref.current = close;
   useEffect(() => {
     if (!open) return;
-    const entry = { close: () => ref.current() };
+    const entry = { close: () => ref.current(), kind };
     soft.push(entry);
     return () => {
       const at = soft.indexOf(entry);
       if (at >= 0) soft.splice(at, 1);
     };
-  }, [open]);
+  }, [open, kind]);
 }
 

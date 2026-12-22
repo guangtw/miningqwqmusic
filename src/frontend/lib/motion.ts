@@ -233,6 +233,9 @@ export function useMedia(query: string): boolean {
   );
 }
 
+/** 刘海 / 状态栏占了多高：弹出面板算位置时让开它（样式里 .nowplaying 的上内边距就是它） */
+export const safeTop = () => parseFloat(getComputedStyle(document.querySelector('.nowplaying') ?? document.body).paddingTop) || 0;
+
 // ================= 退场动画 =================
 
 /**

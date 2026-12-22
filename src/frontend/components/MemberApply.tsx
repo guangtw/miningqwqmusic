@@ -278,7 +278,7 @@ function Withdraw({ label = '撤回申请' }: { label?: string }) {
           await withdrawApplication();
           toast('申请撤回了。');
         } catch (e) {
-          toast((e as Error).message);
+          toast((e as Error).message, { tone: 'error' });
         } finally {
           setBusy(false);
           setArmed(false);

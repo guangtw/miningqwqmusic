@@ -516,7 +516,7 @@ function wire(el: HTMLAudioElement) {
     }
     set({ loading: false, playing: false });
     leave('failed');
-    toast('这首歌加载失败，稍后再试。');
+    toast('这首歌加载失败，稍后再试。', { tone: 'error' });
   });
 }
 wire(audio);
@@ -604,7 +604,7 @@ async function miningPlayback(id: string, eq: boolean, signal: AbortSignal, mode
 function stopMining(position: number, message: string) {
   unload(true);
   set({ position, loading: false, playing: false, mining: 'unavailable', miningDetail: message });
-  toast(message);
+  toast(message, { tone: 'error' });
 }
 
 function recoverMining(position: number, message: string) {
@@ -831,7 +831,7 @@ async function resolveAndPlay(
     if (fresh) leave('failed', track);
     if (songUnavailable && fresh && canAutoAdvance() && !opts.remote && skipped < Math.min(queue.length, 3)) {
       trace?.('unavailable-auto-skip');
-      toast(`《${track.name}》暂时放不了：${(e as Error).message}`);
+      toast(`《${track.name}》暂时放不了：${(e as Error).message}`, { tone: 'error' });
       await new Promise(resolve => setTimeout(resolve, 1000));
       if (token !== loadToken) return;
       if (!intendedPlaying) { pendingLoad = null; set({ loading: false, playing: false }); return; }
@@ -919,7 +919,7 @@ export async function playTrackById(id: string) {
   try {
     playTrack(await music.track(id));
   } catch (e) {
-    toast((e as Error).message);
+    toast((e as Error).message, { tone: 'error' });
   }
 }
 
@@ -1181,6 +1181,18 @@ export function removeAt(i: number) {
     set({ queue: q, index: i < index ? index - 1 : index });
   }
   emit('queue');
+}
+
+/** 记下现在的队列，返回一个把它原样接回来的函数（给「清空」之后的撤销用） */
+export function restoreQueue() {
+  const { queue, index, position } = get();
+  const autoplay = isPlaybackIntended();
+  return () => {
+    if (!queue.length) return;
+    set({ queue });
+    if (queue[index]) void resolveAndPlay(index, { startAt: position, autoplay });
+    emit('queue');
+  };
 }
 
 export function clearQueue() {

@@ -83,7 +83,7 @@ export function AdminView() {
       setRows((rs) => rs?.map((r) => (r.id === u.id ? { ...r, playbackAuthorization: snap } : r)) ?? rs);
       toast(snap.enabled ? `给 ${nameOf(u)} 开通了。` : `撤销了 ${nameOf(u)} 的授权。`);
     } catch (e) {
-      toast((e as Error).message);
+      toast((e as Error).message, { tone: 'error' });
     } finally {
       setBusy(null);
     }

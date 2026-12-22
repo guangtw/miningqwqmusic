@@ -300,7 +300,7 @@ function sync(id: string, op: PendingOp, quiet = false) {
       else await pushDelete(id);
       if (libraryStore.get().pendingPlaylists[id] === op) setPending(id, null);
     } catch (e) {
-      if (!quiet) toast(`歌单没同步上：${(e as Error).message}`);
+      if (!quiet) toast(`歌单没同步上：${(e as Error).message}`, { tone: 'error' });
     }
   });
 }

@@ -1,16 +1,25 @@
 import { useBackClose } from '../lib/backstack';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { coverOf } from '../api';
 import { artistNames, formatTime } from '../lib/format';
+import { useDialogFocus } from '../lib/dialogFocus';
 import { usePresence } from '../lib/motion';
 import { useStore } from '../lib/store';
-import { clearQueue, jumpTo, playerStore, removeAt, toggle } from '../player/player';
+import { toast } from '../lib/toast';
+import { clearQueue, jumpTo, playerStore, removeAt, restoreQueue, toggle } from '../player/player';
 import { uiStore } from '../player/ui';
 import { Cover } from './Cover';
 import { Equalizer } from './Equalizer';
 import { Icon } from './Icon';
 import { HeartNote } from './HeartNote';
 import { heartStore, stopHeartbeat } from '../lib/heartMode';
+
+/** 「清空」一点就没了，给一次反悔的机会：歌、放到哪、是不是正在放都接回去 */
+function emptyQueue() {
+  const undo = restoreQueue();
+  clearQueue();
+  toast('队列清空了。', { action: { label: '撤销', run: undo } });
+}
 
 export function QueueDrawer() {
   const open = useStore(uiStore, (s) => s.queue);
@@ -21,7 +30,9 @@ export function QueueDrawer() {
   const heart = useStore(heartStore, (s) => s);
   const listRef = useRef<HTMLDivElement>(null);
   const close = () => uiStore.set({ queue: false });
-  useBackClose(open, close);
+  useBackClose(open, close, 'drawer');
+  const boxRef = useRef<HTMLElement>(null);
+  useDialogFocus(open && mounted, boxRef);
 
   // 打开时把正在放的那首摆到中间。抽屉要到 mounted 那一帧才画出来，等它在了再滚
   useLayoutEffect(() => {
@@ -33,23 +44,16 @@ export function QueueDrawer() {
     list.scrollTop += r.top - box.top - (box.height - r.height) / 2;
   }, [open, mounted]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-
   if (!mounted) return null;
   return (
     <>
       <div className="scrim" data-state={state} onClick={close} />
-      <aside className="drawer" data-state={state} aria-label="播放队列">
+      <aside ref={boxRef} className="drawer" data-state={state} aria-label="播放队列">
         <div className="drawer-head">
           <h2>接下来</h2>
           <span className="mono faint">{queue.length} 首</span>
           {queue.length > 0 && (
-            <button className="btn ghost sm" onClick={clearQueue}>
+            <button className="btn ghost sm" onClick={emptyQueue}>
               清空
             </button>
           )}

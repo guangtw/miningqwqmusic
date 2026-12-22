@@ -26,7 +26,7 @@ async function attempt(work: () => Promise<unknown>, done?: string) {
     await work();
     if (done) toast(done);
   } catch (e) {
-    toast((e as Error).message);
+    toast((e as Error).message, { tone: 'error' });
   }
 }
 
@@ -46,7 +46,7 @@ function FindPeople() {
     const t = setTimeout(() => {
       setLoading(true);
       searchUsers(kw, ctrl.signal)
-        .then(setResults, (e) => !ctrl.signal.aborted && toast((e as Error).message))
+        .then(setResults, (e) => !ctrl.signal.aborted && toast((e as Error).message, { tone: 'error' }))
         .finally(() => !ctrl.signal.aborted && setLoading(false));
     }, 300);
     return () => {
@@ -230,7 +230,7 @@ function Conversations() {
         ))}
       </div>
       {state.nextCursor && (
-        <button className="text-btn convs-more" onClick={() => void loadMoreConversations().catch((e) => toast((e as Error).message))}>
+        <button className="text-btn convs-more" onClick={() => void loadMoreConversations().catch((e) => toast((e as Error).message, { tone: 'error' }))}>
           更早的会话
         </button>
       )}

@@ -4,7 +4,8 @@ import { createPortal } from 'react-dom';
 import { music, type PlayQualityLevel, type TrackQualityAvailability } from '../api';
 import { miningOption, qualityOf, type SoundChoice } from '../config/site';
 import { authStore } from '../lib/account';
-import { usePresence } from '../lib/motion';
+import { useDialogFocus } from '../lib/dialogFocus';
+import { safeTop, usePresence } from '../lib/motion';
 import { getSettings, subscribeSettings, type Settings } from '../lib/settings';
 import { useStore } from '../lib/store';
 import { audioSource, currentTrack, playerStore, setQuality, setSound } from '../player/player';
@@ -71,8 +72,9 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
     const origin = cx - left;
     const height = panelRef.current?.scrollHeight ?? 420;
     if (height <= r.top - 26) return setPos({ left, bottom: vh - r.top + 14, width, origin });
-    const maxHeight = vh - 24;
-    const top = Math.max(12, Math.min(r.bottom + 12, vh - Math.min(height, maxHeight) - 12));
+    const least = Math.max(12, safeTop());
+    const maxHeight = vh - 12 - least;
+    const top = Math.max(least, Math.min(r.bottom + 12, vh - Math.min(height, maxHeight) - 12));
     setPos({ left, top, width, origin, maxHeight });
   }, []);
   useLayoutEffect(() => {
@@ -83,24 +85,23 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
     if (open && mounted) place();
   }, [open, mounted, place]);
 
-  // 点外面、按 Esc、换页时收起；窗口变化时重新对位
+  // 点外面、换页时收起（Esc 见 backstack）；窗口变化时重新对位
   useEffect(() => {
     if (!open) return;
     const inside = (n: Node) => chipRef.current?.contains(n) || panelRef.current?.contains(n);
     const onDown = (e: PointerEvent) => !inside(e.target as Node) && setOpen(false);
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     const close = () => setOpen(false);
     document.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
     window.addEventListener('hashchange', close);
     window.addEventListener('resize', place);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
       window.removeEventListener('hashchange', close);
       window.removeEventListener('resize', place);
     };
   }, [open, place]);
+
+  useDialogFocus(open && mounted && !!pos, panelRef);
 
   // 实际档位只认后端这次播放响应报的；正在放却没报档位时如实说「未确认」，不拿请求值顶替
   const activeMiningEq = useStore(playerStore, (s) => s.activeMiningEq);

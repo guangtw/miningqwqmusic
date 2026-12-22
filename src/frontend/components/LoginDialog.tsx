@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, waitLabel } from '../api/http';
 import { emailLoginStatus, loginWithCode, login, register, requestLoginCode, type EmailLoginStatus } from '../lib/account';
 import { redeemCode } from '../lib/membership';
+import { useDialogFocus } from '../lib/dialogFocus';
 import { usePresence } from '../lib/motion';
 import { passwordProblem } from '../lib/profile';
 import { useStore } from '../lib/store';
@@ -34,8 +35,10 @@ export function LoginDialog() {
   const remaining = cooldown?.email === email.trim().toLowerCase() && cooldown.mode === mode
     ? Math.max(0, Math.ceil((cooldown.until - clock) / 1000)) : 0;
   const emailRef = useRef<HTMLInputElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const close = () => uiStore.set({ login: false });
   useBackClose(open, close);
+  useDialogFocus(open && mounted, boxRef);
 
   useEffect(() => {
     if (!open) return;
@@ -44,12 +47,11 @@ export function LoginDialog() {
     // 只问一下验证码登录开没开，不会自动发验证码
     emailLoginStatus().then(setOtp, () => setOtp(null));
     // 只在焦点还没进对话框时才聚焦邮箱，否则会把正在输入的密码框的焦点抢走
-    setTimeout(() => {
-      if (!emailRef.current?.closest('.dialog')?.contains(document.activeElement)) emailRef.current?.focus();
+    const t = setTimeout(() => {
+      const box = boxRef.current;
+      if (box && (document.activeElement === box || !box.contains(document.activeElement))) emailRef.current?.focus();
     }, 60);
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => clearTimeout(t);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -104,7 +106,7 @@ export function LoginDialog() {
       }
       const text = (err as Error).message;
       setError({ text, timed, locked: err instanceof ApiError && err.code === 5206 && err.status === 429 });
-      toast(text);
+      toast(text, { tone: 'error' });
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -114,8 +116,8 @@ export function LoginDialog() {
   if (!mounted) return null;
   return (
     <>
-      <div className="scrim" data-state={state} onClick={close} style={{ zIndex: 55 }} />
-      <div className="dialog" data-state={state} role="dialog" aria-modal="true" aria-labelledby="login-title">
+      <div className="scrim" data-state={state} onClick={close} style={{ zIndex: 'var(--z-dialog-scrim)' }} />
+      <div ref={boxRef} className="dialog" data-state={state} role="dialog" aria-modal="true" aria-labelledby="login-title">
         <button className="icon-btn close" onClick={close} aria-label="关闭">
           <Icon name="close" />
         </button>

@@ -124,7 +124,7 @@ it('publishes actual downgraded quality and a notice as soon as the address reso
   await vi.waitFor(() => expect(player.playerStore.get().level).toBe('exhigh'));
   expect(player.playerStore.get().level).toBe('exhigh');
   expect(settings.getSettings().quality).toBe('jymaster');
-  expect(toastStore.get().message).toContain('极高');
+  expect(toastStore.get().current?.text).toContain('极高');
   player.clearQueue();
   expect(player.playerStore.get()).toMatchObject({ level: null });
 });
@@ -206,7 +206,7 @@ it.each([
   player.playList([track]);
   await vi.waitFor(() => expect(player.playerStore.get().loading).toBe(false));
   expect(player.playerStore.get().canSwitchToStableSource).toBe(eligible);
-  expect(toastStore.get().message ?? '').not.toContain('放的歌不对');
+  expect(toastStore.get().current?.text ?? '').not.toContain('放的歌不对');
   if (!eligible) expect(player.switchToStableSource()).toBe(false);
 });
 

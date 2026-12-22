@@ -112,3 +112,27 @@ it('walks shuffle history by song, so removing a row does not shift where "previ
   player.prev(); await settle();
   expect(['c', 'd']).toContain(player.currentTrack()?.id);
 });
+
+it('puts a cleared queue back where it was: same songs, same spot, playing or not', async () => {
+  const player = await load();
+  player.playList([track('one'), track('two')], 1);
+  await settle();
+  FakeAudio.last.currentTime = 42;
+  player.playerStore.set({ position: 42000 });
+  let undo = player.restoreQueue();
+  player.clearQueue();
+  expect(player.playerStore.get().queue).toEqual([]);
+  undo();
+  await settle();
+  expect(player.currentTrack()?.id).toBe('two');
+  expect(player.playerStore.get()).toMatchObject({ index: 1, playing: true });
+  expect(FakeAudio.last.currentTime).toBeCloseTo(42);
+  player.toggle();
+  await settle();
+  undo = player.restoreQueue();
+  player.clearQueue();
+  undo();
+  await settle();
+  expect(player.currentTrack()?.id).toBe('two');
+  expect(player.playerStore.get().playing).toBe(false);
+});

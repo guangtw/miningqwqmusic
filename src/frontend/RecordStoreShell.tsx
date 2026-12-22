@@ -1,54 +1,26 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { coverOf } from './api';
 import { NowPlaying } from './components/NowPlaying';
-import { PlayerBar, toggleNowPlaying } from './components/PlayerBar';
+import { PlayerBar } from './components/PlayerBar';
 import { QueueDrawer } from './components/QueueDrawer';
 import { HeartBurst } from './components/HeartBurst';
 import { Sidebar } from './components/Sidebar';
 import { Toast } from './components/Toast';
 import { RECORD_LAND_MS } from './components/Turntable';
 import { applyGlobalTint, DEFAULT_TINT, tintOf, type Tint } from './lib/palette';
-import { href, navigate, useRoute } from './lib/router';
+import { useRoute } from './lib/router';
 import { getSettings, motionEnabled, subscribeSettings } from './lib/settings';
 import { useStore } from './lib/store';
-import { currentTrack, next, playerStore, prev, seek, toggle } from './player/player';
+import { currentTrack, playerStore } from './player/player';
 import { uiStore } from './player/ui';
 import { TabBar } from './components/TabBar';
 import { useSwipeNav } from './lib/swipeNav';
+import { installShortcuts } from './lib/shortcuts';
 import { installEdgeBack } from './lib/systemBack';
+import { watchThemeColor } from './lib/themeColor';
+import { useMedia } from './lib/motion';
 
 const localOnly = process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY === '1';
-
-function useShortcuts() {
-  // 系统返回（安卓返回键调 window.__qwqBack）+ iPhone 主屏幕 App 的左边缘返回手势
-  useEffect(() => installEdgeBack(), []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (el.closest('input, textarea, select, [contenteditable], [role="slider"]') || e.metaKey || e.ctrlKey || e.altKey) return;
-      const { position } = playerStore.get();
-      if (e.key === ' ' && !el.closest('button, a')) {
-        e.preventDefault();
-        toggle();
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        if (e.shiftKey) next();
-        else seek(position + 5000);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        if (e.shiftKey) prev();
-        else seek(position - 5000);
-      } else if (e.key === 'l' || e.key === 'L') {
-        toggleNowPlaying();
-      } else if (!localOnly && e.key === '/') {
-        e.preventDefault();
-        navigate(href.search());
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-}
 
 /** 单独一个组件订阅正在放的封面：换歌时只有它重渲染，不会把整个应用（含几百行的歌单）从根上重渲染一遍 */
 function GlobalTint() {
@@ -84,7 +56,21 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
   const settings = useSyncExternalStore(subscribeSettings, getSettings);
   const mainRef = useRef<HTMLElement>(null);
 
-  useShortcuts();
+  // 手机上没有单独的顶栏：站标、私信、头像放在页面最上面，跟着一起滚走。鸿蒙离线版没有底栏，导航在这一条里，照旧固定
+  const flowing = useMedia('(max-width: 860px)') && !localOnly;
+
+  // 系统返回（安卓返回键调 window.__qwqBack）+ iPhone 主屏幕 App 的左边缘返回手势
+  useEffect(() => installEdgeBack(), []);
+  useEffect(() => installShortcuts(), []);
+  useEffect(() => watchThemeColor(), []);
+  // 离开页首后，状态栏底下才浮出一层渐隐（refresh.css）
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const mark = () => main.parentElement?.toggleAttribute('data-scrolled', main.scrollTop > 8);
+    main.addEventListener('scroll', mark, { passive: true });
+    return () => main.removeEventListener('scroll', mark);
+  }, []);
   useSwipeNav(mainRef, route.path, !localOnly);
 
   useEffect(() => {
@@ -98,14 +84,15 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
   // 用 layout effect：要在视图过渡拍新快照之前滚好
   useLayoutEffect(() => {
     mainRef.current?.scrollTo(0, route.scrollY);
-    uiStore.set({ nowPlaying: false, queue: false, listen: false, menu: null });
+    uiStore.set({ nowPlaying: false, queue: false, listen: false, menu: null, login: false, playlist: null, importing: false, share: null });
   }, [route.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="app">
       <GlobalTint />
-      <Sidebar />
+      {!flowing && <Sidebar />}
       <main className="main" ref={mainRef}>
+        {flowing && <Sidebar />}
         {children}
       </main>
       {!localOnly && <TabBar />}

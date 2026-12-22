@@ -26,7 +26,13 @@ const MAX_SPEED = 14;
  * 把手聚焦时也能用上下方向键一格一格挪。顺序只在这里改，「完成」时由外面统一提交
  */
 export function ReorderList({ tracks, onChange }: { tracks: Track[]; onChange: (next: Track[]) => void }) {
-  const [drag, setDrag] = useState<Drag | null>(null);
+  const [drag, renderDrag] = useState<Drag | null>(null);
+  // 手指事件比渲染快：按下马上松开时 state 还是旧的，读它会漏掉这次松手。以 ref 为准，state 只管画
+  const live = useRef<Drag | null>(null);
+  const setDrag = (d: Drag | null) => {
+    live.current = d;
+    renderDrag(d);
+  };
   const [settle, setSettle] = useState<Settle | null>(null);
   const boxRef = useRef<HTMLOListElement>(null);
   const g = useRef({ startY: 0, startScroll: 0, pointerY: 0, rowH: 56, raf: 0, pointer: -1 });
@@ -86,16 +92,23 @@ export function ReorderList({ tracks, onChange }: { tracks: Track[]; onChange: (
     s.raf = requestAnimationFrame(() => autoscroll(i));
   };
   const move = (e: React.PointerEvent) => {
-    if (!drag || e.pointerId !== g.current.pointer) return;
+    if (!live.current || e.pointerId !== g.current.pointer) return;
     g.current.pointerY = e.clientY;
-    update(drag.from);
+    update(live.current.from);
   };
-  const up = (e: React.PointerEvent) => {
-    if (!drag || e.pointerId !== g.current.pointer) return;
+  /** 收尾：停掉自动滚，放下这一行。返回松手前拖到哪了 */
+  const release = (e: React.PointerEvent) => {
+    const d = live.current;
+    if (!d || e.pointerId !== g.current.pointer) return null;
     cancelAnimationFrame(g.current.raf);
     g.current.pointer = -1;
-    const { from, over, dy } = drag;
     setDrag(null);
+    return d;
+  };
+  const up = (e: React.PointerEvent) => {
+    const d = release(e);
+    if (!d) return;
+    const { from, over, dy } = d;
     if (over !== from) onChange(moveItem(tracks, from, over));
     if (motionEnabled()) setSettle({ index: over, offset: dy - (over - from) * g.current.rowH, phase: 'from' });
   };
@@ -141,7 +154,9 @@ export function ReorderList({ tracks, onChange }: { tracks: Track[]; onChange: (
               onPointerDown={(e) => down(i, e)}
               onPointerMove={move}
               onPointerUp={up}
-              onPointerCancel={up}
+              // 来电、系统手势打断的不算数，放回原处
+              onPointerCancel={release}
+              onLostPointerCapture={release}
               onKeyDown={(e) => key(i, e)}
             >
               <Icon name="grip" />

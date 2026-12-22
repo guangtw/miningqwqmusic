@@ -279,14 +279,14 @@ function FriendRow({ f }: { f: FriendSummary }) {
           <span>{sinceText(f.since)}</span>
         </small>
       </span>
-      <a className="btn sm" href={href.chat(f.user.id)} aria-label="私信">
+      <a className="btn sm fold" href={href.chat(f.user.id)} aria-label="私信">
         <Icon name="chat" size={16} /> <span className="btn-label">私信</span>
       </a>
       {inRoom ? (
         <span className="faint small">在房间里</span>
       ) : (
         <button
-          className="btn sm"
+          className="btn sm fold"
           aria-label="一起听"
           onClick={() =>
             void attempt(async () => {

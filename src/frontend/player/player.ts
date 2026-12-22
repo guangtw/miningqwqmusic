@@ -31,6 +31,8 @@ export interface PlayerState {
   duration: number;
   volume: number;
   muted: boolean;
+  /** 上一次听得见的音量：拖到 0 之后点静音键，回到这里 */
+  lastVolume: number;
   mode: PlayMode;
   lyric: TrackLyric | null;
   /** 当前是试听片段 */
@@ -58,6 +60,9 @@ const restoredTrack = saved.queue?.[saved.index ?? -1];
 const restoredPosition = restoredTrack && savedCursor?.id === restoredTrack.id && Number.isFinite(savedCursor.ms)
   ? Math.max(0, Math.min(savedCursor.ms!, restoredTrack.durationMs)) : 0;
 
+// 旧版在空唱机上点「下一首播放」会存下「有歌、但没有当前曲」的队列，打开后放不了：指到第一首
+if (saved.queue?.length && !restoredTrack) saved.index = 0;
+
 export const playerStore = createStore<PlayerState>({
   queue: saved.queue ?? [],
   index: saved.index ?? -1,
@@ -66,7 +71,8 @@ export const playerStore = createStore<PlayerState>({
   position: restoredPosition,
   duration: saved.queue?.[saved.index ?? -1]?.durationMs ?? 0,
   volume: saved.volume ?? 0.8,
-  muted: false,
+  muted: saved.muted ?? false,
+  lastVolume: saved.lastVolume || saved.volume || 0.5,
   mode: saved.mode ?? 'order',
   lyric: null,
   preview: false,
@@ -102,6 +108,7 @@ let fadeId = 0;
 let pausing = false;
 const applyVolume = () => { audio.volume = playerStore.get().volume * gain; };
 applyVolume();
+audio.muted = playerStore.get().muted;
 const audible = () => !audio.paused && !pausing;
 
 /** 把增益渐变到 to；中途被下一次渐变打断时得到 false */
@@ -193,7 +200,8 @@ let loadToken = 0;
 /** 本次加载是否已经因为地址失效重取过一次 */
 let renewedOnce = false;
 let recentPushed = false;
-const history: number[] = [];
+/** 听过的歌（曲目 id），随机播放时「上一首」按它往回走。存 id 不存位置：队列增删之后位置会错开 */
+const history: string[] = [];
 let canAutoAdvance = () => true;
 let intendedPlaying = false;
 let retryNotBefore = 0;
@@ -290,10 +298,11 @@ export const audioSource = () => loaded ? audio.currentSrc || audio.src || null 
 // ---- 持久化 ----
 let lastSaved = get();
 playerStore.subscribe(() => {
-  const { queue, index, volume, mode } = get();
-  if (queue === lastSaved.queue && index === lastSaved.index && volume === lastSaved.volume && mode === lastSaved.mode) return;
+  const { queue, index, volume, muted, lastVolume, mode } = get();
+  if (queue === lastSaved.queue && index === lastSaved.index && volume === lastSaved.volume && muted === lastSaved.muted &&
+    lastVolume === lastSaved.lastVolume && mode === lastSaved.mode) return;
   lastSaved = get();
-  writeJSON(SAVE_KEY, { queue, index, volume, mode });
+  writeJSON(SAVE_KEY, { queue, index, volume, muted, lastVolume, mode });
 });
 
 let persistedAt = 0;
@@ -917,18 +926,31 @@ export async function playTrackById(id: string) {
 export function addNext(track: Track) {
   const { queue } = get();
   const cur = currentTrack();
-  const q = queue.filter((t) => t.id === cur?.id || t.id !== track.id);
-  const at = cur ? q.findIndex((t) => t.id === cur.id) + 1 : 0;
+  // 唱机空着，没有「下一首」可排：直接放上去
+  if (!cur) return playTrack(track);
+  const q = queue.filter((t) => t.id === cur.id || t.id !== track.id);
+  const at = q.findIndex((t) => t.id === cur.id) + 1;
   q.splice(at, 0, track);
-  if (track.id !== cur?.id) upNext.add(track.id);
-  set({ queue: q, index: cur ? at - 1 : get().index });
+  if (track.id !== cur.id) upNext.add(track.id);
+  set({ queue: q, index: at - 1 });
   toast(`《${track.name}》会在下一首播放。`);
   emit('queue');
 }
 
+const remember = () => { const id = currentTrack()?.id; if (id) history.push(id); };
+
+/** 上一首听过、现在还在队列里的那一格 */
+function lastHeard(): number | undefined {
+  while (history.length) {
+    const id = history.pop();
+    const i = get().queue.findIndex((t) => t.id === id);
+    if (i >= 0) return i;
+  }
+}
+
 export function jumpTo(i: number, startAt?: number) {
   if (i !== get().index) leave(i < get().index ? 'back' : 'jump');
-  if (get().index >= 0) history.push(get().index);
+  remember();
   void resolveAndPlay(i, { startAt });
   emit('playback');
 }
@@ -976,7 +998,7 @@ export function next(auto = false) {
     return;
   }
   if (!auto) leave('skip');
-  history.push(index);
+  remember();
   step = { index: nextIndex(index), dir: 1, at: performance.now() };
   void resolveAndPlay(step.index);
   emit('playback');
@@ -989,7 +1011,7 @@ export function prev() {
     seek(0);
     return;
   }
-  const back = mode === 'shuffle' ? history.pop() : undefined;
+  const back = mode === 'shuffle' ? lastHeard() : undefined;
   leave('back');
   step = { index: back ?? (index - 1 + queue.length) % queue.length, dir: -1, at: performance.now() };
   void resolveAndPlay(step.index);
@@ -1094,13 +1116,18 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
   } else if (!r.playing) softPause();
 }
 
-export function setVolume(v: number) {
+/** dragging：还在拖，先出声但不记进 lastVolume，不然一路拖到 0 记下的是最后那一丁点 */
+export function setVolume(v: number, dragging = false) {
+  const volume = Math.max(0, Math.min(1, v));
   audio.muted = false;
-  set({ volume: Math.max(0, Math.min(1, v)), muted: false });
+  set({ volume, muted: false, ...(volume > 0 && !dragging ? { lastVolume: volume } : {}) });
   applyVolume();
 }
 
 export function toggleMute() {
+  const { volume, lastVolume } = get();
+  // 音量拖到了 0：图标也是静音，点一下要能出声。用方向键一格格按到 0 时上一格只有 5%，至少回到听得见的 10%
+  if (volume === 0) return setVolume(Math.max(0.1, lastVolume));
   audio.muted = !audio.muted;
   set({ muted: audio.muted });
 }
@@ -1142,10 +1169,14 @@ function unload(keepSourceChoice = false) {
 export function removeAt(i: number) {
   const { queue, index } = get();
   const q = queue.filter((_, k) => k !== i);
+  if (!q.length) return clearQueue();
+  if (!q.some((t) => t.id === queue[i]?.id)) upNext.delete(queue[i]?.id);
   if (i === index) {
+    // 暂停着删掉当前这首：下一首放上去等着，不要自己响起来
+    const autoplay = isPlaybackIntended();
     unload();
-    set({ queue: q, index: q.length ? Math.min(i, q.length - 1) : -1, playing: false, position: 0 });
-    if (q.length) void resolveAndPlay(Math.min(i, q.length - 1));
+    set({ queue: q, index: Math.min(i, q.length - 1), playing: false, position: 0 });
+    void resolveAndPlay(Math.min(i, q.length - 1), { autoplay });
   } else {
     set({ queue: q, index: i < index ? index - 1 : index });
   }

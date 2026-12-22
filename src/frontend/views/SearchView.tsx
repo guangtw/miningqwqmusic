@@ -286,6 +286,9 @@ export function SearchView({ q, type }: { q: string; type: string }) {
   const [suggest, setSuggest] = useState<string[]>([]);
   const [focus, setFocus] = useState(false);
   const [cursor, setCursor] = useState(-1);
+  // 失焦后晚一点再收联想（要先等点中的那条生效）；这期间又聚焦了就不收
+  const blurTimer = useRef(0);
+  useEffect(() => () => clearTimeout(blurTimer.current), []);
   const inputRef = useRef<HTMLInputElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const lineRef = useRef<HTMLSpanElement>(null);
@@ -307,7 +310,11 @@ export function SearchView({ q, type }: { q: string; type: string }) {
     const t = setTimeout(() => {
       music
         .searchAssist(kw, ctrl.signal)
-        .then((r) => setSuggest(r.suggestions.slice(0, 8)))
+        .then((r) => {
+          // 换了一批联想，原来选中的第几条就不作数了
+          setCursor(-1);
+          setSuggest(r.suggestions.slice(0, 8));
+        })
         .catch(() => undefined);
     }, 200);
     return () => {
@@ -359,7 +366,7 @@ export function SearchView({ q, type }: { q: string; type: string }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          go(cursor >= 0 ? suggest[cursor] : text || assist.data?.defaultKeyword || '');
+          go(suggest[cursor] ?? (text || assist.data?.defaultKeyword || ''));
         }}
         role="search"
         className="search-form"
@@ -374,8 +381,14 @@ export function SearchView({ q, type }: { q: string; type: string }) {
               setText(e.target.value);
               setCursor(-1);
             }}
-            onFocus={() => setFocus(true)}
-            onBlur={() => setTimeout(() => setFocus(false), 120)}
+            onFocus={() => {
+              clearTimeout(blurTimer.current);
+              setFocus(true);
+            }}
+            onBlur={() => {
+              clearTimeout(blurTimer.current);
+              blurTimer.current = window.setTimeout(() => setFocus(false), 120);
+            }}
             onKeyDown={(e) => {
               if (!showSuggest) return;
               if (e.key === 'ArrowDown') setCursor((c) => (c + 1) % suggest.length);
@@ -390,7 +403,7 @@ export function SearchView({ q, type }: { q: string; type: string }) {
             aria-controls="search-suggest"
           />
           {text && (
-            <button type="button" className="icon-btn" aria-label="清空" onClick={() => (setText(''), inputRef.current?.focus())}>
+            <button type="button" className="icon-btn" aria-label="清空" onMouseDown={(e) => e.preventDefault()} onClick={() => (setText(''), inputRef.current?.focus())}>
               <Icon name="close" />
             </button>
           )}

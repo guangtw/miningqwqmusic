@@ -78,7 +78,14 @@ export function NowPlaying() {
   }, [open, immersive, !!track]); // eslint-disable-line react-hooks/exhaustive-deps
   const liked = useStore(libraryStore, (s) => (track ? track.id in s.favorites : false));
   // 歌词 / 唱片内页 / 评论三选一；百科在内页或菜单实际需要时再查询。
-  const [view, setView] = useState<'lyrics' | 'notes' | 'comments'>('lyrics');
+  const [wantedView, setView] = useState<'lyrics' | 'notes' | 'comments'>('lyrics');
+  // 手机上：平时唱机 + 歌名下面只露两行歌词，点唱机或歌词进「全屏歌词」，别的都收起来。
+  // 内页和评论也只在全屏里看：挤在唱机下面会把唱机压扁，正文又滚不到底。
+  // 全屏歌词也占一条历史记录，系统返回先退回唱机
+  const narrow = useMedia('(max-width: 860px)');
+  const [focus, setFocus] = useState(false);
+  const peek = narrow && !focus;
+  const view = peek ? 'lyrics' : wantedView;
   const [commentTotal, setCommentTotal] = useState<number | null>(null);
   const [more, setMore] = useState(false);
   useEffect(() => setCommentTotal(null), [track?.id]);
@@ -93,10 +100,6 @@ export function NowPlaying() {
   const moreRef = useRef<HTMLButtonElement>(null);
   const closeMore = useCallback(() => setMore(false), []);
 
-  // 手机上：平时唱机 + 歌名下面只露两行歌词，点唱机或歌词进「全屏歌词」，别的都收起来。
-  // 全屏歌词也占一条历史记录，系统返回先退回唱机
-  const narrow = useMedia('(max-width: 860px)');
-  const [focus, setFocus] = useState(false);
   const focusLayer = useRef(0);
   // 刚从全屏歌词退回来：唱机和歌名浮上来一下
   const [returning, setReturning] = useState(false);
@@ -107,11 +110,11 @@ export function NowPlaying() {
   }, [returning]);
   const leaveFocus = () => {
     setFocus(false);
-    setView((v) => (v === 'comments' ? 'lyrics' : v));
+    setView('lyrics');
     setReturning(true);
   };
-  // 全屏：手机上只有点唱机下面那两行歌词才进全屏歌词；点「评论」进全屏评论
-  const enterFocus = (next: 'lyrics' | 'comments' = 'lyrics') => {
+  // 全屏：手机上只有点唱机下面那两行歌词才进全屏歌词；点「内页」「评论」进全屏的内页、评论
+  const enterFocus = (next: 'lyrics' | 'notes' | 'comments' = 'lyrics') => {
     if (focus) return;
     setView(next);
     setFocus(true);
@@ -126,7 +129,6 @@ export function NowPlaying() {
     dropLayer(focusLayer.current);
     setFocus(false);
   }, [open]);
-  const peek = narrow && !focus;
 
   // 开头的作词、作曲等署名拆出来，放在歌名下面；歌词里只留唱的部分
   const { credits, lines } = useMemo(() => splitCredits(displayLines(lyric, allowWords)), [lyric, allowWords]);
@@ -363,7 +365,7 @@ export function NowPlaying() {
                     <span className="chip-long">加到</span>歌单
                   </span>
                 </button>
-                <button className={`np-chip ${view === 'notes' ? 'on' : ''}`} aria-pressed={view === 'notes'} onClick={() => setView(view === 'notes' ? 'lyrics' : 'notes')}>
+                <button className={`np-chip ${view === 'notes' ? 'on' : ''}`} aria-pressed={view === 'notes'} onClick={() => (narrow ? enterFocus('notes') : setView(view === 'notes' ? 'lyrics' : 'notes'))}>
                   <Icon name="notes" size={16} />
                   <span>
                     <span className="chip-long">唱片</span>内页

@@ -1,5 +1,5 @@
 import { useBackClose } from '../lib/backstack';
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { coverOf } from '../api';
 import { artistNames, formatTime } from '../lib/format';
 import { usePresence } from '../lib/motion';
@@ -23,9 +23,18 @@ export function QueueDrawer() {
   const close = () => uiStore.set({ queue: false });
   useBackClose(open, close);
 
+  // 打开时把正在放的那首摆到中间。抽屉要到 mounted 那一帧才画出来，等它在了再滚
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const row = list?.children[index];
+    if (!open || !mounted || !list || !row) return;
+    const box = list.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    list.scrollTop += r.top - box.top - (box.height - r.height) / 2;
+  }, [open, mounted]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!open) return;
-    (listRef.current?.children[index] as HTMLElement | undefined)?.scrollIntoView({ block: 'center' });
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

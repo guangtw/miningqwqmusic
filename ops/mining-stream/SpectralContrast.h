@@ -21,13 +21,14 @@ class SpectralContrast {
         {194, 1.25, 1.1}, {301, 2.9, 2.8}, {513, 2.2, .8}
     };
     static constexpr size_t count = sizeof(ranges) / sizeof(Range);
-    struct Gains { double mid = 1, side = 1; };
+    struct Gains { double mid = 1, side = 1, focusSide = 1; };
     struct History {
         double recent = 0, body = 0, mid = 0, side = 0;
         Complex cross{};
         double attack = 0, tail = 0, energy = 0, extra = 0, center = 0;
     };
     std::array<History, count> history_{};
+    std::array<double, n / 2 + 1> sideAmount_{};
     std::array<Complex, n> input_{}, output_{}, spectrum_{};
     std::array<double, n> window_{};
     size_t pos_ = 0;
@@ -84,7 +85,7 @@ class SpectralContrast {
         // Repeated hits should not turn into a permanent EQ boost. Measure
         // the extra spectral energy, then give part back over the phrase.
         const double gm = std::pow(10., direct / 20);
-        const double gs = std::pow(10., (direct + space) / 20);
+        const double gs = std::pow(10., (direct + .3 * space) / 20);
         h.energy += .009 * (power - h.energy);
         h.extra += .009 * (m * (gm * gm - 1) + s * (gs * gs - 1) - h.extra);
         const double trim = 1 / std::sqrt(1 + std::min(.46, .67 * h.extra / (h.energy + floor)));
@@ -131,8 +132,8 @@ class SpectralContrast {
             const double coherence = std::norm(v.cross) / (v.mid * v.side + 1e-12);
             const double diffuse = ramp((.93 - coherence) / .55)
                                  * ramp((v.mid / (v.mid + v.side + .003) - .2) / .35);
-            gains[b].mid *= std::pow(10., midDb[b] / 20);
-            gains[b].side *= std::pow(10., sideDb[b] * diffuse / 20);
+            gains[b].mid *= std::pow(10., .3 * midDb[b] / 20);
+            gains[b].focusSide = std::pow(10., .75 * sideDb[b] * diffuse / 20);
         }
     }
 
@@ -157,7 +158,19 @@ class SpectralContrast {
             const double gs = gains[b].side + t * (gains[b + 1].side - gains[b].side);
             const size_t mirror = (n - k) % n;
             const auto a = spectrum_[k], z = std::conj(spectrum_[mirror]);
-            const auto m = (a + z) * (.5 * gm), is = (a - z) * (.5 * gs);
+            // A wide band can contain both an anchored instrument and a
+            // diffuse bed. Duck only bins where side power dominates.
+            const double pm = std::norm(a + z), ps = std::norm(a - z);
+            // Smooth at the 256-sample hop (~21 ms time constant).
+            const double target = ramp((ps / (pm + ps + .012) - .5) / .4);
+            auto& amount = sideAmount_[k];
+            amount += .22 * (target - amount);
+            const double focus = gains[b].focusSide + t * (gains[b + 1].focusSide - gains[b].focusSide);
+            const auto m = (a + z) * (.5 * gm);
+            // Leave bass and the top octave out of the extra width path.
+            const double hz = k * (48000. / n);
+            const double width = 1 + .21 * ramp((hz - 150) / 225) * (1 - ramp((hz - 5200) / 3500));
+            const auto is = (a - z) * (.5 * gs * (1 + amount * (width * focus - 1)));
             spectrum_[k] = m + is;
             spectrum_[mirror] = std::conj(m - is);
         }

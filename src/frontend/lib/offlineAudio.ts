@@ -219,7 +219,7 @@ async function orderCacheWrite(trackId: string, update: () => Promise<void>) {
 // current online grant before sending the recording to the render queue again.
 // A matching source MD5 alone cannot distinguish the previous cloud mix.
 // Keep the session transport version independent of the audible rendition.
-const miningCopiesKey = 'mining.completed-cache.inear-v3';
+const miningCopiesKey = 'mining.completed-cache.inear-v4';
 type Copy = { id: string; track: string; input: string; output: string; until: number };
 const miningCopies = (): Copy[] => {
   const items = readJSON<Copy[]>(miningCopiesKey, []);

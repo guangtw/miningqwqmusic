@@ -62,7 +62,7 @@ class StreamEq {
     double flatness = 0, voiceBody = 0, midEdge = 0, sideHistory = 0, sideColor = 0;
     // Production uses -ffast-math, which can fold isnan() to false.
     bool newPhrase = true;
-    Filter lowBand, lowPass, centerVoiceBand, sideVoiceBand, highPass, bass, presence, sub, warmth, air;
+    Filter lowBand, lowPass, centerVoiceBand, sideVoiceBand, highPass, bass, presence, sub, bodyMid, bodySide, air;
     double lowEnergy = 0, fullEnergy = 0, voiceEnergy = 0, sideEnergy = 0, highEnergy = 0;
     double fast = 0, low = 0, full = 0, voice = 0, sideVoice = 0, high = 0, bassDb = 0, voiceDb = 0, subDb = 0;
     int contourFrames = 0;
@@ -162,7 +162,8 @@ class StreamEq {
 public:
     enum class Profile { Frozen, InEar };
     explicit StreamEq(Profile profile = Profile::Frozen) : inEar_(profile == Profile::InEar) {
-        warmth.tune(285, .83, -.50);
+        bodyMid.tune(230, .78, .95);
+        bodySide.tune(230, .78, .95);
         air.tune(10900, .7, .63, true);
         lowBand.detector(2 * M_PI * 77 / 48000, .85, 0);
         lowPass.detector(2 * M_PI * 150 / 48000, .7071, 1);
@@ -230,8 +231,14 @@ public:
             contourFrames = 0;
             lowEnergy = fullEnergy = voiceEnergy = sideEnergy = highEnergy = 0;
         }
-        center = inEar_ ? air.sample(presence.sample(warmth.sample(bass.sample(sub.sample(center)))))
+        center = inEar_ ? air.sample(presence.sample(bass.sample(sub.sample(center))))
                         : presence.sample(bass.sample(center));
+    }
+    // After the dry/wet blend, use identical curves and independent state.
+    // This adds body without moving a panned note or boosting only the lead.
+    void applyBody(double &mid, double &side) {
+        mid = bodyMid.sample(mid);
+        side = bodySide.sample(side);
     }
     void process(float *stereo, size_t frames) {
         for (size_t i = 0; i < frames; ++i) {

@@ -17,7 +17,7 @@ class VocalBlend {
     VoiceMask estimator_;
     VoiceMask::Power mask_{};
     int pos_ = 0;
-    double active_ = 0, exposure_ = 0, harsh_ = 0, width_ = 0;
+    double active_ = 0, exposure_ = 0, harsh_ = 0;
     double level_ = 0, extra_ = 0, dry_ = 0, ahead_ = 0;
 
     static double ramp(double t) {
@@ -38,7 +38,7 @@ class VocalBlend {
             s[VoiceMask::group(k)] += .25 * std::norm(a - b);
         }
         const auto estimate = estimator_.infer(m, s);
-        double voice = 0, bed = 0, side = 0, treble = 0, otherHigh = 0, body = 0, peak = 0;
+        double voice = 0, bed = 0, treble = 0, otherHigh = 0, body = 0, peak = 0;
         int peaks = 0;
         for (int k = 0; k < VoiceMask::groups; ++k) {
             const double power = m[k] + s[k];
@@ -47,7 +47,6 @@ class VocalBlend {
             if (k >= 6 && k < 192) {
                 voice += m[k] * p;
                 bed += power - m[k] * p;
-                side += s[k];
                 peak = std::max(peak, power);
                 if (k < 110)
                     body += m[k];
@@ -69,10 +68,8 @@ class VocalBlend {
         const double hiss = ramp((treble / (body + 4) - .055) / .35);
         harsh_ += (hiss > harsh_ ? .48 : .14) * (hiss - harsh_);
         const double contour = exposure_ * (1 - .54 * harsh_);
-        const double lift = active_ * (gain(7.95 + 1.95 * width_ + quiet + .6 * bed / (voice + bed + .1)) - 1);
-        const double spread = 1 - ramp((side / (bed + .01) - .08) / .26);
-        width_ += .04 * (spread - width_);
-        const double widen = active_ * (gain(2.72 + 3.6 * width_) - 1);
+        // Keep the original side spectrum independent of vocal confidence.
+        const double lift = active_ * (gain(2.) - 1);
 
         // Add only a smooth, phase-aligned vocal estimate. Leave the dry
         // mix in place; avoid lifting exposed upper harmonics twice.
@@ -91,14 +88,13 @@ class VocalBlend {
             const double vocal = ramp((p - .075) / .92) * ramp((hz - 80) / 105) * (1 - ramp((hz - 17000) / 4800));
             const double gm =
                 1 + lift * (vocal * std::max(0., 1 - soften - deEss) + .19 * (1 - ramp((hz - 75) / 115)));
-            const double gs = 1 + (widen + .60 * lift * vocal) * ramp((hz - 108) / 180);
             const int mirror = (n - k) % n;
             const auto a = fftData_[k], b = std::conj(fftData_[mirror]);
             const auto mid = (a + b) * .5, is = (a - b) * .5;
             total += std::norm(mid) + std::norm(is);
-            added += std::norm(mid) * (gm * gm - 1) + std::norm(is) * (gs * gs - 1);
-            fftData_[k] = mid * gm + is * gs;
-            fftData_[mirror] = std::conj(mid * gm - is * gs);
+            added += std::norm(mid) * (gm * gm - 1);
+            fftData_[k] = mid * gm + is;
+            fftData_[mirror] = std::conj(mid * gm - is);
         }
         level_ += .034 * (total - level_);
         extra_ += .034 * (added - extra_);

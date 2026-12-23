@@ -115,7 +115,13 @@ public:
             double side = s + .14 * cross + width * surround;
             side += .27 * lower_.gain * sl + .075 * upper_.gain * sh;
             eq.apply(center, side, m, s);
-            side += .78 * room;
+            side += .22 * room;
+            // Anchor the image to the latency-aligned signal. Keep the main
+            // width contribution independent of center activity.
+            constexpr double mix = .35;
+            center = m + mix * (center - m);
+            side = s + mix * (side - s) + .04 * (sl + sh);
+            eq.applyBody(center, side);
             contrast_.process(center, side);
             left = static_cast<float>(.74 * (center + side));
             right = static_cast<float>(.74 * (center - side));

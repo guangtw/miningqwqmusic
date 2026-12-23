@@ -105,6 +105,10 @@ it.each([
   mockSession();
   const player = await start('mining', true);
   expect(audio().src).toBe(sessionUrl('101').replace('.flac', suffix));
+  const snapshot = player.playbackSnapshot().join(' ');
+  expect(snapshot).toContain(suffix === '.wav' ? 'WAV' : 'FLAC');
+  expect(snapshot).toContain('调音版本未确认');
+  expect(snapshot).not.toContain('session-');
   expect(player.playerStore.get().mining).toBe('ready');
   expect(sources.original).not.toHaveBeenCalled();
 });
@@ -125,6 +129,7 @@ it('tries the same completed FLAC if iOS rejects the finite wave without droppin
   audio().dispatchEvent(new Event('loadedmetadata'));
   await settle();
   expect(audio().paused).toBe(false);
+  expect(player.playbackSnapshot().join(' ')).toContain('FLAC');
   expect(sources.mining).toHaveBeenCalledTimes(1);
   expect(sources.original).not.toHaveBeenCalled();
 });
@@ -449,4 +454,36 @@ it('accepts a native lock-screen rewind during cold Mining without reloading the
   expect(player.audioTime()).toBe(0);
   expect(audio().paused).toBe(false);
   expect(sources.mining).toHaveBeenCalledTimes(1);
+});
+
+it('reports the observed read-only iOS volume without changing it or exporting a URL', async () => {
+  vi.stubGlobal('navigator', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5, onLine: true });
+  vi.stubGlobal('Audio', class extends FakeAudio {
+    constructor() {
+      super();
+      Object.defineProperty(this, 'volume', { get: () => 1, set: () => {} });
+    }
+  });
+  const player = await start('original', false);
+  audio().src = 'https://example.invalid/private.flac?token=secret';
+  const text = player.playbackSnapshot().join(' ');
+  expect(text).toContain('设定 80% · 播放器读数 100%');
+  expect(text).toContain('网页音量不可调');
+  expect(text).not.toMatch(/secret|private|example|101/);
+  expect(audio().volume).toBe(1);
+});
+
+it('distinguishes a Harmony web element and the server profile from the cache revision', async () => {
+  vi.stubGlobal('recordStoreMedia', {});
+  vi.stubGlobal('miningUsesWebAudioElement', true);
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id), miningProfile: 'inear-v4' }));
+  const player = await start('mining', true);
+  const text = player.playbackSnapshot().join(' ');
+  expect(text).toContain('鸿蒙客户端 · 网页音频');
+  expect(text).toContain('48 kHz / 24 bit · inear-v4');
+  expect(text).toContain('客户端成品索引 inear-v4');
+  expect(text).toContain('-1.94 dB');
+  expect(text).not.toContain('session-');
 });

@@ -3,7 +3,8 @@ import { canUseWordTiming } from '../lib/lrc';
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
-import { api, legacyHarmonyTransport, miningAvailable, mobilePlayback } from '../config/site';
+import { MINING_PROFILE } from '@/src/lib/mining-profile';
+import { api, harmonyMedia, legacyHarmonyTransport, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
 import {
@@ -95,7 +96,8 @@ audio.volume = 0.5;
 // decoder at the user's volume, without waiting for a WebView timer to unmute it.
 const client = detectVisitor().inClient;
 const androidClient = client === 'android';
-const canFade = !androidClient && audio.volume === 0.5;
+const volumeWritable = audio.volume === 0.5;
+const canFade = !androidClient && volumeWritable;
 
 // ---- 淡入淡出 ----
 // 只动 audio.volume：播放地址在第三方 CDN 上、不保证带 CORS，接 Web Audio 增益节点会被浏览器静音
@@ -294,6 +296,53 @@ export const audioDuration = () => loaded?.cloudSource?.durationMs ?? (loaded &&
 export const isAudioPlaying = audible;
 /** 当前播放地址，供音质菜单判断是否已切到播放源。 */
 export const audioSource = () => loaded ? audio.currentSrc || audio.src || null : null;
+
+// Build a local, allow-listed snapshot. Never return a URL, session token,
+// track identifier or raw bridge value, even when source resolution fails.
+export function playbackSnapshot(): string[] {
+  const harmony = harmonyMedia();
+  const shell = 'recordStoreMedia' in window || 'miningArkPcm' in window;
+  const route = client === 'windows' ? 'Windows · WebView2'
+    : client === 'android' ? 'Android 客户端'
+    : isIOS() ? 'iOS · 网页音频'
+    : shell && 'miningUsesWebAudioElement' in window ? '鸿蒙客户端 · 网页音频'
+    : shell ? '鸿蒙客户端 · 解码路径未确认'
+    : harmony ? '鸿蒙浏览器' : '浏览器';
+  const state = get();
+  const rows = [route];
+  if (!loaded) return [...rows, state.loading ? '正在加载音频' : '还没有载入音频'];
+  const { local, cloudSource, mining } = loaded;
+  const source = local ? (local.kind === 'cache' ? '本机缓存' : '本机下载') : '在线';
+  const quality = mining ? 'Mining 声场'
+    : state.level && PLAY_QUALITY_LEVELS.includes(state.level) ? getPlayQualityLabel(state.level) : '原声档位未知';
+  const status = audio.paused ? '已暂停' : audio.readyState < 3 ? '缓冲中' : '播放中';
+  rows.push([source, quality, state.preview && '试听片段', status].filter(Boolean).join(' · '));
+
+  if (state.resolvedVia === 'primary') rows.push('原平台音源');
+  if (state.resolvedVia === 'unblock') rows.push('其他音源');
+  if (state.catalogFileMatch) rows.push('与曲库文件匹配');
+
+  const path = (audioSource() || '').split(/[?#]/, 1)[0];
+  const format = local?.mime === 'audio/flac' || /\.flac$/i.test(path) ? 'FLAC'
+    : local?.mime === 'audio/wav' || /\.wav$/i.test(path) ? 'WAV' : '';
+  const session = cloudSource?.renderVersion === 'mining-session-flac-v1';
+  if (session) {
+    const profile = cloudSource.miningProfile === MINING_PROFILE ? MINING_PROFILE : '调音版本未确认';
+    rows.push([format, '48 kHz / 24 bit', profile].filter(Boolean).join(' · '));
+  } else if (local?.rendition === 'mining') {
+    rows.push([format, '文件调音版本未知'].filter(Boolean).join(' · '));
+  } else if (format) rows.push(format);
+  if (mining) rows.push('客户端成品索引 ' + MINING_PROFILE);
+
+  const actual = audio.volume;
+  const requested = Math.round(state.volume * 100);
+  const gainDb = actual > 0 ? (20 * Math.log10(actual)).toFixed(2) + ' dB' : '静音';
+  const reading = audio.muted ? '已静音' : Math.round(actual * 100) + '%（' + gainDb + '）';
+  rows.push('设定 ' + requested + '% · 播放器读数 ' + reading);
+  if (!volumeWritable) rows.push('网页音量不可调，请使用设备音量键。');
+  else if (gain !== 1) rows.push('当前含淡入淡出增益，请在稳定播放时刷新。');
+  return rows;
+}
 
 // ---- 持久化 ----
 let lastSaved = get();

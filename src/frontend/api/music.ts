@@ -36,6 +36,7 @@ interface MiningSource extends Pick<PlaySource, 'resolvedVia' | 'catalogFileMatc
   sampleRate: number;
   durationMs: number;
   renderVersion: string;
+  miningProfile?: string;
   growing?: boolean;
   seekPreparation?: boolean;
   bufferPreparation?: boolean;

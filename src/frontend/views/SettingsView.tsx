@@ -9,7 +9,7 @@ import { OfflineCacheField } from '../components/OfflineCacheField';
 import { QualityPicker } from '../components/QualityPicker';
 import { choiceOf, pickChoice } from '../components/QualityMenu';
 import { SoundStatus } from '../components/SoundControls';
-import { playerStore } from '../player/player';
+import { playbackSnapshot, playerStore } from '../player/player';
 import { authStore } from '../lib/account';
 import { isNativeClient } from '../lib/clientDownloads';
 import { ClientUpdateSetting } from '../components/ClientUpdateNotice';
@@ -73,6 +73,7 @@ export function SettingsPanel() {
                   <SoundStatus />
                 </div>
                 <p className="help">切换音质后从当前位置继续。Mining 声场和智能均衡由服务器一并处理。</p>
+                <PlaybackInfo />
               </div>
             </div>
             <SourceField />
@@ -138,6 +139,38 @@ export function SettingsPanel() {
         </dl>
       </section>
     </>
+  );
+}
+
+function PlaybackInfo() {
+  const [rows, setRows] = useState<string[]>([]);
+  const [notice, setNotice] = useState('');
+  const refresh = () => {
+    setRows(playbackSnapshot());
+    setNotice('');
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(rows.join('\n'));
+      setNotice('已复制');
+    } catch {
+      setNotice('请手动选择上面的文字复制');
+    }
+  };
+  return (
+    <details className="playback-info help" onToggle={event => {
+      if (event.currentTarget.open) refresh();
+      else setRows([]);
+    }}>
+      <summary>查看播放信息</summary>
+      <div className="playback-readings">{rows.join('\n')}</div>
+      <div className="field-inline">
+        <button type="button" className="link" onClick={refresh}>刷新读数</button>
+        <button type="button" className="link" onClick={copy} disabled={!rows.length}>复制播放信息</button>
+        <span role="status">{notice}</span>
+      </div>
+      <p>换歌或调整音量后，请等播放稳定再刷新。读数只反映播放器，无法测量耳机响度或蓝牙编码。</p>
+    </details>
   );
 }
 

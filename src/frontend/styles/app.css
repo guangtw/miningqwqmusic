@@ -8333,6 +8333,18 @@ html {
     font-size: 16px;
   }
 }
+.playback-info summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+.playback-readings {
+  margin-top: 10px;
+  white-space: pre-line;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
 .help .link {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);

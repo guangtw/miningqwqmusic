@@ -1,3 +1,4 @@
+import { MINING_PROFILE } from "@/src/lib/mining-profile";
 import { createHash, randomBytes } from "node:crypto";
 import { open, unlink, statfs, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -442,6 +443,7 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
       sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, seekPreparation: true,
       bufferPreparation: !job.done && !job.buffer.ready(job.frames, Date.now()), renderVersion: "mining-session-flac-v1",
       ...current.recording,
+      miningProfile: MINING_PROFILE,
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
   } catch (error) {
     const cause = current.job?.controller.signal.reason ?? error;

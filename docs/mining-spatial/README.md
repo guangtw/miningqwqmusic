@@ -1,6 +1,6 @@
 # 给 Claude 的 Mining 自研音质交接
 
-本文记录冻结算法和早期本机处理的验收历史。当前播放器、离线渲染入口与素材授权要求见[云端 Mining 声场](cloud-render.md)。
+本文记录冻结算法和早期本机处理的验收历史。当前播放器、离线渲染入口与素材授权要求见[云端 Mining 声场](cloud-render.md)。新版数据和局限见 [v5 声学验证](acoustics-v5.md)，本地盲听和复现见 [Codex 与 3090 交接](../../ops/mining-lab/README.md)。
 
 以 `05f866a48ea42aa3e201ff9406baa4c96fd1d87d`（舞台 #37）为底。这个交接提供试听冻结源码、哈希和本地验收入口。前端命名、样式、交互及播放集成由 Claude 完成。
 

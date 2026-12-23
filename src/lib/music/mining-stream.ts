@@ -33,9 +33,12 @@ export async function renderSeekPcm(source: PcmSource, frames: number, signal: A
   save: (bytes: Buffer) => Promise<void>) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
+  stop.throwIfAborted();
+  // A seek may already be gone. Acquire its iterator before starting a worker.
+  const pcm = Readable.from(source(stop));
   const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)], stop);
   let rendered = 0;
-  const tasks = [stage.closed, pipeline(Readable.from(source(stop)), async function* (chunks) {
+  const tasks = [stage.closed, pipeline(pcm, async function* (chunks) {
     for await (const chunk of chunks) {
       const release = await acquire(Math.floor(rendered / 6));
       try { yield chunk; } finally { release(); }
@@ -58,6 +61,8 @@ export async function renderStream(input: Response, frames: number, signal: Abor
     await input.body?.cancel();
     throw Error("Recording unavailable");
   }
+  // fromWeb can throw synchronously for an already locked response body.
+  const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);
   // The codec only sees the response body from the authorized resolver.
   const opts = ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1"];
   const decoder = launch(ffmpeg, [...opts, "-protocol_whitelist", "pipe", "-format_whitelist", "mp3,flac,wav,mov,aac,ogg",
@@ -84,7 +89,6 @@ export async function renderStream(input: Response, frames: number, signal: Abor
   });
   if (stop.aborted) stopEncoder();
   else stop.addEventListener("abort", stopEncoder, { once: true });
-  const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);
   let inputBytes = 0;
 
   const inputDigest = createHash("md5");

@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { renderStream } from "@/src/lib/music/mining-stream";
+import { renderSeekPcm, renderStream } from "@/src/lib/music/mining-stream";
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn }));
@@ -45,13 +45,17 @@ afterEach(() => {
   workers = [];
   spawn.mockReset();
 });
-function start(stuck: boolean) {
-  const stop = new AbortController();
+function mockWorkers(stuck: boolean) {
   spawn.mockImplementation((_command: string, args: string[], options: { signal: AbortSignal }) => {
     const worker = new Worker(options.signal, args.includes("-compression_level"), stuck);
     workers.push(worker);
     return worker;
   });
+}
+
+function start(stuck: boolean) {
+  mockWorkers(stuck);
+  const stop = new AbortController();
   const output: Buffer[] = [];
   const render = renderStream(new Response("audio"), 48000, stop.signal,
     async chunk => { output.push(chunk); }, async () => () => {});
@@ -59,6 +63,26 @@ function start(stuck: boolean) {
   const [decoder, encoder, stage] = workers;
   return { stop, render, encoder, stage, decoder, output };
 }
+
+it("rejects an already locked input before starting any processes", async () => {
+  mockWorkers(false);
+  const response = new Response("audio");
+  const reader = response.body!.getReader();
+  try {
+    await expect(renderStream(response, 48000, new AbortController().signal, async () => {},
+      async () => () => {})).rejects.toThrow();
+    expect(workers).toHaveLength(0);
+  } finally {
+    reader.releaseLock();
+  }
+});
+
+it("cleans up the PCM worker when the input factory throws immediately", async () => {
+  mockWorkers(false);
+  await expect(renderSeekPcm(() => { throw Error("PCM already gone"); }, 48000,
+    new AbortController().signal, async () => () => {}, async () => {})).rejects.toThrow("PCM already gone");
+  expect(workers).toHaveLength(0);
+});
 
 it("closes the manually fed encoder input on cancellation", async () => {
   const { stop, encoder, render } = start(false);

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { addAbortSignal, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 const ffmpeg = process.env.MINING_FFMPEG || (existsSync("/usr/local/libexec/mining-cloud/ffmpeg")
@@ -69,6 +69,21 @@ export async function renderStream(input: Response, frames: number, signal: Abor
     "-map_metadata", "-1", "-threads", "1", "-compression_level", "8", "-max_prediction_order", "12", "-lpc_type", "cholesky", "-lpc_passes", "1",
     "-metadata_header_padding", "0", "-flush_packets", "1", "-f", "flac", "pipe:1"], stop);
   encoder.child.stdin.on("error", () => {}); // The child completion and pending writes report codec failures.
+  // This input is written by hand, unlike the decoder's abortable pipeline.
+  // FFmpeg can remain blocked reading PCM after catching SIGTERM. Only 'close'
+  // confirms exit; ChildProcess.killed means a signal was sent.
+  let reap: NodeJS.Timeout | undefined;
+  const stopEncoder = () => {
+    encoder.child.stdin.destroy();
+    reap = setTimeout(() => encoder.child.kill("SIGKILL"), 1500);
+    reap.unref();
+  };
+  encoder.child.once("close", () => {
+    stop.removeEventListener("abort", stopEncoder);
+    clearTimeout(reap);
+  });
+  if (stop.aborted) stopEncoder();
+  else stop.addEventListener("abort", stopEncoder, { once: true });
   const source = Readable.fromWeb(input.body as Parameters<typeof Readable.fromWeb>[0]);
   let inputBytes = 0;
 
@@ -86,7 +101,8 @@ export async function renderStream(input: Response, frames: number, signal: Abor
       for await (const chunk of decoder.child.stdout) await decoded.write(chunk);
       decoded.finish();
     })()] : []),
-    renderSeekPcm(decoded ? decoded.read : () => decoder.child.stdout, frames, stop, acquire, async bytes => {
+    // An upstream read may be waiting when the PCM stage itself fails.
+    renderSeekPcm(decoded ? decoded.read : active => addAbortSignal(active, decoder.child.stdout), frames, stop, acquire, async bytes => {
       if (savePcm) await savePcm(bytes);
       await new Promise<void>((resolve, reject) =>
         encoder.child.stdin.write(bytes, error => error ? reject(error) : resolve()));

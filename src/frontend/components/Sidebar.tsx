@@ -38,16 +38,26 @@ function useLoginHint(show: boolean) {
   return [on, () => setOn(false)] as const;
 }
 
-/** 收起 / 展开侧栏。版面一步到位，再让内容和播放台从原来的位置滑过去，途中不反复重排 */
+/**
+ * 收起 / 展开侧栏。版面一步到位，内容再从原来的位置滑过去，途中不反复重排。
+ * 播放台会跟着变宽变窄，只平移的话右边会先冲出去再回来，所以左边和宽度一起走，里面的按键始终在它的正中
+ */
 function toggleSide() {
-  const moved = ['.main', '.player'].map((s) => document.querySelector<HTMLElement>(s)).filter((el): el is HTMLElement => !!el);
-  const before = moved.map((el) => el.getBoundingClientRect().left);
+  const main = document.querySelector<HTMLElement>('.main');
+  const bar = document.querySelector<HTMLElement>('.player');
+  const mainLeft = main?.getBoundingClientRect().left ?? 0;
+  const from = bar?.getBoundingClientRect();
   flushSync(() => updateSettings({ side: getSettings().side === 'folded' ? 'open' : 'folded' }));
   if (!motionEnabled()) return;
-  moved.forEach((el, i) => {
-    const dx = before[i] - el.getBoundingClientRect().left;
-    if (dx) el.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 560, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
-  });
+  const timing: KeyframeAnimationOptions = { duration: 560, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' };
+  const dx = main ? mainLeft - main.getBoundingClientRect().left : 0;
+  if (dx) main?.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], timing);
+  const to = bar?.getBoundingClientRect();
+  if (!bar || !from || !to || (from.left === to.left && from.width === to.width)) return;
+  const at = (r: DOMRect): Keyframe => ({ left: `${r.left}px`, width: `${r.width}px`, right: 'auto', maxWidth: 'none', marginLeft: '0px', marginRight: '0px' });
+  // 连着点两下时从眼前的位置接着走，不和上一段叠在一起
+  bar.getAnimations().forEach((a) => a.id === 'side' && a.cancel());
+  bar.animate([at(from), at(to)], { ...timing, id: 'side' });
 }
 
 const SECTION_ALIAS: Record<string, string> = { mine: 'library', friends: 'inbox', chat: 'inbox', help: 'settings', download: 'settings' };

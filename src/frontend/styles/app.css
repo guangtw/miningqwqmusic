@@ -3360,8 +3360,8 @@ html[data-immersive] .nowplaying.open ~ * {
   .mini-progress {
     display: block;
     position: absolute;
-    left: 20px;
-    right: 20px;
+    left: 34px;
+    right: 34px;
     bottom: 0;
     height: 2px;
     border-radius: 2px;
@@ -4815,6 +4815,7 @@ html[data-immersive] .nowplaying.open ~ * {
 }
 .people {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   max-width: 720px;
 }
@@ -4827,8 +4828,10 @@ html[data-immersive] .nowplaying.open ~ * {
   border-radius: 14px;
   transition: background 0.2s;
 }
-.person:hover {
-  background: var(--surface);
+@media (hover: hover) {
+  .person:hover {
+    background: var(--surface);
+  }
 }
 .person-text {
   flex: 1;
@@ -5596,10 +5599,9 @@ html {
   }
 }
 
-/* 中等宽度（小笔记本、分屏）：中间一排按钮变多了，给它定宽，两边让一让；收藏挪到正在播放页里点 */
+/* 中等宽度（小笔记本、分屏）：两边让一让；收藏挪到正在播放页里点 */
 @media (min-width: 861px) and (max-width: 1180px) {
   .player {
-    grid-template-columns: minmax(0, 1fr) 332px minmax(0, 0.5fr);
     gap: 12px;
   }
   .player .np .heart {
@@ -5758,6 +5760,11 @@ html {
 
 /* 聊天页：一栏，左对齐，和好友页同宽 */
 .page.chat-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: none;
+  padding-inline: max(var(--gutter), calc((100% - 1480px) / 2 + var(--gutter)));
   padding-bottom: 0;
 }
 .chat-head,
@@ -5767,12 +5774,23 @@ html {
   max-width: 720px;
 }
 .chat-head {
-  position: sticky;
-  top: -36px;
-  z-index: 3;
-  margin-top: -36px;
-  padding: 36px 0 22px;
-  background: linear-gradient(var(--bg) 78%, color-mix(in srgb, var(--bg) 0%, transparent));
+  position: relative;
+  flex: none;
+  width: 100%;
+  padding-bottom: 16px;
+}
+/* 消息这一段：铺到页面两边（滚动条贴着边），上下两头淡出去 */
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  margin-inline: calc(max(var(--gutter), (100% - 1480px) / 2 + var(--gutter)) * -1);
+  padding: 22px max(var(--gutter), calc((100% - 1480px) / 2 + var(--gutter)));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  -webkit-mask: linear-gradient(transparent, #000 26px, #000 calc(100% - 24px), transparent);
+  mask: linear-gradient(transparent, #000 26px, #000 calc(100% - 24px), transparent);
 }
 .chat-back {
   display: inline-flex;
@@ -5828,7 +5846,7 @@ html {
 .chat-log {
   display: flex;
   flex-direction: column;
-  min-height: 42vh;
+  min-height: 100%;
 }
 .chat-older {
   height: 44px;
@@ -5962,7 +5980,7 @@ html {
 }
 .chat-fresh {
   position: sticky;
-  bottom: calc(var(--deck-clear) + 92px);
+  bottom: 10px;
   z-index: 2;
   align-self: center;
   display: inline-flex;
@@ -5985,12 +6003,9 @@ html {
 
 /* 输入框：贴在播放台上面，往上渐隐盖住滚上来的消息 */
 .chat-compose {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
-  margin-top: 14px;
-  padding: 22px 0 var(--deck-clear);
-  background: linear-gradient(color-mix(in srgb, var(--bg) 0%, transparent), var(--bg) 22px);
+  flex: none;
+  width: 100%;
+  padding: 6px 0 calc(var(--edge-bottom) + var(--deck-h) + 16px);
 }
 .chat-quota {
   display: flex;
@@ -6090,10 +6105,14 @@ html {
 }
 
 @media (max-width: 860px) {
+  .page.chat-page {
+    padding-top: calc(var(--safe-top) + 12px);
+  }
   .chat-head {
-    top: -18px;
-    margin-top: -18px;
-    padding: 18px 0 16px;
+    padding-bottom: 10px;
+  }
+  .chat-compose {
+    padding-bottom: var(--deck-clear);
   }
   .chat-who {
     gap: 12px;
@@ -6715,7 +6734,6 @@ html {
 }
 .mcard:not(.still):hover {
   transform: translateY(-2px);
-  border-color: var(--line-strong);
   box-shadow: var(--shadow-2);
 }
 .mcard:not(.still):active {
@@ -7014,16 +7032,17 @@ html {
   }
 }
 
-/* 聊天页头右边的「一起听」（.chat-head 本身是 sticky，可以当定位参照） */
-.chat-listen {
+/* 聊天页头右边的「一起听」，和头像上下居中 */
+.btn.chat-listen {
   position: absolute;
   right: 0;
-  bottom: 31px;
+  bottom: 24px;
   height: 36px;
   padding: 0 14px;
 }
 @media (max-width: 480px) {
-  .chat-listen {
+  .btn.chat-listen {
+    bottom: 18px;
     width: 36px;
     padding: 0;
   }

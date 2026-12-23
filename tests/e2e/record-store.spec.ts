@@ -1224,3 +1224,48 @@ test('the desktop sidebar folds to icons only when asked, and remembers it', asy
   await expect.poll(width).toBe(232);
   expect(state.errors).toEqual([]);
 });
+
+test('the desktop player bar stays centred and lines up with the page at every window width', async ({ page }) => {
+  test.skip(test.info().project.name === 'chromium-mobile', '手机上是底栏，不是这一条');
+  const state = await backend(page);
+  await page.goto('/#/playlist/p1');
+  await page.getByRole('button', { name: '放上唱机' }).first().click();
+  // 播放键离底栏正中多远，底栏正中离正文正中多远，左右两边比正文各宽出多少
+  const measure = (np: boolean) =>
+    page.evaluate((np) => {
+      const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+      const bar = box('.player');
+      const play = box('.player .play-btn');
+      const body = document.querySelector(np ? '.np-body' : '.main .page')!;
+      const pad = getComputedStyle(body);
+      const left = body.getBoundingClientRect().left + parseFloat(pad.paddingLeft);
+      const right = body.getBoundingClientRect().right - parseFloat(pad.paddingRight);
+      return { play: (play.left + play.right - bar.left - bar.right) / 2, centre: (bar.left + bar.right - left - right) / 2, over: left - bar.left, width: bar.width };
+    }, np);
+  const near = async (np: boolean, wide: boolean) => {
+    await expect.poll(async () => Math.abs((await measure(np)).centre)).toBeLessThanOrEqual(1);
+    const at = await measure(np);
+    expect(Math.abs(at.play)).toBeLessThanOrEqual(1);
+    expect(at.over).toBeGreaterThanOrEqual(-1);
+    expect(at.over).toBeLessThanOrEqual(wide ? 1 : 33);
+    return at.width;
+  };
+  const height = 900;
+  for (const width of [880, 1000, 1180, 1182, 1440, 1920]) {
+    await page.setViewportSize({ width, height });
+    await near(false, width >= 1180);
+  }
+  // 窗口差两像素，底栏也只差两像素，不会一下子窄一截
+  await page.setViewportSize({ width: 1180, height });
+  const a = await near(false, true);
+  await page.setViewportSize({ width: 1182, height });
+  expect(Math.abs((await near(false, true)) - a)).toBeLessThanOrEqual(3);
+
+  await page.locator('.player').getByRole('button', { name: '打开正在播放' }).first().click();
+  await expect(page.locator('.nowplaying.open')).toBeVisible();
+  for (const width of [880, 1180, 1600, 2240]) {
+    await page.setViewportSize({ width, height });
+    await near(true, true);
+  }
+  expect(state.errors).toEqual([]);
+});

@@ -137,8 +137,10 @@ export function ChatView({ peerId }: { peerId: string }) {
           </button>
         </p>
       ) : (
-        <div className="chat-log">
-          <Loading rows={3} />
+        <div className="chat-scroll">
+          <div className="chat-log">
+            <Loading rows={3} />
+          </div>
         </div>
       )}
       {conversation && <Composer peerId={peerId} conversation={conversation} theirs={thread?.messages.some((m) => m.senderUserId === peerId) ?? false} />}
@@ -215,7 +217,9 @@ function ChatHead({ peerId, conversation, friendSince }: { peerId: string; conve
   );
 }
 
-const mainEl = () => document.querySelector<HTMLElement>('.main');
+/** 只有消息这一段滚动：标题和输入框固定在上下，不用再垫一块底色挡住从后面经过的消息 */
+const scroller = () => document.querySelector<HTMLElement>('.chat-scroll');
+const nearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
 
 function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread: Thread; conversation: DirectConversationDto; me?: string }) {
   const rows = useMemo(() => buildRows(thread, me), [thread, me]);
@@ -230,11 +234,11 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
   const wasNearBottom = useRef(true);
 
   // 每次渲染前记一下：用户是不是正停在底部
-  const main = mainEl();
-  if (main) wasNearBottom.current = main.scrollHeight - main.scrollTop - main.clientHeight < NEAR_BOTTOM;
+  const box = scroller();
+  if (box) wasNearBottom.current = nearBottom(box);
 
   useLayoutEffect(() => {
-    const el = mainEl();
+    const el = scroller();
     if (!el) return;
     if (!placed.current) {
       placed.current = true;
@@ -251,7 +255,7 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
   const lastRow = rows[rows.length - 1];
   const lastMine = lastRow && (lastRow.kind === 'out' || (lastRow.kind === 'msg' && lastRow.mine));
   useLayoutEffect(() => {
-    const el = mainEl();
+    const el = scroller();
     if (!el || !placed.current) return;
     if (lastMine || wasNearBottom.current) {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
@@ -260,12 +264,27 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
   }, [lastKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const el = mainEl();
+    const el = scroller();
     if (!el || !fresh) return;
-    const onScroll = () => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM && setFresh(0);
+    const onScroll = () => nearBottom(el) && setFresh(0);
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
   }, [fresh]);
+
+  // 输入框变高、键盘弹出来时这一段会变矮：本来停在最新一条的，还停在最新一条
+  useEffect(() => {
+    const el = scroller();
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let pinned = nearBottom(el);
+    const onScroll = () => (pinned = nearBottom(el));
+    const ro = new ResizeObserver(() => pinned && (el.scrollTop = el.scrollHeight));
+    el.addEventListener('scroll', onScroll, { passive: true });
+    ro.observe(el);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      ro.disconnect();
+    };
+  }, []);
 
   // 顶上的哨兵露出来：翻更早的
   useEffect(() => {
@@ -273,12 +292,12 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
     if (!el || !thread.hasOlder) return;
     const io = new IntersectionObserver(
       ([e]) => {
-        const m = mainEl();
+        const m = scroller();
         if (!e.isIntersecting || !m || !placed.current) return;
         anchor.current = { top: m.scrollTop, height: m.scrollHeight };
         void loadOlder(peerId).catch((err) => toast((err as Error).message, { tone: 'error' }));
       },
-      { root: mainEl(), rootMargin: '240px 0px 0px 0px' },
+      { root: scroller(), rootMargin: '240px 0px 0px 0px' },
     );
     io.observe(el);
     return () => io.disconnect();
@@ -306,7 +325,7 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
         }
         report();
       },
-      { root: mainEl(), threshold: 0.6 },
+      { root: scroller(), threshold: 0.6 },
     );
     box.querySelectorAll<HTMLElement>('[data-id]').forEach((el) => io.observe(el));
     document.addEventListener('visibilitychange', report);
@@ -348,40 +367,42 @@ function ChatLog({ peerId, thread, conversation, me }: { peerId: string; thread:
   const read = !!lastOwn && lastOwn.sequence <= conversation.peerLastReadSequence;
 
   return (
-    <div className="chat-log" ref={logRef} role="log" aria-label={`和 ${peerName(conversation.peer)} 的私信`}>
-      {thread.hasOlder ? (
-        <div ref={topRef} className="chat-older mono">
-          {thread.loadingOlder ? '往前翻…' : ''}
-        </div>
-      ) : (
-        <ChatStart peer={conversation.peer} conversation={conversation} empty={!thread.messages.length && !thread.outbox.length} />
-      )}
-      {rows.map((r) =>
-        r.kind === 'stamp' ? (
-          <div key={r.key} className="chat-stamp mono">
-            {r.text}
+    <div className="chat-scroll">
+      <div className="chat-log" ref={logRef} role="log" aria-label={`和 ${peerName(conversation.peer)} 的私信`}>
+        {thread.hasOlder ? (
+          <div ref={topRef} className="chat-older mono">
+            {thread.loadingOlder ? '往前翻…' : ''}
           </div>
-        ) : r.kind === 'msg' ? (
-          <Bubble
-            key={r.key}
-            m={r.m}
-            mine={r.mine}
-            me={me}
-            peerId={peerId}
-            peer={conversation.peer}
-            first={r.first}
-            last={r.last}
-            receipt={r.m.id === receipt ? (read ? 'read' : 'sent') : null}
-          />
         ) : (
-          <Pending key={r.key} peerId={peerId} o={r.o} first={r.first} last={r.last} peer={conversation.peer} />
-        ),
-      )}
-      {fresh > 0 && (
-        <button className="chat-fresh" onClick={() => mainEl()?.scrollTo({ top: mainEl()!.scrollHeight, behavior: 'smooth' })}>
-          <Icon name="down" size={15} /> {fresh > 1 ? `${fresh} 条新消息` : '新消息'}
-        </button>
-      )}
+          <ChatStart peer={conversation.peer} conversation={conversation} empty={!thread.messages.length && !thread.outbox.length} />
+        )}
+        {rows.map((r) =>
+          r.kind === 'stamp' ? (
+            <div key={r.key} className="chat-stamp mono">
+              {r.text}
+            </div>
+          ) : r.kind === 'msg' ? (
+            <Bubble
+              key={r.key}
+              m={r.m}
+              mine={r.mine}
+              me={me}
+              peerId={peerId}
+              peer={conversation.peer}
+              first={r.first}
+              last={r.last}
+              receipt={r.m.id === receipt ? (read ? 'read' : 'sent') : null}
+            />
+          ) : (
+            <Pending key={r.key} peerId={peerId} o={r.o} first={r.first} last={r.last} peer={conversation.peer} />
+          ),
+        )}
+        {fresh > 0 && (
+          <button className="chat-fresh" onClick={() => scroller()?.scrollTo({ top: scroller()!.scrollHeight, behavior: 'smooth' })}>
+            <Icon name="down" size={15} /> {fresh > 1 ? `${fresh} 条新消息` : '新消息'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

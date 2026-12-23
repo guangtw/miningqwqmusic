@@ -13,21 +13,41 @@
   letter-spacing: 0;
 }
 
+/* ============ 字 ============
+   汉字只用一档粗细（见 assets/fonts/glow-sans-sc），主次靠大小和深浅分。标题再描实一点点，压得住封面 */
+:root {
+  --firm: 0.012em;
+}
+body {
+  font-weight: 450;
+}
+.page-title,
+.feature-title,
+.section-head h2,
+.epigraph-text,
+.card-title,
+.np-name {
+  -webkit-text-stroke: var(--firm) currentColor;
+}
+
 /* ============ 光 ============
    封面化开的一片颜色（components/Backdrop.tsx）。唱机后面浓一些，整个窗口后面淡一些、往下渐渐没入底色 */
 :root {
   --title-ls: -0.022em;
-  --glow-np: 0.6;
-  --glow-room: 0.5;
+  --glow-np: 0.8;
+  --glow-room: 0.62;
   --sky: #fff;
-  --sky-a: 0.5;
-  --sky-np: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.06) 58%), radial-gradient(90% 70% at 74% 8%, rgba(255, 255, 255, 0.5), transparent);
+  --sky-a: 0.42;
+  /* 光从右上角化进来，左下再回一点；中间留给颜色。分几段收，边上看不出圈 */
+  --sky-np: radial-gradient(74% 78% at 80% 0%, rgba(255, 255, 255, 0.76), rgba(255, 255, 255, 0.5) 26%, rgba(255, 255, 255, 0.2) 56%, rgba(255, 255, 255, 0.05) 80%, rgba(255, 255, 255, 0)),
+    radial-gradient(58% 44% at 40% 108%, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.12) 52%, rgba(255, 255, 255, 0)), linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 44%);
+  --settle: color-mix(in srgb, var(--bg) 40%, transparent) 40%, color-mix(in srgb, var(--bg) 78%, transparent) 68%, var(--bg);
   /* 半透明的几种材质，从薄到厚 */
   --veil: rgba(255, 255, 255, 0.42);
   --veil-hover: rgba(255, 255, 255, 0.72);
   --pane: rgba(255, 255, 255, 0.5);
   --pane-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  --plinth: linear-gradient(158deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.46) 62%, rgba(255, 255, 255, 0.36));
+  --plinth: linear-gradient(158deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.46) 58%, rgba(255, 255, 255, 0.34));
   --plinth-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.9), inset 0 1.5px 1px -0.5px #fff, inset 0 -1px 1px -0.5px rgba(30, 34, 36, 0.12);
   --plinth-shadow: 0 1px 2px rgba(24, 30, 32, 0.05), 0 14px 28px -14px rgba(24, 30, 32, 0.14), 0 48px 80px -36px rgba(24, 30, 32, 0.28);
   /* 封套：一道贴边的发丝线，一片落得很远、很淡的影子 */
@@ -35,12 +55,24 @@
   --sleeve-shadow-lg: 0 0 0 0.5px rgba(20, 24, 26, 0.08), 0 4px 10px rgba(20, 24, 26, 0.06), 0 40px 64px -32px rgba(20, 24, 26, 0.42);
   --rim: #d9dadc;
   --rim-lo: #9c9da1;
+  /* 播放台：一块压得住字、又透得出光的玻璃。--bar 垫在滚动的列表上，厚一些；--bar-np 垫在唱机后面那片光上，薄一些 */
+  --bar: linear-gradient(180deg, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.74));
+  --bar-np: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.36));
+  --bar-rim: rgba(255, 255, 255, 0.72);
+  --bar-edge: inset 0 1px 0 rgba(255, 255, 255, 0.8), inset 0 -1px 1px -0.5px rgba(23, 26, 30, 0.07);
+  --bar-drop: 0 0 0 0.5px rgba(23, 26, 30, 0.06), 0 1px 2px rgba(23, 26, 30, 0.05), 0 20px 44px -20px rgba(23, 26, 30, 0.3);
+  /* 播放键：和唱片同一种漆面，左上角接一点光 */
+  --lacquer: radial-gradient(120% 90% at 32% 8%, #45464b, #1b1b1e 52%, #111113);
+  --lacquer-edge: inset 0 1px 0.5px rgba(255, 255, 255, 0.24), 0 1px 2px rgba(17, 17, 19, 0.24), 0 8px 16px -8px rgba(17, 17, 19, 0.5);
+  --groove: rgba(23, 26, 30, 0.1);
+  --groove-edge: inset 0 0.5px 1px rgba(23, 26, 30, 0.12);
 }
 :root[data-theme='night'] {
   --glow-np: 0.34;
   --glow-room: 0.24;
   --sky: #000;
   --sky-a: 0;
+  --settle: color-mix(in srgb, var(--bg) 62%, transparent) 46%, var(--bg) 96%;
   --sky-np: linear-gradient(180deg, rgba(255, 255, 255, 0.022), rgba(0, 0, 0, 0.34));
   --veil: rgba(255, 255, 255, 0.08);
   --veil-hover: rgba(255, 255, 255, 0.13);
@@ -53,6 +85,15 @@
   --sleeve-shadow-lg: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 40px 64px -32px rgba(0, 0, 0, 0.8);
   --rim: #7d7e83;
   --rim-lo: #3c3d41;
+  --bar: linear-gradient(180deg, rgba(44, 44, 48, 0.8), rgba(26, 26, 29, 0.76));
+  --bar-np: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.045));
+  --bar-rim: rgba(255, 255, 255, 0.07);
+  --bar-edge: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --bar-drop: 0 1px 2px rgba(0, 0, 0, 0.3), 0 24px 48px -22px rgba(0, 0, 0, 0.75);
+  --lacquer: radial-gradient(120% 90% at 32% 8%, #fff, #eceae5 52%, #d6d4ce);
+  --lacquer-edge: inset 0 1px 0.5px #fff, 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 16px -8px rgba(0, 0, 0, 0.7);
+  --groove: rgba(255, 255, 255, 0.12);
+  --groove-edge: inset 0 0 0 transparent;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='paper']) {
@@ -60,6 +101,7 @@
     --glow-room: 0.24;
     --sky: #000;
     --sky-a: 0;
+    --settle: color-mix(in srgb, var(--bg) 62%, transparent) 46%, var(--bg) 96%;
     --sky-np: linear-gradient(180deg, rgba(255, 255, 255, 0.022), rgba(0, 0, 0, 0.34));
     --veil: rgba(255, 255, 255, 0.08);
     --veil-hover: rgba(255, 255, 255, 0.13);
@@ -72,6 +114,15 @@
     --sleeve-shadow-lg: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 40px 64px -32px rgba(0, 0, 0, 0.8);
     --rim: #7d7e83;
     --rim-lo: #3c3d41;
+    --bar: linear-gradient(180deg, rgba(44, 44, 48, 0.8), rgba(26, 26, 29, 0.76));
+    --bar-np: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.045));
+    --bar-rim: rgba(255, 255, 255, 0.07);
+    --bar-edge: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --bar-drop: 0 1px 2px rgba(0, 0, 0, 0.3), 0 24px 48px -22px rgba(0, 0, 0, 0.75);
+    --lacquer: radial-gradient(120% 90% at 32% 8%, #fff, #eceae5 52%, #d6d4ce);
+    --lacquer-edge: inset 0 1px 0.5px #fff, 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 16px -8px rgba(0, 0, 0, 0.7);
+    --groove: rgba(255, 255, 255, 0.12);
+    --groove-edge: inset 0 0 0 transparent;
   }
 }
 .glow,
@@ -81,9 +132,17 @@
   pointer-events: none;
 }
 .glow i {
-  background: center / 100% 100% no-repeat;
+  background: var(--day, none) center / 100% 100% no-repeat;
   opacity: 0;
   transition: opacity 1.3s cubic-bezier(0.5, 0, 0.75, 0.5);
+}
+:root[data-theme='night'] .glow i {
+  background-image: var(--night, none);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='paper']) .glow i {
+    background-image: var(--night, none);
+  }
 }
 .glow i.on {
   opacity: var(--glow-np);
@@ -114,7 +173,7 @@
   opacity: var(--glow-room);
 }
 .glow-room::after {
-  background: var(--grain, none), linear-gradient(180deg, color-mix(in srgb, var(--sky) calc(var(--sky-a) * 100%), transparent), color-mix(in srgb, var(--bg) 62%, transparent) 46%, var(--bg) 96%);
+  background: var(--grain, none), linear-gradient(180deg, color-mix(in srgb, var(--sky) calc(var(--sky-a) * 100%), transparent), var(--settle));
 }
 
 /* ============ 外框 ============ */
@@ -323,33 +382,89 @@
     transform: translate(calc(var(--axis) - 18px), 66px);
   }
 }
-/* 播放台和正文同宽、左右对齐：封面、列表、播放台落在同两条竖线上 */
-@media (min-width: 1181px) {
-  .player:not(.np-open) {
-    right: var(--sbar, 0px);
-    max-width: min(1384px, calc(100vw - var(--sidebar) - 2 * var(--gutter) - var(--sbar, 0px)));
+/* 播放台和正文同宽、左右对齐：封面、列表、播放台落在同两条竖线上。任何窗口宽度都用同一个算式，不分档，拖窗口时不跳。
+   --avail 是能摆东西的宽度；窗口很窄时两边各往外让一点（--over），给歌名留地方，左右让得一样多 */
+@media (min-width: 861px) {
+  .player {
+    --avail: calc(100vw - var(--sidebar) - var(--sbar, 0px) - var(--safe-left) - var(--safe-right));
+    --over: clamp(0px, calc((900px - var(--avail)) * 0.3), 32px);
+    left: calc(var(--sidebar) + var(--safe-left));
+    right: calc(var(--sbar, 0px) + var(--safe-right));
+    max-width: min(1384px, calc(var(--avail) - 2 * var(--gutter) + 2 * var(--over)));
+    /* 左右两栏一样宽，播放键才在正中 */
+    grid-template-columns: minmax(0, 1fr) minmax(332px, 1.45fr) minmax(0, 1fr);
+    padding-inline: 13px;
+  }
+  /* 正在播放页里和唱机卡片、右上角按钮对齐：和 .np-body 用同一套边距 */
+  .player.np-open {
+    --avail: calc(100vw - var(--safe-left) - var(--safe-right));
+    left: var(--safe-left);
+    right: var(--safe-right);
+    max-width: calc(min(var(--avail), 2160px) - 2 * clamp(var(--gutter), 5vw, 140px));
   }
 }
-
-/* 正在播放页里换成和唱机卡片、右上角按钮对齐 */
-@media (min-width: 1181px) {
-  .player.np-open {
-    left: 0;
-    right: 0;
-    max-width: min(1384px, calc(100vw - 2 * clamp(28px, 5vw, 96px)));
+/* 侧栏展开的窄窗口：按键靠紧一点，歌名才看得到几个字 */
+@media (min-width: 861px) and (max-width: 1040px) {
+  html:not([data-side-folded]) .player:not(.np-open) {
+    grid-template-columns: minmax(0, 1fr) 284px minmax(0, 1fr);
+  }
+  html:not([data-side-folded]) .player:not(.np-open) .transport-btns {
+    gap: 4px;
+  }
+  html:not([data-side-folded]) .player:not(.np-open) .transport .icon-btn {
+    width: 36px;
   }
 }
 
 /* 提示条对着播放台的正中冒出来；正在播放页打开时播放台在窗口正中，提示条也在 */
-@media (min-width: 1181px) {
+@media (min-width: 861px) {
   :root:not(:has(.player.np-open)) .toast {
     left: calc(50% + (var(--sidebar) - var(--sbar, 0px)) / 2);
   }
 }
 
-/* 播放台、手机底栏：同一块玻璃 */
+/* 播放台。手机上收在底栏里的那条由 .player-skin 画玻璃（refresh.css），这里只管电脑上的和正在播放页里的 */
 .player {
   border-color: transparent;
+}
+@media (min-width: 861px) {
+  .player {
+    border-color: var(--bar-rim);
+    background: var(--bar);
+    box-shadow: var(--bar-edge), var(--bar-drop);
+    /* 糊得更开、少提一点颜色：底下滚过的封面只剩一点冷暖，不会透成一块色斑 */
+    -webkit-backdrop-filter: blur(44px) saturate(1.2);
+    backdrop-filter: blur(44px) saturate(1.2);
+  }
+}
+.player.np-open {
+  border-color: var(--bar-rim);
+  background: var(--bar-np);
+  box-shadow: var(--bar-edge), var(--bar-drop);
+}
+.player .play-btn,
+.player .play-btn:hover {
+  background: var(--lacquer);
+  box-shadow: var(--lacquer-edge);
+  color: var(--on-ink);
+}
+.player .bar-track {
+  background: var(--groove);
+  box-shadow: var(--groove-edge);
+}
+/* 队列里几首：图标右上角一个小数字，不压着图标 */
+.player .badge {
+  top: 3px;
+  right: 1px;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 账号：和播放台并排的一小块玻璃 */
@@ -451,14 +566,14 @@
   color: var(--ink-3);
 }
 .section {
-  margin-top: 64px;
+  margin-top: 60px;
 }
 .section-head {
   margin-bottom: 20px;
 }
 .section-head h2 {
   font-size: 21px;
-  font-weight: 500;
+  font-weight: 560;
   letter-spacing: -0.005em;
 }
 .section-head > .text-btn {
@@ -467,7 +582,7 @@
 .page-title {
   margin-top: 4px;
   font-size: clamp(32px, 3.2vw, 46px);
-  font-weight: 500;
+  font-weight: 560;
   letter-spacing: var(--title-ls);
   line-height: 1.2;
 }
@@ -540,8 +655,8 @@
 .feature {
   /* 封面再大也留出「接着听」的位置：跟着窗口高度封顶 */
   grid-template-columns: minmax(0, min(46%, max(420px, 62vh))) minmax(0, 1fr);
-  gap: clamp(40px, 4.6vw, 88px);
-  padding: 36px 0 0;
+  gap: clamp(36px, 4vw, 80px);
+  padding: 28px 0 0;
 }
 .feature-art .sleeve {
   border-radius: 10px;
@@ -560,7 +675,7 @@
 .feature-title {
   margin: 0 0 12px;
   font-size: clamp(32px, 3.5vw, 58px);
-  font-weight: 500;
+  font-weight: 560;
   letter-spacing: var(--title-ls);
   line-height: 1.24;
 }
@@ -746,7 +861,7 @@
 }
 .mini-track {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: 60px minmax(0, 1fr);
   align-items: center;
   gap: 13px;
   padding: 7px;
@@ -757,8 +872,8 @@
 }
 .mini-track-art {
   position: relative;
-  width: 52px;
-  height: 52px;
+  width: 60px;
+  height: 60px;
 }
 .mini-track-art .cover {
   width: 100%;
@@ -1358,7 +1473,7 @@ html:not([data-immersive]) .nowplaying {
 }
 
 .np-name {
-  font-weight: 500;
+  font-weight: 560;
   letter-spacing: var(--title-ls);
   line-height: 1.2;
 }
@@ -1402,7 +1517,7 @@ html:not([data-immersive]) .nowplaying {
   letter-spacing: 0;
   line-height: 1.36;
   transform: scale(0.965);
-  opacity: calc(0.34 - var(--d, 3) * 0.035);
+  opacity: calc(0.45 - var(--d, 3) * 0.042);
   transition: opacity 0.7s var(--ease-soft), filter 0.7s var(--ease-soft), transform 0.9s var(--ease-glide);
 }
 .lyric-line small {
@@ -1412,7 +1527,7 @@ html:not([data-immersive]) .nowplaying {
 @media (min-width: 861px) {
   .np-body {
     padding-top: 22px;
-    row-gap: 30px;
+    gap: 24px clamp(40px, 4.6vw, 124px);
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
   }
   .np-deck-col .deck {
@@ -1423,6 +1538,16 @@ html:not([data-immersive]) .nowplaying {
   }
   .np-name {
     font-size: clamp(28px, 2.4vw, 48px);
+  }
+  .np-by {
+    font-size: 16px;
+  }
+  .np-credits,
+  .np-credits .mono {
+    font-size: 13px;
+  }
+  .lyric-line {
+    font-size: clamp(25px, 2.36vw, 46px);
   }
   .lyrics {
     -webkit-mask: linear-gradient(transparent, #000 22%, #000 66%, transparent 96%);

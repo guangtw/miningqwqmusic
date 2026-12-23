@@ -202,7 +202,8 @@ html[data-vt] .player {
 /* 过渡结束后从实色慢慢回到半透明毛玻璃，不要一下子跳回去。
    只在「没有 data-vt」时带过渡，进入过渡时的切换仍是瞬间的，快照拍到的就是实色。 */
 html:not([data-vt]):not([data-deck-anim]) .player {
-  transition: background-color 0.35s var(--ease-soft), left 0.55s var(--ease-out);
+  /* 位置和宽度不挂过渡：宽度是算出来的，只有位置慢慢走的话，途中底栏就是歪的。收放侧栏时由 Sidebar.tsx 一起推 */
+  transition: background-color 0.35s var(--ease-soft);
 }
 /* 手机上打开 / 收起唱机时播放台会变高 / 变矮（只剩播放键 ↔ 整套控件）。
    新旧两张快照都贴着底边、按原尺寸画，不拉伸；外框从旧高度平滑收放到新高度，超出的部分裁掉，
@@ -237,6 +238,22 @@ html:not([data-vt]):not([data-deck-anim]) .player {
     width: 100%;
     height: auto;
     animation-duration: 0.3s;
+  }
+}
+
+/* 电脑上开合唱机：播放台变宽变窄。两张快照都按原尺寸画、对着中线，外框收放时只裁两头，字和按键不会被拉扁 */
+@media (min-width: 861px) {
+  html[data-vt^='np-']::view-transition-image-pair(deck) {
+    overflow: hidden;
+    border-radius: 24px;
+  }
+  html[data-vt^='np-']::view-transition-old(deck),
+  html[data-vt^='np-']::view-transition-new(deck) {
+    inset: 0 auto auto 50%;
+    width: auto;
+    height: 100%;
+    max-width: none;
+    translate: -50% 0;
   }
 }
 

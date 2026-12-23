@@ -5,21 +5,32 @@ import { useEffect, useState } from 'react';
  *
  * 封面先缩成几十个点，自己做高斯模糊，再在感知均匀的 OKLab 里收拢：
  *   明暗  全部收到同一档附近，只留一点起伏——白封面不会刺眼，黑封面不会发脏，字压上去都看得清
- *   鲜艳  太艳的压下来，本来就素的保持素
- * 深色浅色主题共用一张，浓淡由 CSS 的透明度决定。不用画布滤镜，所以 iPhone 上也有。
+ *   鲜艳  太艳的压下来，本来就素的保持素；通透靠亮度，不靠加颜色
+ * 日夜各出一张（模糊只算一次），浓淡由 CSS 的透明度决定。不用画布滤镜，所以 iPhone 上也有。
  */
 
 const W = 128;
 /** 模糊半径（点）。够大才看不出原图的形状，只剩颜色的走向 */
 const SIGMA = 17;
-const MID = 0.76;
-const SWING = 0.3;
-const MAX_CHROMA = 0.092;
+interface Tone {
+  /** 明暗收到哪一档；往暗处、往亮处各留多少起伏 */
+  mid: number;
+  dark: number;
+  light: number;
+  /** 模糊会把颜色中和掉，先提多少；最艳到哪里 */
+  lift: number;
+  max: number;
+}
+/** 白天收到很亮的一档，亮处放开、暗处不往下沉：叠在浅底上是透的，压到中灰就发闷 */
+const DAY: Tone = { mid: 0.89, dark: 0.19, light: 0.3, lift: 1, max: 0.056 };
+/** 夜里叠在近黑的底上，太亮太素会像蒙了层雾：暗一点、颜色留住，明暗拉开 */
+const NIGHT: Tone = { mid: 0.72, dark: 0.42, light: 0.42, lift: 1.35, max: 0.092 };
 
 export interface Baked {
-  src: string;
+  day: string;
+  night: string;
   /** 最上面一条的平均色：手机状态栏要和它接上 */
-  top: string;
+  top: { day: string; night: string };
 }
 
 const cache = new Map<string, Promise<Baked | null>>();
@@ -41,6 +52,7 @@ function blurLine(src: Float32Array, dst: Float32Array, n: number, step: number,
   }
 }
 
+/** 化开，留在 OKLab 里：[明暗, a, b] */
 function soften(px: Uint8ClampedArray, w: number, h: number) {
   const size = w * h;
   const planes = [new Float32Array(size), new Float32Array(size), new Float32Array(size)];
@@ -65,12 +77,18 @@ function soften(px: Uint8ClampedArray, w: number, h: number) {
     for (let x = 0; x < w; x++) blurLine(tmp, p, h, w, x, even);
   }
 
+  return planes;
+}
+
+/** 收拢明暗和鲜艳，写回像素 */
+function tone(planes: Float32Array[], px: Uint8ClampedArray, { mid, dark, light, lift, max }: Tone) {
+  const size = planes[0].length;
   const mean = planes[0].reduce((a, v) => a + v, 0) / size;
   for (let i = 0; i < size; i++) {
-    const L = MID + (planes[0][i] - mean) * SWING;
+    const d = planes[0][i] - mean;
+    const L = mid + d * (d < 0 ? dark : light);
     const c = Math.hypot(planes[1][i], planes[2][i]);
-    // 模糊会把颜色中和掉，先提一点再封顶
-    const k = c > 1e-4 ? Math.min(c * 1.35, MAX_CHROMA) / c : 0;
+    const k = c > 1e-4 ? Math.min(c * lift, max) / c : 0;
     const a = planes[1][i] * k;
     const b = planes[2][i] * k;
     const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
@@ -103,12 +121,18 @@ function bake(url: string, key: string): Promise<Baked | null> {
         const dh = img.naturalHeight * k;
         ctx.drawImage(img, (W - dw) / 2, (h - dh) / 2, dw, dh);
         const data = ctx.getImageData(0, 0, W, h);
-        soften(data.data, W, h);
-        ctx.putImageData(data, 0, 0);
+        const planes = soften(data.data, W, h);
         const rows = W * Math.max(1, Math.round(h * 0.04));
-        const sum = [0, 0, 0];
-        for (let i = 0; i < rows; i++) for (let c = 0; c < 3; c++) sum[c] += data.data[i * 4 + c];
-        resolve({ src: canvas.toDataURL('image/png'), top: `rgb(${sum.map((v) => Math.round(v / rows)).join(', ')})` });
+        const print = (t: Tone) => {
+          tone(planes, data.data, t);
+          ctx.putImageData(data, 0, 0);
+          const sum = [0, 0, 0];
+          for (let i = 0; i < rows; i++) for (let c = 0; c < 3; c++) sum[c] += data.data[i * 4 + c];
+          return { src: canvas.toDataURL('image/png'), top: `rgb(${sum.map((v) => Math.round(v / rows)).join(', ')})` };
+        };
+        const day = print(DAY);
+        const night = print(NIGHT);
+        resolve({ day: day.src, night: night.src, top: { day: day.top, night: night.top } });
       } catch {
         // 图床不让跨域读像素：退回封面的主色
         resolve(null);

@@ -69,18 +69,14 @@
   .app[data-scrolled]::before {
     opacity: 1;
   }
-  /* 吸顶的标题停在状态栏下面，上面那一截补上底色 */
-  .chat-head {
-    top: calc(var(--safe-top) - 18px);
-    box-shadow: 2px 0 var(--bg), -2px 0 var(--bg);
-  }
+  /* 吸顶的「整理顺序」停在状态栏下面，上面那一截补上底色 */
   .arrange-bar {
     top: var(--safe-top);
   }
-  :is(.chat-head, .arrange-bar)::before {
+  .arrange-bar::before {
     content: '';
     position: absolute;
-    /* 多盖一点：高分屏上半个像素的缝会露出底下气泡的边 */
+    /* 多盖一点：高分屏上半个像素的缝会露出底下的内容 */
     inset: auto -2px calc(100% - 1px);
     height: calc(var(--safe-top) + 1px);
     background: var(--bg);
@@ -163,8 +159,8 @@
   }
   .dock-skin-fill {
     background: var(--glass);
-    -webkit-backdrop-filter: blur(24px) saturate(1.7);
-    backdrop-filter: blur(24px) saturate(1.7);
+    -webkit-backdrop-filter: blur(24px) saturate(1.25);
+    backdrop-filter: blur(24px) saturate(1.25);
     border: 1px solid var(--line);
     box-shadow: inset 0 1px 0 var(--q-sheen);
     will-change: transform;
@@ -511,8 +507,8 @@
     overflow: hidden;
     border-radius: calc(var(--dock-h) / 2);
     background: var(--glass);
-    -webkit-backdrop-filter: blur(24px) saturate(1.7);
-    backdrop-filter: blur(24px) saturate(1.7);
+    -webkit-backdrop-filter: blur(24px) saturate(1.25);
+    backdrop-filter: blur(24px) saturate(1.25);
     border: 1px solid var(--line);
     box-shadow: var(--shadow-2), inset 0 1px 0 var(--q-sheen);
   }

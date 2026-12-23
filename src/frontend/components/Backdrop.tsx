@@ -65,7 +65,7 @@ export function Backdrop({ cover, live = true, place }: { cover?: string; live?:
   return (
     <div className={`glow glow-${place}`} aria-hidden="true" style={noise ? ({ '--grain': `url("${noise}")` } as React.CSSProperties) : undefined}>
       {layers.map((l) => (
-        <i key={l.key} className={l.key === shown ? 'on' : ''} style={l.art ? { backgroundImage: `url("${l.art.src}")` } : { ...tintVars(l.tint), backgroundColor: 'hsl(var(--tint-h) calc(var(--tint-s) * 0.45) 68%)' }} />
+        <i key={l.key} className={l.key === shown ? 'on' : ''} style={l.art ? ({ '--day': `url("${l.art.day}")`, '--night': `url("${l.art.night}")` } as React.CSSProperties) : { ...tintVars(l.tint), backgroundColor: 'hsl(var(--tint-h) calc(var(--tint-s) * 0.45) 68%)' }} />
       ))}
     </div>
   );

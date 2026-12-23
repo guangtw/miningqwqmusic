@@ -87,15 +87,18 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
     document.documentElement.toggleAttribute('data-side-folded', settings.side === 'folded');
   }, [settings.side]);
 
-  // 滚动条占了多宽（各系统不一样，有的不占）：播放台要和正文的右边对齐
+  // 滚动条占了多宽（各系统不一样，有的不占）：播放台要和正文的右边对齐。
+  // 短页面没有滚动条，切到长页面才冒出来，窗口没变也要重新量
   useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
     const measure = () => {
-      const el = mainRef.current;
-      if (el) document.documentElement.style.setProperty('--sbar', `${el.offsetWidth - el.clientWidth}px`);
+      document.documentElement.style.setProperty('--sbar', `${el.offsetWidth - el.clientWidth}px`);
     };
     measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
   }, []);
 
   // 切页时回到顶部（返回时回到离开时的位置），收起浮层。
@@ -111,7 +114,8 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
       <RoomLight />
       {!flowing && <Sidebar />}
       <main className="main" ref={mainRef}>
-        {flowing && <Sidebar />}
+        {/* 聊天时顶上只留对方，站标和头像让出来 */}
+        {flowing && !(route.parts[0] === 'chat' && route.parts.length === 2) && <Sidebar />}
         {children}
       </main>
       {!localOnly && <TabBar />}

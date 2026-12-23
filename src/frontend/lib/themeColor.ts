@@ -4,7 +4,11 @@
 const STAGE = '#050404';
 const QUEST = '#2d1f17';
 
-const tops: { np?: string; room?: string } = {};
+interface Top {
+  day: string;
+  night: string;
+}
+const tops: { np?: Top; room?: Top } = {};
 let npOpen = false;
 
 let brush: CanvasRenderingContext2D | null | undefined;
@@ -29,7 +33,7 @@ function paint() {
   if (!bg) return;
   const phone = window.matchMedia('(max-width: 860px)').matches;
   const lit = (place: 'np' | 'room') => {
-    const top = phone ? tops[place] : undefined;
+    const top = phone ? tops[place]?.[read('--sky') === '#000' ? 'night' : 'day'] : undefined;
     return top ? flatten([[bg, 1], [top, Number(read(`--glow-${place}`)) || 0], [read('--sky'), Number(read('--sky-a')) || 0]]) || bg : bg;
   };
   const room = lit('room');
@@ -40,7 +44,7 @@ function paint() {
 }
 
 /** 光换了一张封面 */
-export function setTopColor(place: 'np' | 'room', color?: string) {
+export function setTopColor(place: 'np' | 'room', color?: Top) {
   if (tops[place] === color) return;
   tops[place] = color;
   paint();

@@ -1,0 +1,16 @@
+# Keep source and attribution only. Never publish private recordings or caches.
+.venv/
+__pycache__/
+corpus/
+model/
+bin/
+results/
+auditions/
+*.npy
+*.npz
+*.wav
+*.mp3
+*.flac
+*.zip
+*.pt
+*.pth

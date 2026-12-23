@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>盲听室 · Mining</title>
+<style>
+/* Standalone version of the player's paper theme. No font or network requests. */
+:root {
+  --paper:#f6f6f4; --ink:#17171a; --gray:#626266; --line:#adadad; --accent:hsl(16 88% 43%);
+  --unit:clamp(14px,min(1.56vw,2.34vh),24px);
+  font:var(--unit)/1.45 'Hanken Grotesk Variable','Glow Sans SC','PingFang SC','HarmonyOS Sans SC',
+    'Microsoft YaHei','Noto Sans CJK SC',system-ui,sans-serif;
+  color:var(--ink); background:var(--paper); font-variant-numeric:tabular-nums;
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0 }
+main { width:min(41.8rem,100% - 2.6rem); margin:auto; padding:2.13rem 0 max(1.22rem,env(safe-area-inset-bottom)) }
+h1,h2,h3,p { margin:0 }
+button,input { font:inherit; color:inherit; cursor:pointer; touch-action:manipulation; -webkit-tap-highlight-color:transparent }
+button { padding:0; background:none; border:none; min-height:42px; transition:background-color .16s,transform .16s,color .16s }
+button:active:not(:disabled) { transform:scale(.97) }
+button:disabled { cursor:default }
+:focus-visible { outline:3px solid var(--accent); outline-offset:4px }
+svg { width:1.32em; height:1.32em; stroke:currentColor; stroke-width:1.65; fill:none; stroke-linecap:round; stroke-linejoin:round }
+.row,header,footer,nav,.track,.transport { display:flex; align-items:center }
+header,footer,.track { justify-content:space-between }
+header button { gap:.42rem; font-size:1.05rem }
+h1 { font-size:2.1rem; line-height:1.28; letter-spacing:.012em }
+nav { margin-top:1.52rem; gap:2.8rem; border-bottom:1px solid var(--line); color:var(--gray) }
+nav button { font-size:1.14rem; position:relative; padding:0 0 .88rem }
+nav button[aria-pressed=true] { font-weight:700; color:var(--ink) }
+nav button[aria-pressed=true]::after { content:''; position:absolute; inset:auto 0 -1px; height:.225rem; background:currentColor }
+#count { margin-left:auto; align-self:baseline; padding-top:.23rem; white-space:nowrap }
+.track { margin-top:1.32rem; min-height:5.4rem; gap:1rem }
+#number { font-size:1.06rem; color:var(--accent); font-weight:600; letter-spacing:.045em }
+h2 { font-size:1.68rem; font-weight:800; letter-spacing:.032em; line-height:1.35; overflow-wrap:anywhere }
+#artist { font-size:1.14rem; color:var(--gray) }
+.arrows { gap:1.2rem }
+.arrows button { display:grid; place-items:center; min-width:42px; width:2.33rem; height:2.33rem;
+  border:1px solid #aaa; border-radius:50%; background:white }
+.arrows svg { width:57%; height:57%; stroke-width:2 }
+.transport { gap:1rem; margin:1.25rem 0 0 }
+#play { display:grid; place-items:center; flex-shrink:0; width:3.56rem; height:3.56rem;
+  border-radius:50%; color:#fff; background:var(--ink); margin-bottom:.44rem }
+#play svg { width:53%; height:53%; fill:currentColor; stroke:none }
+#pauseIcon,.playing #playIcon { display:none }
+.playing #pauseIcon { display:block }
+.scrub { flex:1; min-width:0 }
+.times { display:flex; justify-content:space-between; color:var(--gray); font-size:.91rem; padding:0 .07rem }
+.rail { height:3.8rem; position:relative }
+#wave { display:block; width:100%; height:100%; padding-top:.55rem }
+#wave i { display:block; background:#c9c9c8; width:.58%; border-radius:6px; position:absolute;
+  top:56%; transform:translateY(-50%) }
+#wave i.played { background:var(--accent) }
+#head { position:absolute; top:.28rem; width:.15rem; bottom:0; background:var(--ink); border-radius:2px; transform:translateX(-50%) }
+#head::after { content:''; position:absolute; width:.53rem; height:.53rem; border-radius:100%; background:var(--ink);
+  left:50%; top:0; transform:translate(-50%,-38%) }
+#seek { margin:0; position:absolute; inset:0; width:100%; height:100%; opacity:0; touch-action:none }
+.rail:focus-within { outline:2px solid var(--accent); outline-offset:3px; border-radius:5px }
+#versions,.answers { display:flex; gap:.78rem }
+#versions { margin-top:1.46rem }
+#versions button,.answers button,.action { flex:1; border:1px solid #666; background:#fff; border-radius:.46rem;
+  height:3.35rem; display:flex; justify-content:center; align-items:center; gap:.78rem; font-weight:700; font-size:1.58rem }
+#versions button[aria-pressed=true] { background:var(--ink); border-color:var(--ink); color:#fff }
+#versions button svg { display:none; width:.95em; stroke-width:3 }
+.playing #versions button[aria-pressed=true] svg { display:block }
+.caption { font-size:.9rem; color:var(--gray); gap:.67rem; margin-top:.84rem }
+.caption svg { width:1.34rem; height:1.34rem }
+.question { margin-top:1.31rem; padding:1.07rem 0 1.84rem; border-block:1px solid var(--line) }
+h3 { font-size:1.33rem; margin-bottom:.98rem }
+.answers button,.action { font-weight:500; font-size:1.14rem; height:2.9rem; padding:0 .44rem }
+.answers button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset }
+footer { padding-top:.45rem }
+#license { color:var(--gray); text-decoration:underline; text-underline-offset:.15rem }
+#result { color:var(--accent); gap:.35rem }
+#result svg { width:1.15em }
+dialog { max-width:min(30rem,92vw); max-height:84dvh; padding:1.55rem; border:1px solid #ddd; border-radius:.65rem;
+  color:var(--ink); background:var(--paper); overflow:auto; font-size:max(15px,.9rem); overflow-wrap:anywhere }
+dialog::backdrop { background:#17171a55 }
+dialog h2 { font-size:1.28rem; padding-right:1rem }
+dialog p { margin:.7rem 0; white-space:pre-line }
+dialog button { color:var(--accent); white-space:nowrap }
+dialog small { display:block; color:var(--gray); font-size:.86em; user-select:text }
+#export { margin-top:1rem; width:100% }
+#message { font-size:max(14px,.9rem); color:var(--accent); min-height:0 }
+#message:not(:empty) { margin-top:.55rem }
+@media (hover:hover) {
+  button:not(:disabled):hover { color:var(--accent) }
+  #play:hover,#versions button[aria-pressed=true]:hover { color:#fff; background:#1d1d20 }
+}
+@media (max-width:740px) {
+  :root { --unit:clamp(15px,4.1vw,18px) }
+  main { padding-top:max(1.4rem,env(safe-area-inset-top)); width:calc(100% - 2.34rem) }
+  nav { gap:1.4rem; margin-top:1.3rem }
+  #count { font-size:.88rem }
+  h1 { font-size:1.92rem }
+  h2 { font-size:1.46rem }
+  #artist { font-size:1.02rem }
+  .arrows { gap:.6rem }
+  .arrows button { width:42px; height:42px }
+  .transport { gap:.8rem; margin-top:1.25rem }
+  #versions,.answers { gap:.52rem }
+  #versions button { height:3.6rem; gap:.3rem }
+  .answers button { font-size:min(4vw,1rem); min-height:3rem; white-space:nowrap; padding:0 .1rem }
+  .question { margin-top:1.28rem; padding-bottom:1.45rem }
+  h3 { font-size:1.24rem }
+  footer { padding-top:.85rem }
+  .caption { font-size:.94rem }
+  #wave i { width:.68% }
+}
+@media (max-width:370px) {
+  nav {gap:1rem}
+  nav button {font-size:1rem}
+  .track {gap:.5rem}
+  .arrows {gap:.3rem}
+}
+@media (prefers-reduced-motion:reduce) { button { transition:none } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>盲听室</h1>
+    <button id="help" class="row"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10.5"/><path d="M9 9a3.1 3.1 0 1 1 4.3 2.9c-1 .5-1.3 1-1.3 2M12 17h.01"/></svg>使用说明</button>
+  </header>
+  <nav aria-label="试听方式">
+    <button id="pref" aria-pressed="true">偏好对比</button>
+    <button id="test" aria-pressed="false">ABX 辨别</button>
+    <span id="count" role="status"></span>
+  </nav>
+  <section aria-label="试听">
+    <div class="track">
+      <div aria-live="polite"><div id="number"></div><h2 id="title"></h2><div id="artist"></div></div>
+      <div class="row arrows" id="arrows">
+        <button id="prev" aria-label="上一段"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+        <button id="next" aria-label="下一段"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <div class="transport">
+      <button id="play" aria-label="播放">
+        <svg id="playIcon" viewBox="0 0 24 24"><path d="M6 4Q6 2 8 3.2L21 11Q22.5 12 21 13L8 20.8Q6 22 6 20Z"/></svg>
+        <svg id="pauseIcon" viewBox="0 0 24 24"><rect x="5.5" y="4" width="4" height="16" rx="1"/><rect x="14.5" y="4" width="4" height="16" rx="1"/></svg>
+      </button>
+      <div class="scrub">
+        <div class="rail"><div id="wave" aria-hidden="true"></div><div id="head"></div>
+          <input id="seek" type="range" aria-label="进度" min="0" step="0.01" value="0">
+        </div>
+        <div class="times"><span id="time"></span><span id="duration"></span></div>
+      </div>
+    </div>
+    <div id="versions" role="group" aria-label="切换声音"></div>
+    <div class="row caption"><svg viewBox="0 0 24 24"><path d="M3 13V9a4 4 0 0 1 4-4h13m-3-3 3 3-3 3m4 3v4a4 4 0 0 1-4 4H4m3-3-3 3 3 3"/></svg>已匹配响度 · 循环播放</div>
+  </section>
+  <section class="question">
+    <h3 id="question">你更喜欢哪一个？</h3>
+    <div class="answers" id="answers"></div>
+    <div role="status" id="message"></div>
+  </section>
+  <footer>
+    <button id="license">音源与许可</button>
+    <button id="result" class="row">查看结果 <svg viewBox="0 0 24 24"><path d="M3 12h18m-5-5 5 5-5 5"/></svg></button>
+  </footer>
+</main>
+<dialog id="dialog" aria-labelledby="heading">
+  <header><h2 id="heading"></h2><button id="close" autofocus>关闭</button></header>
+  <div id="details"></div>
+  <button id="export" hidden class="action">导出记录</button>
+</dialog>
+<!--SOUNDS-->
+<script>
+'use strict';
+const {names, clips, notes} = /*SETTINGS*/;
+const el = id => document.getElementById(id);
+const randomBit = () => crypto.getRandomValues(new Uint8Array(1))[0] & 1;
+const trials = 16;
+const order = clips.map(randomBit), testOrder = clips.map(randomBit), target = Array.from({length:trials}, randomBit);
+const votes = clips.map(() => null), guesses = [];
+const samples = ['A','B','X'], heard = new Set();
+let isTest = false, page = 0, clip = 0, label = 0, offset = 0, answerFile;
+let context, playing, mixing, cached, buffers, run = 0, seenTimer, resumeAfterSeek = false, revealed = false;
+const pad = n => String(n).padStart(2,'0');
+const time = seconds => pad(Math.floor(seconds/60)) + ':' + pad(Math.floor(seconds%60));
+const length = () => clips[clip].frames / 48000;
+const supported = window.AudioContext || window.webkitAudioContext;
+const done = () => isTest ? guesses.length === trials : votes.every(v => v !== null);
+const selected = () => (isTest ? testOrder : order)[clip] ^ (label === 2 ? target[guesses.length] : label);
+function message(text) { el('message').textContent = text; }
+function pcm(index,version) {
+  const bytes = atob(el('pcm-' + index + '-' + version).textContent);
+  const n = clips[index].frames;
+  if (bytes.length !== 6*n) throw Error('PCM length');
+  const data = context.createBuffer(2,n,48000);
+  for (let ch = 0; ch < 2; ++ch) {
+    const samples = data.getChannelData(ch);
+    for (let i = 0, k = ch*3; i < n; ++i, k += 6) {
+      samples[i] = ((bytes.charCodeAt(k+2)<<24) | (bytes.charCodeAt(k+1)<<16) | (bytes.charCodeAt(k)<<8)) / 2147483648;
+    }
+  }
+  return data;
+}
+function listened() {
+  clearTimeout(seenTimer);
+  const name = label;
+  seenTimer = setTimeout(() => {
+    if (playing && name === label && context.state === 'running') heard.add(name);
+  }, 240);
+}
+function position() {
+  return playing ? (offset+Math.max(0,context.currentTime-playing.start)) % length() : offset;
+}
+function draw() {
+  const p = position();
+  el('seek').value = p;
+  el('seek').setAttribute('aria-valuetext',time(p));
+  el('time').textContent = time(p);
+  el('head').style.left = (100*p/length())+'%';
+  const bars = el('wave').children;
+  for (let i=0; i<bars.length; i++) bars[i].classList.toggle('played', (i+.5)/bars.length < p/length());
+}
+function tick() {
+  if (!playing) return;
+  draw();
+  playing.raf = requestAnimationFrame(tick);
+}
+function mark() {
+  document.body.classList.toggle('playing', !!playing);
+  el('play').setAttribute('aria-label',playing?'暂停':'播放');
+  [...el('versions').children].forEach((btn,i) => btn.setAttribute('aria-pressed',String(i===label)));
+}
+function stop() {
+  run++;
+  clearTimeout(seenTimer);
+  if (!playing) return;
+  offset = position();
+  const now = context.currentTime;
+  cancelAnimationFrame(playing.raf);
+  const volume = playing.master.gain;
+  volume.cancelScheduledValues(now);
+  volume.setValueAtTime(Math.max(0,Math.min(1,(now-playing.start)/.009)),now);
+  volume.linearRampToValueAtTime(0,now+.009);
+  for (const src of playing.sources) src.stop(now+.012);
+  playing = null;
+  mark();
+  draw();
+}
+async function start() {
+  if (isTest && done()) return results();
+  if (playing) return;
+  const token = ++run;
+  try {
+    context ??= new supported();
+    const resumed = context.resume();
+    if (cached !== clip) {
+      buffers = [pcm(clip,0),pcm(clip,1)];
+      cached = clip;
+    }
+    await resumed;
+    if (token !== run) return;
+    // Both buffers share one clock. X uses the same two branches.
+    const master = context.createGain();
+    master.connect(context.destination);
+    const gains = buffers.map(() => context.createGain());
+    const sources = buffers.map((b,i) => {
+      const src = context.createBufferSource();
+      src.buffer = b;
+      src.loop = true;
+      gains[i].gain.value = +(selected()===i);
+      src.connect(gains[i]).connect(master);
+      return src;
+    });
+    const at = context.currentTime+.014;
+    master.gain.setValueAtTime(0,at);
+    master.gain.linearRampToValueAtTime(1,at+.009);
+    sources.forEach(src => src.start(at,offset%length()));
+    mixing = {from:[+(selected()===0),+(selected()===1)], to:selected(), time:at-.04};
+    playing = {master,gains,sources,start:at};
+    mark();
+    listened();
+    tick();
+    message('');
+  } catch {
+    stop();
+    message('无法启动音频。请先完整解压，再用支持网页音频的浏览器打开。');
+  }
+}
+function choose(i) {
+  if (i===2 && !isTest) return;
+  if (isTest && done()) return results();
+  if (playing && label === i) return;
+  label = i;
+  mark();
+  if (!playing) return start();
+  const now = context.currentTime;
+  // A linear A/B crossfade can produce a phase-dependent dip only when
+  // the sources differ. Do not give away X through that transient. In ABX,
+  // always fade to zero, hold for 8 ms and fade up, even if X equals A.
+  // Track the two gains explicitly so rapid reversals cannot stack them.
+  const elapsed = Math.max(0, now-mixing.time);
+  const current = mixing.from.map((from,k) => {
+    const to = +(mixing.to===k);
+    if (!isTest) return from+(to-from)*Math.min(1,elapsed/.010);
+    return from*Math.max(0,1-elapsed/.006)+to*Math.max(0,Math.min(1,(elapsed-.014)/.006));
+  });
+  const to = selected();
+  playing.gains.forEach(({gain},k) => {
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(current[k],now);
+    if (isTest) {
+      gain.linearRampToValueAtTime(0,now+.006);
+      gain.setValueAtTime(0,now+.014);
+    }
+    gain.linearRampToValueAtTime(+(k===to),now+(isTest ? .020 : .010));
+  });
+  mixing = {from:current,to,time:now};
+  listened();
+  message('');
+}
+function toggle() { if (playing) stop(); else start(); }
+el('play').onclick = toggle;
+el('seek').oninput = e => {
+  const value = +e.target.value;
+  resumeAfterSeek ||= !!playing;
+  stop();
+  offset = value;
+  draw();
+};
+el('seek').onchange = () => {
+  if (resumeAfterSeek) start();
+  resumeAfterSeek = false;
+};
+function render() {
+  stop();
+  resumeAfterSeek = false;
+  clip = isTest ? Math.min(guesses.length,trials-1) % clips.length : page;
+  const n = isTest ? trials : clips.length;
+  const completed = isTest ? guesses.length : votes.filter(v => v!==null).length;
+  const number = isTest ? Math.min(completed+1,trials) : clip+1;
+  const c = clips[clip];
+  el('pref').setAttribute('aria-pressed',String(!isTest));
+  el('test').setAttribute('aria-pressed',String(isTest));
+  el('count').textContent = completed+' / '+n+' 已记录';
+  el('arrows').hidden = isTest || clips.length===1;
+  el('number').textContent = pad(number)+' / '+pad(n);
+  el('title').textContent = c.title;
+  el('artist').textContent = c.artist;
+  el('seek').max = length();
+  el('duration').textContent = time(length());
+  el('wave').replaceChildren(...c.bars.map((h,i) => {
+    const bar = document.createElement('i');
+    bar.style.height = (8+72*h)+'%';
+    bar.style.left = (100*i/c.bars.length)+'%';
+    return bar;
+  }));
+  offset = label = 0;
+  heard.clear();
+  el('versions').replaceChildren(...samples.slice(0,isTest?3:2).map((key,i) => {
+    const b = document.createElement('button');
+    b.textContent = key;
+    b.insertAdjacentHTML('beforeend','<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 19v-5m6 5V9m6 10V4m6 15v-8"/></svg>');
+    b.onclick = () => choose(i);
+    return b;
+  }));
+  el('question').textContent = isTest ? 'X 和哪个版本相同？' : '你更喜欢哪一个？';
+  const choices = isTest ? ['X 是 A','X 是 B'] : ['更喜欢 A','听不出偏好','更喜欢 B'];
+  el('answers').replaceChildren(...choices.map((text,i) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    if (!isTest) b.setAttribute('aria-pressed', String(votes[clip] === i));
+    b.disabled = revealed && !isTest;
+    b.onclick = () => vote(i);
+    return b;
+  }));
+  el('result').firstChild.textContent = isTest && done() ? '辨别结果 ' : '查看结果 ';
+  message(done() ? '已完成，可以查看结果。' : '');
+  mark();
+  draw();
+}
+function move(step) {
+  if (isTest) return;
+  page = (page+step+clips.length)%clips.length;
+  render();
+}
+function vote(i) {
+  if (!isTest && revealed) return;
+  if (isTest && done()) return results();
+  if (heard.size < (isTest ? 3 : 2)) {
+    message(isTest ? '请先分别试听 A、B 和 X。' : '请先分别试听 A 和 B。');
+    return;
+  }
+  if (isTest) {
+    guesses.push(i);
+  } else {
+    votes[clip] = i;
+    if (!done()) {
+      do { page = (page+1)%clips.length; } while (votes[page]!==null);
+    }
+  }
+  render();
+  if (isTest && done()) results();
+}
+function mode(test) {
+  if (isTest === test) return;
+  isTest = test;
+  render();
+}
+el('prev').onclick = () => move(-1);
+el('next').onclick = () => move(1);
+el('pref').onclick = () => mode(false);
+el('test').onclick = () => mode(true);
+function show(title) {
+  stop();
+  el('details').replaceChildren();
+  el('export').hidden = true;
+  el('heading').textContent = title;
+  el('dialog').showModal();
+  el('dialog').scrollTop = 0;
+}
+function add(text,tag='p') {
+  const p = document.createElement(tag);
+  p.textContent = text;
+  el('details').append(p);
+}
+el('close').onclick = () => el('dialog').close();
+el('help').onclick = () => {
+  show('使用说明');
+  add('先用舒适的小音量。使用同一副耳机，固定耳塞、降噪、系统音效和音量。每段使用固定增益匹配响度。切换时进度不变，波形也不会提示答案。');
+  add('偏好对比\n每段的 A、B 顺序分别随机。按键即可试听。先听人声厚度，再听两侧乐器是否随主唱移动，最后听鼓点与余音。选择后自动换段。全部记录后才揭晓。');
+  add('ABX 辨别\n共 16 轮。X 随机等于 A 或 B，每轮独立抽取。每次换键都有相同的短暂静音，进度继续。只判断相同与否。中途不反馈对错，也不能跳题。两种模式独立分配版本。');
+  add('快捷键 · 空格播放或暂停，A、B、X 切换，方向键调进度。音频与记录只在本地处理。刷新会丢失记录并重新随机。');
+  add('开始前请完整解压。若手机预览器不允许网页播放，可听同目录的 mobile.wav。它使用独立的答案表。','small');
+};
+el('license').onclick = () => {
+  show('音源与许可');
+  for (const c of clips) {
+    add(c.title+' · '+c.artist+'\n'+c.notes);
+    if (c.source) add(c.source+'\n'+c.license,'small');
+  }
+  add(notes);
+};
+function results() {
+  if (!done()) {
+    message('请先完成全部'+(isTest?' 16 轮辨别。':'片段的偏好选择。'));
+    return;
+  }
+  if (isTest) {
+    const correct = guesses.filter((a,i) => a===target[i]).length;
+    let probability = 0, ways = 1;
+    for (let i=0; i<=trials; i++) {
+      if (i>=correct) probability+=ways/2**trials;
+      ways *= (trials-i)/(i+1);
+    }
+    show('辨别结果');
+    add('答对 '+correct+' / 16 · 单侧 p = '+probability.toFixed(5));
+    add('对比版本 · '+names.join(' 与 '));
+    add((correct>=12?'本轮达到了预先设定的辨别门槛。':'这轮证据不足以确认能稳定分辨。')+
+      '按独立随机猜测计算，16 次中答对至少 12 次的概率约为 3.84%。这个结果只检验能否分辨，偏好请单独记录。重复尝试后挑最高分会使结论失效。');
+    answerFile = {mode:'ABX',names,correct,probability,rows:guesses.map((guess,i) => ({
+      title:clips[i%clips.length].title, A:names[testOrder[i%clips.length]],
+      X:samples[target[i]], answer:samples[guess]
+    }))};
+  } else {
+    revealed = true;
+    for (const b of el('answers').children) b.disabled = true;
+    show('偏好结果');
+    const rows = clips.map((c,i) => {
+      const a = names[order[i]], b = names[1-order[i]];
+      const pick = [a,'听不出偏好',b][votes[i]];
+      add(c.title+' · '+pick);
+      add('A = '+a+'，B = '+b+'\n'+c.levels.map((m,j) => names[j]+'  '+m.lufs.toFixed(2)+' LUFS').join('，'),'small');
+      return {title:c.title, A:a, B:b, pick, levels:c.levels};
+    });
+    add('揭晓后锁定选择。记录只代表你在这些片段、设备和音量下的偏好。');
+    answerFile = {mode:'preference',names,rows};
+  }
+  el('export').hidden = false;
+}
+el('result').onclick = results;
+el('export').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(answerFile,null,2)],{type:'application/json'}));
+  a.download = 'Mining-'+answerFile.mode+'.json';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href),30000);
+};
+document.addEventListener('keydown',e => {
+  if (el('dialog').open || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+  const idx = samples.indexOf(e.key.toUpperCase());
+  if (idx!==-1) choose(idx);
+  else if (e.key===' ' && (e.target.tagName!=='BUTTON' || e.target.closest('#versions'))) toggle();
+  else if (['ArrowLeft','ArrowRight'].includes(e.key) && e.target!==el('seek')) {
+    const resume = !!playing;
+    stop();
+    offset = Math.min(length()-.01,Math.max(0,offset+(e.key==='ArrowRight'?1:-1)));
+    draw();
+    if (resume) start();
+  } else return;
+  e.preventDefault();
+});
+window.addEventListener('pagehide',stop);
+document.addEventListener('visibilitychange',() => { if (document.hidden) stop(); });
+render();
+</script>
+</body>
+</html>

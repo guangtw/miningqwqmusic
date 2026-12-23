@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
+// Keep exporting the frozen kernel bank for legacy comparison tools.
 const kernel = readFileSync(path.resolve(dir, '../../public/audio/mining-kernels.json'));
 if (createHash('sha256').update(kernel).digest('hex') !== '2c837afa6cd75dc0574f92344847d09112825fe88a5712f3940a8cd799279357') throw Error('Unexpected Mining kernels');
 writeFileSync(path.join(dir, 'kernels.bin'), Buffer.concat(JSON.parse(kernel)['48000'].map(s => Buffer.from(s, 'base64'))));

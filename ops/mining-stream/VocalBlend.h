@@ -1,10 +1,11 @@
 #pragma once
 
 #include "Radix2.h"
+#include "TransientBlend.h"
 #include "VoiceMask.h"
 
 namespace mining {
-// Continuous, bounded-memory D+ pre-mix. A 40 ms Hann window at a 10 ms
+// Continuous, bounded-memory vocal contour. A 40 ms Hann window at a 10 ms
 // hop is zero-padded to 2048 bins. Its four squared overlaps sum to 1.5.
 class VocalBlend {
     using Complex = std::complex<double>;
@@ -15,10 +16,11 @@ class VocalBlend {
     std::array<Complex, n> fftData_{};
     Radix2<n> fft_;
     VoiceMask estimator_;
-    VoiceMask::Power mask_{};
+    VoiceMask::Power mask_{}, centered_{};
     int pos_ = 0;
-    double active_ = 0, exposure_ = 0, harsh_ = 0;
-    double level_ = 0, extra_ = 0, dry_ = 0, ahead_ = 0;
+    double active_ = 0, fullness_ = 0, exposure_ = 0, harsh_ = 0;
+    double level_ = 0, extra_ = 0;
+    TransientBlend transient_;
 
     static double ramp(double t) {
         t = std::clamp(t, 0., 1.);
@@ -44,6 +46,8 @@ class VocalBlend {
             const double power = m[k] + s[k];
             const double p = estimate[k];
             mask_[k] += .46 * (p - mask_[k]);
+            const double center = ramp((m[k] / (power + .003) - .62) / .34);
+            centered_[k] += .18 * (center - centered_[k]);
             if (k >= 6 && k < 192) {
                 voice += m[k] * p;
                 bed += power - m[k] * p;
@@ -60,7 +64,11 @@ class VocalBlend {
         for (int k = 6; k < 191; ++k)
             if (m[k] > .003 + peak * .002 && m[k] > m[k - 1] && m[k] > m[k + 1])
                 ++peaks;
-        const double confidence = ramp((peaks - 3.) / 5) * ramp(voice / (voice + bed + .1) * 5) * ramp(voice / 6);
+        // A rich, centered instrument can benefit from a small body
+        // contour independently of whether the lead is classified as voice.
+        const double rich = ramp((peaks - 3.) / 5);
+        fullness_ += .096 * (rich * ramp(body / 42) - fullness_);
+        const double confidence = rich * ramp(voice / (voice + bed + .1) * 5) * ramp(voice / 6);
         active_ += (confidence > active_ ? .19 : .066) * (confidence - active_);
         const double quiet = 1 - ramp((voice - 3200) / 11600);
         const double exposed = ramp((treble / (otherHigh + .08) - .55) / 1.72) * quiet;
@@ -68,11 +76,12 @@ class VocalBlend {
         const double hiss = ramp((treble / (body + 4) - .055) / .35);
         harsh_ += (hiss > harsh_ ? .48 : .14) * (hiss - harsh_);
         const double contour = exposure_ * (1 - .54 * harsh_);
-        // Keep the original side spectrum independent of vocal confidence.
-        const double lift = active_ * (gain(2.) - 1);
+        const double lift = active_ * (gain(1.58) - 1);
+        const double bodyLift = fullness_ * (gain(.45) - 1);
 
-        // Add only a smooth, phase-aligned vocal estimate. Leave the dry
-        // mix in place; avoid lifting exposed upper harmonics twice.
+        // Apply a single positive, real gain to both channels in a bin.
+        // Boosting just M would pull a panned instrument toward the center
+        // whenever it coincides with the lead.
         double total = 0, added = 0;
         for (int k = 0; k <= n / 2; ++k) {
             const int j = std::min(VoiceMask::group(k), VoiceMask::groups - 1);
@@ -85,16 +94,18 @@ class VocalBlend {
             const double sheen = ramp((hz - 4700) / 1800) * (1 - ramp((hz - 8500) / 4500));
             const double soften = contour * (.55 * bell + .49 * air - .33 * vowel + .17 * sheen);
             const double deEss = .53 * harsh_ * ramp((hz - 3600) / 3550);
-            const double vocal = ramp((p - .075) / .92) * ramp((hz - 80) / 105) * (1 - ramp((hz - 17000) / 4800));
-            const double gm =
-                1 + lift * (vocal * std::max(0., 1 - soften - deEss) + .19 * (1 - ramp((hz - 75) / 115)));
+            const double vocal = ramp((p - .075) / .92) * ramp((hz - 95) / 140)
+                               * (1 - ramp((hz - 5400) / 4000));
+            const double warmth = 1 - .08 * ramp((hz - 700) / 2350);
+            const double correction = std::clamp(warmth - .6 * soften - deEss, 0., 1.18);
+            const double tone = ramp((hz - 95) / 135) * (1 - ramp((hz - 440) / 1100));
+            const double g = 1 + bodyLift * centered_[j] * tone + lift * vocal * correction;
             const int mirror = (n - k) % n;
-            const auto a = fftData_[k], b = std::conj(fftData_[mirror]);
-            const auto mid = (a + b) * .5, is = (a - b) * .5;
-            total += std::norm(mid) + std::norm(is);
-            added += std::norm(mid) * (gm * gm - 1);
-            fftData_[k] = mid * gm + is;
-            fftData_[mirror] = std::conj(mid * gm - is);
+            const double power = .5 * (std::norm(fftData_[k]) + std::norm(fftData_[mirror]));
+            total += power;
+            added += power * (g * g - 1);
+            fftData_[k] *= g;
+            if (mirror != k) fftData_[mirror] *= g;
         }
         level_ += .034 * (total - level_);
         extra_ += .034 * (added - extra_);
@@ -104,7 +115,7 @@ class VocalBlend {
             output_[(pos_ + i) % size] += fftData_[i] * (window_[i] * trim / (1.5 * n));
     }
 
-  public:
+public:
     static constexpr int latency = size;
     VocalBlend() {
         for (int i = 0; i < size; ++i)
@@ -113,9 +124,8 @@ class VocalBlend {
     void process(float *stereo, size_t frames) {
         for (size_t i = 0; i < frames; ++i) {
             const auto x = input_[pos_];
-            dry_ += .011 * (std::norm(x) - dry_);
-            ahead_ += .011 * (std::norm(input_[(pos_ + 240) % size]) - ahead_);
-            const auto y = x + ramp(8 * dry_ / (ahead_ + 1e-10)) * (output_[pos_] - x);
+            const auto y = transient_.blend(
+                x, input_[(pos_ + 240) % size], input_[(pos_ + 32) % size], output_[pos_]);
             const double l = stereo[2 * i], r = stereo[2 * i + 1];
             input_[pos_] = {(l + r) * .5, (l - r) * .5};
             output_[pos_] = {};

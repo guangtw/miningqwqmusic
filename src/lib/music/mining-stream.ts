@@ -33,7 +33,7 @@ export async function renderSeekPcm(source: PcmSource, frames: number, signal: A
   save: (bytes: Buffer) => Promise<void>) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
-  const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)], stop);
+  const stage = launch(path.join(dir, "stage"), [String(frames)], stop);
   let rendered = 0;
   const tasks = [stage.closed, pipeline(Readable.from(source(stop)), async function* (chunks) {
     for await (const chunk of chunks) {
@@ -60,8 +60,12 @@ export async function renderStream(input: Response, frames: number, signal: Abor
   }
   // The codec only sees the response body from the authorized resolver.
   const opts = ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1"];
+  // Use libswresample's built-in Kaiser filter, including on servers
+  // without libsoxr. Native 48 kHz input needs no rate conversion.
+  const convert = "aresample=48000:filter_size=96:cutoff=0.935:kaiser_beta=11.5:tsf=dblp";
   const decoder = launch(ffmpeg, [...opts, "-protocol_whitelist", "pipe", "-format_whitelist", "mp3,flac,wav,mov,aac,ogg",
-    "-probesize", "131072", "-analyzeduration", "100000", "-i", "pipe:0", "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"], stop);
+    "-probesize", "131072", "-analyzeduration", "100000", "-i", "pipe:0", "-map", "0:a:0",
+    "-af", convert, "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"], stop);
   // The stage always emits stereo PCM24 at 48 kHz. Limit input probing so the
   // first FLAC frame can leave while subsequent PCM is still being rendered.
   const encoder = launch(ffmpeg, [...opts, "-f", "s24le", "-ar", "48000", "-ac", "2",

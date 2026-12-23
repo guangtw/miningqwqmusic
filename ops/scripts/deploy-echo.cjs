@@ -209,9 +209,10 @@ async function liveAccountQa(origin) {
   execFileSync(node, [path.join(packageDir, 'ops/verify-login-protection.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 90000 });
   execFileSync(node, [path.join(packageDir, 'ops/verify-account-session.cjs'), origin, loginRelease], { stdio: 'inherit', timeout: 150000 });
   const streamFiles = ['src/lib/music/session-mining.ts', 'src/lib/music/mining-stream.ts', 'src/lib/music/mining-scheduler.ts',
-    'src/lib/music/mining-assets.ts', 'src/lib/music/mining-transfer.ts', 'ops/mining-stream/stage.cpp', 'ops/mining-stream/FrozenStage.h',
-    'ops/mining-stream/InEarStage.h', 'ops/mining-stream/PeakGuard.h', 'ops/mining-stream/StreamEq.h', 'ops/mining-stream/StreamConvolution.h',
-    'ops/mining-stream/SpectralContrast.h', 'ops/mining-stream/Radix2.h',
+    'src/lib/music/mining-assets.ts', 'src/lib/music/mining-transfer.ts', 'src/lib/mining-profile.ts',
+    'ops/mining-stream/build.mjs', 'ops/mining-stream/stage.cpp',
+    'ops/mining-stream/InEarStage.h', 'ops/mining-stream/PeakGuard.h', 'ops/mining-stream/ToneControl.h',
+    'ops/mining-stream/SpectralContrast.h', 'ops/mining-stream/Radix2.h', 'ops/mining-stream/TransientBlend.h',
     'ops/mining-stream/VocalBlend.h', 'ops/mining-stream/VoiceMask.h', 'ops/mining-stream/VoiceWeights.h'];
   if (streamFiles.some(file => !fs.existsSync(path.join(previousMusic, file)) ||
       digest(path.join(previousMusic, file)) !== digest(path.join(musicRelease, file)))) {

@@ -3,7 +3,7 @@ import { canUseWordTiming } from '../lib/lrc';
 import { createAudio } from './createAudio';
 import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
-import { MINING_PROFILE } from '@/src/lib/mining-profile';
+import { MINING_PROFILE, miningInput } from '@/src/lib/mining-profile';
 import { api, harmonyMedia, legacyHarmonyTransport, miningAvailable, mobilePlayback } from '../config/site';
 import { authStore, pushRecent } from '../lib/account';
 import type { OfflineAudioSource, PlayQualityLevel, PlaySource, PlayUnblockMode } from '../api/types';
@@ -327,6 +327,9 @@ export function playbackSnapshot(): string[] {
     : local?.mime === 'audio/wav' || /\.wav$/i.test(path) ? 'WAV' : '';
   const session = cloudSource?.renderVersion === 'mining-session-flac-v1';
   if (session) {
+    const { inputLevel, inputBitrate } = miningInput({ level: cloudSource.inputLevel, bitrate: cloudSource.inputBitrate });
+    const tier = inputLevel ? getPlayQualityLabel(inputLevel) : '档位未确认';
+    rows.push('渲染前音源 · ' + tier + (inputBitrate ? ' · ' + Math.round(inputBitrate / 1000) + ' kbps' : ''));
     const profile = cloudSource.miningProfile === MINING_PROFILE ? MINING_PROFILE : '调音版本未确认';
     rows.push([format, '48 kHz / 24 bit', profile].filter(Boolean).join(' · '));
   } else if (local?.rendition === 'mining') {
@@ -641,10 +644,10 @@ async function miningPlayback(id: string, eq: boolean, signal: AbortSignal, mode
     const copy = await findRenderedCopy(id, mode, signal).catch(() => undefined);
     signal.throwIfAborted();
     if (copy) {
-      const { local, resolvedVia, catalogFileMatch } = copy;
+      const { local, resolvedVia, catalogFileMatch, inputLevel, inputBitrate } = copy;
       return { trackId: id, url: local.url, local, preview: false, eq: true, sampleRate: 48000,
         frames: local.durationMs * 48, durationMs: local.durationMs, renderVersion: 'mining-session-flac-v1',
-        resolvedVia, catalogFileMatch };
+        miningProfile: MINING_PROFILE, inputLevel, inputBitrate, resolvedVia, catalogFileMatch };
     }
   }
   return music.miningSource(id, eq, signal, mode);

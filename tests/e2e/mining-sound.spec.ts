@@ -242,7 +242,7 @@ for (const inferred of [false, true]) {
   });
 }
 
-test('unavailable Mining stays silent until the listener chooses ordinary playback', async ({ page, isMobile }) => {
+test('unavailable Mining stays silent until the listener chooses ordinary playback @mobile-gate', async ({ page, isMobile }) => {
   // Track 203 has no Mining grant even in the opt-in catalog.
   const log = await prepare(page, { sound: 'mining' }, { trackId: '203' });
   await play(page);
@@ -273,6 +273,7 @@ test('iPhone browser starts cold Mining with finite stereo PCM24 and no native b
   }
   await page.route('**/201/mining?eq=1', route => route.fulfill({ json: { code: 0, data: {
     trackId: '201', url, eq: true, preview: false, frames, sampleRate: 48000, durationMs: 10000,
+    miningProfile: 'inear-v5', inputLevel: 'exhigh', inputBitrate: 320000,
     growing: true, bufferPreparation: true, audience: 'playback-authorized', renderVersion: 'mining-session-flac-v1',
   } } }));
   await page.route('**' + url + '?buffer=1', route => route.fulfill({ status: 204 }));
@@ -289,6 +290,12 @@ test('iPhone browser starts cold Mining with finite stereo PCM24 and no native b
   expect(capture.markers.some(m => m.rms > .01 && Math.abs(m.hz - 440) < 35)).toBe(true);
   expect(log.original).toHaveLength(0);
   expect(log.localDSP).toEqual([]);
+  await page.evaluate(() => { location.hash = '#/settings'; });
+  await page.locator('.playback-info summary').click();
+  const snapshot = page.locator('.playback-readings');
+  await expect(snapshot).toContainText('渲染前音源 · 极高 · 320 kbps');
+  await expect(snapshot).toContainText('WAV · 48 kHz / 24 bit · inear-v5');
+  await expect(snapshot).not.toContainText('session-');
 });
 
 test('dragging a cold track selects the latest uncached position beyond the decoder timeout', async ({ page, isMobile }) => {
@@ -775,3 +782,27 @@ for (const shell of ['legacy Harmony', 'Harmony', 'Android']) {
     expect(log.localDSP).toEqual([]);
   });
 }
+
+// A read-only element gain is a test condition, not a claim about the host
+// browser. Exercise the real media decoder and reveal only local diagnostics.
+test('a read-only media volume stays distinguishable from the saved level @mobile-lifecycle', async ({ page, isMobile }) => {
+  test.skip(!isMobile);
+  await prepare(page, { quality: 'exhigh', sound: 'original' }, { seconds: 20 });
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
+      configurable: true, get() { return 1; }, set() {},
+    });
+  });
+  await play(page);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  await visibility(page, true);
+  await visibility(page, false);
+  await page.evaluate(() => { location.hash = '#/settings'; });
+  await page.locator('.playback-info summary').click();
+  const snapshot = page.locator('.playback-readings');
+  await expect(snapshot).toContainText('设定 80% · 播放器读数 100%（0.00 dB）');
+  await expect(snapshot).toContainText('网页音量不可调');
+  await page.getByRole('button', { name: '刷新读数' }).click();
+  await expect(snapshot).not.toContainText('ordinary-synthetic');
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+});

@@ -1,3 +1,4 @@
+import type { MiningInput } from '@/src/lib/mining-profile';
 import { api, covers, legacyHarmonyTransport } from '../config/site';
 import { toplistCover } from '../lib/covers';
 import { authed } from '../lib/account';
@@ -27,7 +28,7 @@ import type {
 const p = api.paths;
 let miningPlayer: string | undefined;
 
-interface MiningSource extends Pick<PlaySource, 'resolvedVia' | 'catalogFileMatch'> {
+interface MiningSource extends Pick<PlaySource, 'resolvedVia' | 'catalogFileMatch'>, MiningInput {
   trackId: string;
   url: string;
   preview: false;

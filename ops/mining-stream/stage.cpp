@@ -1,35 +1,36 @@
-#include "StreamConvolution.h"
+#include "InEarStage.h"
 #include "VocalBlend.h"
 #include <cstdio>
-#include <cstdlib>
+#include <charconv>
+#include <cstdint>
 #include <cstring>
 
 // Input is interleaved 48 kHz float32 stereo. Output is little-endian PCM24.
 int main(int argc, char** argv) {
-    // The local audition tool supplies an already enhanced mix. Session
-    // playback always uses the default streaming estimator.
-    const bool preblended = argc == 4 && std::strcmp(argv[3], "--preblended") == 0;
-    if (argc != 3 && !preblended) return 1;
-    const long target = std::atol(argv[2]);
-    if (target < 1 || target > 48000L * 1200) return 1;
-    mining::Kernels bank;
-    FILE* kernels = std::fopen(argv[1], "rb");
-    if (!kernels) return 1;
-    for (auto part : {std::make_pair(bank.center.data(), bank.center.size()),
-                      std::make_pair(bank.crossfeed.data(), bank.crossfeed.size()),
-                      std::make_pair(bank.surround.data(), bank.surround.size())}) {
-        if (std::fread(part.first, sizeof(float), part.second, kernels) != part.second) return 1;
+    // The local audition tool may supply an already enhanced mix. Both
+    // versions compensate their actual delay, including at the end of a song.
+    const bool preblended = argc >= 3 && std::strcmp(argv[argc-1], "--preblended") == 0;
+    const int args = argc - int(preblended);
+    if (args != 2 && args != 3) return 1;
+    // Accept the previous CLI for existing probes. Its first argument
+    // identified the old spatial kernels, which v5 no longer convolves.
+    if (args == 3) {
+        FILE* legacy = std::fopen(argv[1], "rb");
+        if (!legacy) return 1;
+        std::fclose(legacy);
     }
-    std::fclose(kernels);
+    const char* arg = argv[args - 1];
+    const char* end = arg + std::strlen(arg);
+    long target = 0;
+    const auto parsed = std::from_chars(arg, end, target);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || target < 1 || target > 48000L * 1200) return 1;
     mining::InEarStage stage;
     mining::VocalBlend vocals;
-    mining::StreamEq eq(mining::StreamEq::Profile::InEar);
-    mining::StreamConvolution convolution(bank);
     std::array<float, 4096 * 2> block{};
     long input = 0, written = 0, skip = mining::InEarStage::latency + (preblended ? 0 : mining::VocalBlend::latency);
     auto emit = [&](long frames) {
         if (!preblended) vocals.process(block.data(), frames);
-        convolution.process(stage, eq, block.data(), frames);
+        stage.process(block.data(), frames);
         const long offset = std::min(skip, frames);
         skip -= offset;
         const long count = std::min(target - written, frames - offset);
@@ -42,11 +43,24 @@ int main(int argc, char** argv) {
         }
         return std::fwrite(pcm.data(), 6, count, stdout) == size_t(count);
     };
-    while (const long frames = std::fread(block.data(), 2 * sizeof(float), 4096, stdin)) {
+    while (const size_t bytes = std::fread(block.data(), 1, sizeof(block), stdin)) {
+        if (bytes % (2 * sizeof(float))) return 1;
+        const long frames = static_cast<long>(bytes / (2 * sizeof(float)));
+        // Check bits before DSP. Under -ffast-math the compiler can assume
+        // isfinite(float) is always true. A NaN would poison all later frames.
+        for (long i = 0; i < 2 * frames; ++i) {
+            uint32_t bits;
+            std::memcpy(&bits, &block[i], sizeof(bits));
+            if ((bits & 0x7f800000U) == 0x7f800000U) return 1;
+        }
+        // A decoder can supply trailing encoder padding beyond the advertised
+        // duration. Drain it (within the tolerance), but never let lookahead
+        // see content the listener won't receive. Flush both paths to silence.
+        const long keep = std::clamp(target - input, 0L, frames);
         input += frames;
-        if (input > target + 48000 || !emit(frames)) return 1;
+        if (input > target + 48000 || (keep && !emit(keep))) return 1;
     }
-    if (std::ferror(stdin) || std::abs(target - input) > 48000) return 1;
+    if (std::ferror(stdin) || !input || std::abs(target - input) > 48000) return 1;
     while (written < target) {
         block.fill(0);
         if (!emit(std::min<long>(4096, target - written + skip))) return 1;

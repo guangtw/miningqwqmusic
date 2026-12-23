@@ -53,7 +53,7 @@ afterEach(() => {
 
 describe('MiningOffline v1', () => {
   it.each(['mining.completed-cache.v1', 'mining.completed-cache.inear-v1',
-    'mining.completed-cache.inear-v2', 'mining.completed-cache.inear-v3'])(
+    'mining.completed-cache.inear-v2', 'mining.completed-cache.inear-v3', 'mining.completed-cache.inear-v4'])(
     'ignores pre-upgrade mix %s even when its source is still current', async key => {
       const calls = install(() => caps);
       localStorage.setItem(key, JSON.stringify([{ id: row.id, track: track.id, input: source.offline!.md5,
@@ -269,12 +269,27 @@ describe('song menu download', () => {
   });
 });
 
+it.each([undefined, 'inear-v4', 'unknown'])('does not cache a render of a different or unconfirmed profile (%s)', async profile => {
+  const key = 'b'.repeat(64);
+  const url = '/api/music/track/' + track.id + '/mining/session-' + key + '.flac';
+  const calls = install(command => command === 'capabilities' ? { ...caps, renderedPlaybackCache: true, cacheEnabled: true } : { id: row.id });
+  const rendered = { ...source.offline!, url: 'https://echo.miningqwq.cn/api/music/track/' + track.id + '/mining/cache-' + key + '.flac' };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ code: 0, data: {
+    trackId: track.id, rendition: 'mining', miningProfile: profile, sourceMd5: source.offline!.md5, offline: rendered,
+  } }));
+  vi.stubGlobal('fetch', fetcher);
+  await recordAudibleCache(track, undefined, undefined, url);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(calls.mock.calls.map(([command]) => command)).not.toContain('start');
+});
+
 it('stores the rendered bytes after output and ignores a late render if the listener switched back', async () => {
   const key = 'a'.repeat(64);
   const url = '/api/music/track/' + track.id + '/mining/session-' + key + '.flac';
   const rendered = { ...source.offline!, url: 'https://echo.miningqwq.cn/api/music/track/' + track.id + '/mining/cache-' + key + '.flac' };
   const calls = install(command => command === 'capabilities' ? { ...caps, renderedPlaybackCache: true, cacheEnabled: true } : { id: row.id });
-  const manifest = () => Response.json({ code: 0, data: { trackId: track.id, rendition: 'mining', sourceMd5: source.offline!.md5, offline: rendered } });
+  const manifest = () => Response.json({ code: 0, data: { trackId: track.id, rendition: 'mining',
+    miningProfile: 'inear-v5', sourceMd5: source.offline!.md5, offline: rendered } });
   const fetcher = vi.fn().mockResolvedValueOnce(manifest());
   vi.stubGlobal('fetch', fetcher);
   await recordAudibleCache(track, undefined, undefined, url);

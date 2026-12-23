@@ -1,4 +1,4 @@
-import { MINING_PROFILE } from '@/src/lib/mining-profile';
+import { MINING_PROFILE, miningInput } from '@/src/lib/mining-profile';
 import type { OfflineAudioSource, PlayQualityLevel, PlayUnblockMode, Track } from '@/src/types/music';
 import { isPlayQualityLevel } from '@/src/lib/play-quality';
 import { music } from '../api/music';
@@ -235,7 +235,7 @@ export async function findRenderedCopy(track: string, mode: PlayUnblockMode, sig
   const source = await music.playUrl(track, 'hires', authStore.get().token, signal, mode, 'v1');
   signal.throwIfAborted();
   if (source.trackId === track && source.preview === false && source.access === 'free' && source.offline?.md5 === copy.input) {
-    return { local, resolvedVia: source.resolvedVia, catalogFileMatch: source.catalogFileMatch };
+    return { local, resolvedVia: source.resolvedVia, catalogFileMatch: source.catalogFileMatch, ...miningInput(source) };
   }
 }
 
@@ -275,7 +275,10 @@ export async function recordAudibleCache(track: Track, local?: OfflinePlayback,
       signal: AbortSignal.timeout(125000) });
     if (!response.ok) return;
     const { data } = await response.json();
-    if (data?.trackId !== track.id || data.rendition !== 'mining' || !data.offline || !/^[a-f0-9]{32}$/.test(data.sourceMd5)) return;
+    // During a rolling client update the session and this bundle can have
+    // different tunings. Never label a previous render with the current key.
+    if (data?.trackId !== track.id || data.rendition !== 'mining' || data.miningProfile !== MINING_PROFILE ||
+        !data.offline || !/^[a-f0-9]{32}$/.test(data.sourceMd5)) return;
     await orderCacheWrite(track.id, async () => {
       checkGeneration(account);
       if (localStorage.getItem(stampKey) !== stamp) return;

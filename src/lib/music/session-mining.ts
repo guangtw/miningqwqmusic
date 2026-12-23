@@ -1,4 +1,4 @@
-import { MINING_PROFILE } from "@/src/lib/mining-profile";
+import { MINING_PROFILE, miningInput, type MiningInput } from "@/src/lib/mining-profile";
 import { createHash, randomBytes } from "node:crypto";
 import { open, unlink, statfs, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,7 +76,7 @@ async function session(request: Request) {
 }
 
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode; demand: MiningPlaybackDemand;
-  recording?: Pick<PlaySource, "resolvedVia" | "catalogFileMatch">;
+  recording?: Pick<PlaySource, "resolvedVia" | "catalogFileMatch"> & MiningInput;
   warmedNext?: boolean;
   seekWindow?: SeekWindow; cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 // Retain the decoded source only for this authorized job. Each seek reads the same
@@ -384,7 +384,7 @@ async function resolveRecording(ticket: Ticket) {
   if (!url || source.trackId !== ticket.id || source.preview !== false || source.restrictionReason ||
       !["primary", "unblock"].includes(source.resolvedVia ?? "") || !["free", "vip"].includes(source.access ?? "") ||
       !source.durationMs) throw unavailable();
-  ticket.recording = { resolvedVia: source.resolvedVia, catalogFileMatch: source.catalogFileMatch };
+  ticket.recording = { resolvedVia: source.resolvedVia, catalogFileMatch: source.catalogFileMatch, ...miningInput(source) };
   const { frames, maxBytes } = streamGeometry(source.durationMs);
   ticket.until = Math.min(ticket.until, source.expiresAt ? Date.parse(source.expiresAt) : Infinity,
     Date.now() + (source.ttlSeconds ?? MAX_AGE / 1000) * 1000);
@@ -618,7 +618,8 @@ export async function miningCacheManifest(request: Request, id: string, key: str
   job.cacheKey ||= randomBytes(32).toString("hex");
   job.cacheUntil = Math.min(Date.now() + 120000, ticket.until, grant.until);
   const url = "https://echo.miningqwq.cn/api/music/track/" + id + "/mining/cache-" + job.cacheKey + ".flac";
-  return { trackId: id, preview: false, access: "free", rendition: "mining", sourceMd5: job.inputMd5, url, offline: {
+  return { trackId: id, preview: false, access: "free", rendition: "mining", miningProfile: MINING_PROFILE,
+    sourceMd5: job.inputMd5, url, offline: {
     url, mime: "audio/flac", level: "hires", durationMs: Math.round(job.frames / 48), bytes: job.written, md5: job.outputMd5
   } };
 }

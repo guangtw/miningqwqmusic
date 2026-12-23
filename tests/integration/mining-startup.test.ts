@@ -19,7 +19,7 @@ async function prepare(id: string) {
   const name = src.url.split('/').at(-1)!;
   const key = name.slice(8, -5);
   cleanups.push(() => releaseSessionMining(request(), id, key));
-  return { name, key };
+  return { name, key, src };
 }
 beforeEach(() => {
   version = 1;
@@ -46,6 +46,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+});
+
+it.each([true, false])('distinguishes a requested fallback tier from confirmed input metadata (inferred %s)', async inferred => {
+  const lookupSource = lookup.getMockImplementation()!;
+  lookup.mockImplementationOnce(async id => ({ ...await lookupSource(id), level: 'hires', levelInferred: inferred,
+    bitrate: 921000, offline: { md5: 'private' } }));
+  const { src } = await prepare('87006');
+  expect(src.inputLevel).toBe(inferred ? undefined : 'hires');
+  expect(src.inputBitrate).toBe(921000);
+  expect(src.miningProfile).toBe('inear-v5');
+  expect(src).not.toHaveProperty('level');
+  expect(JSON.stringify(src)).not.toMatch(/private|fixture.music/);
 });
 
 it('keeps an existing web player across two real proxy refreshes but never a login or a failed refresh', async () => {

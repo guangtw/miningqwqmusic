@@ -478,12 +478,24 @@ it('distinguishes a Harmony web element and the server profile from the cache re
   vi.stubGlobal('miningUsesWebAudioElement', true);
   mockSession();
   const source = sources.mining.getMockImplementation()!;
-  sources.mining.mockImplementation(async id => ({ ...await source(id), miningProfile: 'inear-v4' }));
+  sources.mining.mockImplementation(async id => ({ ...await source(id), miningProfile: 'inear-v5', inputLevel: 'exhigh', inputBitrate: 320000 }));
   const player = await start('mining', true);
   const text = player.playbackSnapshot().join(' ');
   expect(text).toContain('鸿蒙客户端 · 网页音频');
-  expect(text).toContain('48 kHz / 24 bit · inear-v4');
-  expect(text).toContain('客户端成品索引 inear-v4');
+  expect(text).toContain('渲染前音源 · 极高 · 320 kbps');
+  expect(text).toContain('48 kHz / 24 bit · inear-v5');
+  expect(text).toContain('客户端成品索引 inear-v5');
   expect(text).toContain('-1.94 dB');
   expect(text).not.toContain('session-');
+});
+
+it('does not turn an unknown source or a malformed reading into a lossless claim', async () => {
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id),
+    inputLevel: 'https://example.invalid/private', inputBitrate: 'secret' }));
+  const player = await start('mining', true);
+  const text = player.playbackSnapshot().join(' ');
+  expect(text).toContain('渲染前音源 · 档位未确认');
+  expect(text).not.toMatch(/secret|private|example|kbps|无损|Hi-Res/);
 });

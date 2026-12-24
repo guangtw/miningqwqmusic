@@ -82,7 +82,8 @@ type Ticket = { owner: string; player: string; version: number; until: number; k
 // Retain the decoded source only for this authorized job. Each seek reads the same
 // resampled frames as normal playback, including codec delay and gapless trimming.
 type SeekWindow = {
-  first: number; last: number; file?: FileHandle; controller: AbortController; reserved: number; readers: number;
+  first: number; last: number; prefetchUntil: number;
+  file?: FileHandle; controller: AbortController; reserved: number; readers: number;
 };
 const RATE = 48000;
 // Preserve existing seek boundaries. Both the v6 analysis hop (480 frames)
@@ -230,13 +231,20 @@ function seekWindow(job: Job, ticket: Ticket, frame: number) {
   // The readiness probe includes one second of read-ahead. Keep four more
   // seconds before it for decoders which round their initial byte request down.
   const first = Math.max(0, frame - 5 * RATE);
+  const prefetchUntil = Math.min(job.frames, first + 8 * RATE);
   const shared = [...job.seekWindows].find(w => w.first <= first && first <= w.last + 5 * RATE);
-  if (shared && ticket.seekWindow === shared) return shared;
-  detachWindow(job, ticket);
-  if (shared) { ticket.seekWindow = shared; return shared; }
+  if (ticket.seekWindow !== shared) detachWindow(job, ticket);
+  if (shared) {
+    ticket.seekWindow = shared;
+    if (prefetchUntil > shared.prefetchUntil) {
+      shared.prefetchUntil = prefetchUntil;
+      job.events.emit("seekDemand");
+    }
+    return shared;
+  }
   if (!job.decodedFile || first < Math.floor(job.pcmBytes / 6) + PREROLL) return;
   if (job.seekWindows.size >= 3) return;
-  const window: SeekWindow = { first, last: first, reserved: 0, readers: 0, controller: new AbortController() };
+  const window: SeekWindow = { first, last: first, prefetchUntil, reserved: 0, readers: 0, controller: new AbortController() };
   job.seekWindows.add(window);
   ticket.seekWindow = window;
   const signal = AbortSignal.any([job.controller.signal, window.controller.signal]);
@@ -248,7 +256,16 @@ function seekWindow(job: Job, ticket: Ticket, frame: number) {
     window.file = file;
     window.reserved = bytes;
     let skipped = (first - start) * 6, written = 0;
-    await renderSeekPcm(active => decodedFrames(job, start, active), job.frames - start, signal,
+    // A probe or short range doesn't need a second full-song render. Wait
+    // before taking a scheduler slot, and always keep draining worker output.
+    async function* seekInput(active: AbortSignal) {
+      for await (const block of decodedFrames(job, start, active)) {
+        while (!job.done && !window.readers && window.last >= window.prefetchUntil)
+          await once(job.events, "seekDemand", { signal: active });
+        yield block;
+      }
+    }
+    await renderSeekPcm(seekInput, job.frames - start, signal,
       rendered => pool.scheduler.acquire(() => {
         let cursor = frame / RATE;
         for (const t of job.tickets) if (t.seekWindow === window && t.demand.startedAt)
@@ -347,6 +364,7 @@ async function render(job: Job, url: string, maxBytes: number, reusedSource: boo
   if (job.written <= job.audioStart || job.pcmBytes !== job.frames * 6) throw unavailable();
   job.outputMd5 = outputDigest.digest("hex");
   job.done = true;
+  job.events.emit("seekDemand");
   // The canonical result now serves future seeks. Active seek readers retain
   // their own window until they change target or retire the ticket.
   job.reserved -= maxBytes - job.written;
@@ -513,7 +531,7 @@ export async function openSessionMining(request: Request, id: string, key: strin
     if (wave && selectedWindow === undefined && position >= 44) {
       const w = ticket.seekWindow;
       selectedWindow = w && position >= 44 + w.first * 6 && job.seekWindows.has(w) ? w : null;
-      if (selectedWindow) selectedWindow.readers++;
+      if (selectedWindow && ++selectedWindow.readers === 1) job.events.emit("seekDemand");
     }
     const window = selectedWindow;
     if (window && job.seekWindows.has(window)) {

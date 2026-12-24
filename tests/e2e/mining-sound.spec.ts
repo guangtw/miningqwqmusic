@@ -262,6 +262,7 @@ test('Mining gain inspector follows the active session, pause and band selection
   const dry = dialog.locator('path.dry');
   const wet = dialog.locator('path.wet');
   await expect(dry).toHaveAttribute('d', /^M/);
+  await expect(dialog.getByText('差异放大')).toBeVisible();
   const dryStart = await dry.getAttribute('d');
   await expect(dry).not.toHaveAttribute('d', dryStart!);
   const initial = await wet.getAttribute('d');
@@ -276,6 +277,9 @@ test('Mining gain inspector follows the active session, pause and band selection
   await dialog.getByRole('slider', { name: '查看频段' }).fill('10');
   await expect(dialog.locator('.gain-value')).toContainText('250 Hz');
   await expect(dialog.locator('.gain-value')).toContainText('-1.3 dB');
+  const gap = await dialog.locator('.gain-cursor i').evaluateAll(points =>
+    points[1].getBoundingClientRect().top - points[0].getBoundingClientRect().top);
+  expect(gap).toBeGreaterThan(12);
   expect(calls).toBe(1);
   await page.evaluate(() => { Reflect.get(window, 'playedMedia').currentTime = 8; });
   await dialog.getByRole('slider', { name: '查看频段' }).fill('16');

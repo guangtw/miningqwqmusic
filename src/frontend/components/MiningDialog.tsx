@@ -17,17 +17,17 @@ const db = (n: number) => (n > 0 ? '+' : '') + n.toFixed(1);
 const left = (i: number) => i / 29 * 100 + '%';
 
 // Bounded control points. Missing references leave a gap, never a made-up zero.
-function curves(row: GainRow, y: (n: number) => number, base: number) {
+function curves(row: GainRow) {
   let line = '', area = '';
   row.forEach((value, i) => {
     if (value === null) return;
     const x = i * 30;
     const previous = row[i - 1];
-    const segment = previous == null ? 'M' + x + ' ' + y(value) :
-      'C' + (x - 17) + ' ' + y(previous) + ' ' + (x - 13) + ' ' + y(value) + ' ' + x + ' ' + y(value);
+    const segment = previous == null ? 'M' + x + ' ' + value :
+      'C' + (x - 17) + ' ' + previous + ' ' + (x - 13) + ' ' + value + ' ' + x + ' ' + value;
     line += segment;
-    area += previous == null ? 'M' + x + ' ' + base + 'L' + x + ' ' + y(value) : segment;
-    if (row[i + 1] == null) area += 'L' + x + ' ' + base + 'Z';
+    area += previous == null ? 'M' + x + ' 200L' + x + ' ' + value : segment;
+    if (row[i + 1] == null) area += 'L' + x + ' 200Z';
   });
   return { line, area };
 }
@@ -39,10 +39,18 @@ function GainPlot({ url, open }: { url: string; open: boolean }) {
   const dry = row?.slice(0, 30) ?? [];
   const wet = row?.slice(30) ?? [];
   const { center = -40, spread = 8 } = scale ?? {};
-  // Same function for both signals, with gently compressed tails.
-  const y = (n: number) => 100 - 200 / Math.PI * Math.atan((n - center) / spread);
-  const original = curves(dry, y, 200);
-  const processed = curves(wet, y, 200);
+  // Keep the original contour and give small changes room to move. Only the
+  // drawing is magnified. Zero change still puts both curves on the same point.
+  const baseline = dry.map(n => n == null ? null : 100 - 130 / Math.PI * Math.atan((n - center) / spread));
+  const enhanced = wet.map((n, i) => {
+    const source = dry[i], ref = baseline[i];
+    if (n == null || source == null || ref == null) return null;
+    return ref - 34 * Math.tanh((n - source) / 1.25);
+  });
+  const original = curves(baseline);
+  const processed = curves(enhanced);
+  const paired = enhanced.some((n, i) => n == null && baseline[i] != null)
+    ? curves(baseline.map((n, i) => enhanced[i] == null ? null : n)) : original;
   const at = band ?? 16;
   const before = dry[at], after = wet[at];
   const change = before == null || after == null ? '—' : db(after - before) + ' dB';
@@ -52,7 +60,7 @@ function GainPlot({ url, open }: { url: string; open: boolean }) {
     <section className="gain" aria-label="实时频谱">
       <div className="gain-head">
         <span className="dry">原声</span><span className="wet">Mining</span>
-        {band !== null && <span className="gain-value mono">{frequency(at)}　{change}</span>}
+        {band === null ? <small>差异放大</small> : <span className="gain-value mono">{frequency(at)}　{change}</span>}
       </div>
       <div className="gain-chart mono" onPointerLeave={e => { if (e.pointerType === 'mouse') select(null); }}
         onPointerMove={e => {
@@ -62,17 +70,18 @@ function GainPlot({ url, open }: { url: string; open: boolean }) {
         <svg aria-hidden="true" viewBox="0 0 870 200" preserveAspectRatio="none">
           <defs>
             <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-              <stop stopColor="currentColor" stopOpacity=".43" />
+              <stop stopColor="currentColor" stopOpacity=".24" />
               <stop offset="1" stopColor="currentColor" stopOpacity=".015" />
             </linearGradient>
           </defs>
           <path d={processed.area} fill={'url(#' + id + ')'} />
-          <path className="wet" d={processed.line} fill="none" stroke="currentColor" strokeWidth="2.5" />
+          <path d={paired.area + processed.area} fillRule="evenodd" fill="currentColor" opacity=".32" />
           <path className="dry" d={original.line} stroke="currentColor" strokeWidth="1.7" strokeDasharray="4 4" fill="none" />
+          <path className="wet" d={processed.line} fill="none" stroke="currentColor" strokeWidth="2.5" />
         </svg>
         {band !== null && <div className="gain-cursor" style={{ left: left(at) }}>
-          {before != null && <i className="dry" style={{ top: y(before) / 2 + '%' }} />}
-          {after != null && <i className="wet" style={{ top: y(after) / 2 + '%' }} />}
+          {baseline[at] != null && <i className="dry" style={{ top: baseline[at] / 2 + '%' }} />}
+          {enhanced[at] != null && <i className="wet" style={{ top: enhanced[at] / 2 + '%' }} />}
         </div>}
         <input type="range" min="0" max="29" value={at} aria-label="查看频段"
           aria-valuetext={frequency(at) + '，增益 ' + change} onBlur={() => select(null)}

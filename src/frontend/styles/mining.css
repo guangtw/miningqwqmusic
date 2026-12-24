@@ -103,6 +103,7 @@
   border-top: 2px solid currentColor;
 }
 .gain-head .dry::before { border-top-style: dashed; }
+.gain-head small { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--ink-2); }
 .gain-value { margin-left: auto; color: var(--ink-2); font-size: 13px; }
 .gain-chart {
   position: relative;

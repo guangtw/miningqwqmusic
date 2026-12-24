@@ -1230,6 +1230,11 @@ test('the desktop player bar stays centred and lines up with the page at every w
   const state = await backend(page);
   await page.goto('/#/playlist/p1');
   await page.getByRole('button', { name: '放上唱机' }).first().click();
+  // deck-in 从中心缩放，动画中点已对齐但左右边缘尚未到位。按最终布局测量。
+  await page.locator('.player').evaluate(async bar => {
+    const entrance = bar.getAnimations().find(a => a instanceof CSSAnimation && a.animationName === 'deck-in');
+    if (entrance) await entrance.finished;
+  });
   // 播放键离底栏正中多远，底栏正中离正文正中多远，左右两边比正文各宽出多少
   const measure = (np: boolean) =>
     page.evaluate((np) => {

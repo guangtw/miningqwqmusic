@@ -160,7 +160,7 @@ test('cold ordinary playback survives throttled fade timers @mobile-dry-clock', 
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   await expect.poll(async () => (await mediaState(page))!.time).toBeGreaterThan(1);
   const volume = await page.evaluate(() => Reflect.get(window, 'playedMedia').volume);
-  expect(volume).toBeCloseTo(.8, 2);
+  expect(volume).toBeCloseTo(1, 2);
   expect((await graphEvidence(page)).contexts).toBe(0);
   const first = await mediaState(page);
   const wall = performance.now();
@@ -215,7 +215,7 @@ test('background before the play promise settles keeps the ordinary decoder audi
   await play(page);
   await expectPlaying(page, /ordinary-synthetic.wav$/);
   const volume = await page.evaluate(() => Reflect.get(window, 'playedMedia').volume);
-  expect(volume).toBeCloseTo(.8, 2);
+  expect(volume).toBeCloseTo(1, 2);
   expect((await captureOutput(page, .5)).markers.every(m => m.rms > .01)).toBe(true);
   await page.evaluate(() => Reflect.get(window, 'releasePlayCallback')());
 });

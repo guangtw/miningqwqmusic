@@ -25,6 +25,25 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it.each([
+  ['OpenHarmony', {}, 1, false],
+  ['HarmonyOS', { volume: 0.8, lastVolume: 0.5, muted: false }, 1, false],
+  ['Android', { volume: 0.8, lastVolume: 0.8 }, 0.8, false],
+  ['iPhone', { volume: 0.4, lastVolume: 0.4 }, 0.4, false],
+  ['Android', { volume: 0, lastVolume: 0.7 }, 0, false],
+  ['OpenHarmony', { volume: 0.8, lastVolume: 0.5, muted: true }, 0.8, true],
+  ['OpenHarmony', { volume: 0.8 }, 0.8, false],
+  ['Windows', {}, 0.8, false],
+  ['Windows', { volume: 0.8, lastVolume: 0.5 }, 0.8, false],
+] as const)('restores playback volume on %s from %j', async (agent, saved, volume, muted) => {
+  vi.stubGlobal('navigator', { userAgent: agent });
+  localStorage.setItem('cph.player.v2', JSON.stringify(saved));
+  const { playerStore } = await import('@/src/frontend/player/player');
+  expect(playerStore.get()).toMatchObject({ volume, muted });
+  expect(FakeAudio.last).toMatchObject({ volume, muted });
+  if (volume === 1) expect(playerStore.get().lastVolume).toBe(1);
+});
+
 async function playing() {
   const player = await import('@/src/frontend/player/player');
   player.setVolume(0.8);

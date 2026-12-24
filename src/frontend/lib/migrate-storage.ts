@@ -20,7 +20,8 @@ export function migrateStorage(storage: Storage) {
       const queue = tracks(previous.queue);
       const index = Number.isInteger(previous.currentIndex) ? previous.currentIndex : -1;
       storage.setItem('cph.player.v2', JSON.stringify({ queue, index: index >= 0 && index < queue.length ? index : -1,
-        volume: Number.isFinite(previous.volume) ? Math.max(0, Math.min(1, previous.volume)) : 0.8,
+        ...(Number.isFinite(previous.volume) ? { volume: Math.max(0, Math.min(1, previous.volume)) } : {}),
+        ...(previous.muted === true ? { muted: true } : {}),
         mode: previous.mode === 'loop-one' ? 'one' : previous.mode === 'shuffle' ? 'shuffle' : 'loop' }));
     }
     if (!storage.getItem('cph.settings.v2')) {

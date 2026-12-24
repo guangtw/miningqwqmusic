@@ -303,7 +303,8 @@ test('a manual upgrade remembers forced matching and inline recovery preserves t
   expect(state.errors).toEqual([]);
 });
 
-test('play, pause and switching songs fade the audio in and out', async ({ page }) => {
+test('play, pause and switching songs fade the audio in and out', async ({ page, isMobile }) => {
+  const defaultVolume = isMobile ? 1 : 0.8;
   await backend(page);
   // 播放器的 <audio> 不挂在页面上：记下被播放的那个，好读它的音量
   await page.addInitScript(() => {
@@ -316,7 +317,7 @@ test('play, pause and switching songs fade the audio in and out', async ({ page 
   const paused = () => page.evaluate(() => (window as unknown as { __audio: HTMLMediaElement }).__audio.paused);
   await page.locator('.track .t').first().click();
   await expect(bar.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
-  await expect.poll(volume).toBeCloseTo(0.8);
+  await expect.poll(volume).toBeCloseTo(defaultVolume);
   // 暂停：按钮立刻翻过来，声音淡完才真正停
   await bar.getByRole('button', { name: '暂停', exact: true }).click();
   await expect(bar.getByRole('button', { name: '播放', exact: true })).toBeVisible();
@@ -332,11 +333,11 @@ test('play, pause and switching songs fade the audio in and out', async ({ page 
   // 继续播放从静音淡回来
   await bar.getByRole('button', { name: '播放', exact: true }).click();
   await expect.poll(paused).toBe(false);
-  await expect.poll(volume).toBeCloseTo(0.8);
+  await expect.poll(volume).toBeCloseTo(defaultVolume);
   // 换下一首：先淡出再换源，新歌再淡入
   await bar.getByRole('button', { name: '下一首', exact: true }).click();
   await expect.poll(volume, { intervals: [10] }).toBeLessThan(0.3);
-  await expect.poll(volume).toBeCloseTo(0.8);
+  await expect.poll(volume).toBeCloseTo(defaultVolume);
   await expect(bar.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
 });
 
@@ -387,7 +388,7 @@ test.describe('Android APK', () => {
         return level > 80 && Math.abs(hz - frequency) < 35;
       }, { timeout: 12000, intervals: [60] }).toBe(true);
     }
-    expect((await signal()).volumes).toEqual([0.8, 0.8]);
+    expect((await signal()).volumes).toEqual([1, 1]);
     await expect(page.locator('.player .np-title')).toHaveText(tracks[1].name);
   });
 });

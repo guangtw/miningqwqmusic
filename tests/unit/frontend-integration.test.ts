@@ -22,6 +22,14 @@ describe('frontend device migration', () => {
     expect(JSON.parse(localStorage.getItem('cph.library')!).favorites).toEqual({});
   });
 
+  it('preserves legacy mute without inventing a saved volume', () => {
+    localStorage.setItem('qwq-music-store-v1', JSON.stringify({ state: { muted: true } }));
+    migrateStorage(localStorage);
+    const saved = JSON.parse(localStorage.getItem('cph.player.v2')!);
+    expect(saved.muted).toBe(true);
+    expect(saved).not.toHaveProperty('volume');
+  });
+
   it('ignores corrupt storage and tolerates blocked storage', () => {
     localStorage.setItem('qwq-music-store-v1', '{');
     expect(() => migrateStorage(localStorage)).not.toThrow();

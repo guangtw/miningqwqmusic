@@ -54,6 +54,10 @@ export interface PlayerState {
 
 const SAVE_KEY = 'cph.player.v2';
 const saved = readJSON<Partial<PlayerState>>(SAVE_KEY, {});
+// 旧版默认 80%，上次手动音量初值为 50%。手动确认 80% 会同时写入两个 80%。
+// 仅迁移可识别的默认组合，缺少历史值的旧存档、静音与自定义音量保持原样。
+const useSystemVolume = mobilePlayback && !saved.muted && (saved.volume == null ||
+  (saved.volume === 0.8 && saved.lastVolume === 0.5));
 const cursorKey = 'cph.player.cursor.v1';
 const savedCursor = readJSON<{ id?: string; ms?: number }>(cursorKey, {});
 const restoredTrack = saved.queue?.[saved.index ?? -1];
@@ -70,9 +74,9 @@ export const playerStore = createStore<PlayerState>({
   loading: false,
   position: restoredPosition,
   duration: saved.queue?.[saved.index ?? -1]?.durationMs ?? 0,
-  volume: saved.volume ?? 0.8,
+  volume: useSystemVolume ? 1 : saved.volume ?? 0.8,
   muted: saved.muted ?? false,
-  lastVolume: saved.lastVolume || saved.volume || 0.5,
+  lastVolume: useSystemVolume ? 1 : saved.lastVolume || saved.volume || 0.5,
   mode: saved.mode ?? 'order',
   lyric: null,
   preview: false,

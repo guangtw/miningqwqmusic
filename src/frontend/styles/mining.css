@@ -1,0 +1,170 @@
+.mining-link {
+  display: inline-flex;
+  align-items: center;
+  margin: -7px -4px -7px auto;
+  padding: 6px 4px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.mining-link:hover { color: var(--accent); }
+
+.dialog.mining-dialog {
+  --pad: clamp(20px, 5vw, 32px);
+  width: min(540px, calc(100% - 28px - var(--safe-left) - var(--safe-right)));
+  padding: 0 var(--pad);
+  background: color-mix(in srgb, var(--surface) 72%, var(--q-glass));
+  backdrop-filter: blur(40px) saturate(1.6);
+  -webkit-backdrop-filter: blur(40px) saturate(1.6);
+  border-color: var(--q-edge);
+  overflow-x: hidden;
+}
+.mining-dialog .close {
+  z-index: 1;
+  background: var(--q-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.mining-intro {
+  position: relative;
+  overflow: hidden;
+  margin: 0 calc(-1 * var(--pad));
+  padding: 32px var(--pad) 24px;
+  background: radial-gradient(ellipse at 78% 110%, var(--tint), transparent 78%);
+  isolation: isolate;
+}
+.mining-intro .mining-disc {
+  position: absolute;
+  width: 49%;
+  right: -10%;
+  bottom: -34%;
+  z-index: -1;
+  box-shadow: var(--shadow-2);
+}
+.mining-intro h2 {
+  margin: 0 0 16px;
+  font-size: clamp(36px, 8vw, 48px);
+  line-height: 1;
+  letter-spacing: -.055em;
+}
+.mining-intro sup {
+  font-size: .36em;
+  vertical-align: top;
+  line-height: 1.75;
+  letter-spacing: -.02em;
+}
+.mining-dialog h3 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: var(--title-ls);
+  -webkit-text-stroke: var(--firm) currentColor;
+}
+.mining-dialog p {
+  font-size: 14px;
+  color: var(--ink-2);
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+.mining-intro p { max-width: 61%; margin-top: 4px; }
+.mining-track, .gain-head, .gain-key {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mining-track {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.mining-track .icon-btn { background: var(--ink); color: var(--on-ink); flex: none; }
+.mining-track .icon-btn svg { width: 19px; height: 19px; }
+.mining-track strong, .mining-track span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.mining-track strong { font-weight: 600; }
+.mining-track span { color: var(--ink-2); max-width: 45%; }
+.mining-start { padding: 22px 0; }
+.mining-start p { margin-top: 8px; }
+.mining-start .btn { margin-top: 20px; }
+.gain {
+  --curve: color-mix(in srgb, var(--accent) 86%, var(--ink));
+  padding: 20px 0 25px;
+}
+.gain .dry { color: var(--ink-2); }
+.gain .wet, .gain-chart svg { color: var(--curve); }
+.gain-head { gap: 18px; font-size: 14px; font-weight: 600; }
+.gain-head .dry::before, .gain-head .wet::before {
+  content: '';
+  display: inline-block;
+  width: 18px;
+  vertical-align: middle;
+  margin-right: 7px;
+  border-top: 2px solid currentColor;
+}
+.gain-head .dry::before { border-top-style: dashed; }
+.gain-value { margin-left: auto; color: var(--ink-2); font-size: 13px; }
+.gain-chart {
+  position: relative;
+  height: clamp(132px, 23vh, 188px);
+  margin: 16px 0 10px;
+  touch-action: pan-y;
+}
+.gain-chart svg { width: 100%; height: 100%; overflow: visible; }
+.gain-chart path { vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.gain-cursor {
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+.gain-cursor i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.gain-chart input {
+  position: absolute;
+  inset: -8px -8px auto;
+  margin: 0;
+  opacity: 0;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.gain-chart:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 6px; }
+.gain-key { color: var(--ink-2); justify-content: space-between; font-size: 12px; }
+.gain-message {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gain-chart path { transition: d 90ms linear; }
+  .gain-cursor i { transition: top 90ms linear; }
+}
+@media (max-width: 480px), (max-height: 740px) {
+  .mining-intro { padding-block: 24px 18px; }
+  .mining-intro .mining-disc { bottom: -44%; }
+  .mining-intro h2 { margin-bottom: 10px; }
+  .mining-track { padding-block: 11px; }
+}
+@media (max-width: 480px) {
+  .mining-intro .mining-disc { width: 52%; right: -13%; bottom: -27%; }
+  .mining-intro p { font-size: 13px; }
+}
+@media (max-width: 360px) {
+  .gain-head { gap: 10px; font-size: 12px; }
+  .gain-value { font-size: 11px; }
+  .mining-intro p { max-width: 65%; }
+}

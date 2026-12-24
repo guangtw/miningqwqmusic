@@ -3,6 +3,7 @@
 #include "Timbre.h"
 #include "Balance.h"
 #include "PeakGuard.h"
+#include "GainMeter.h"
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -30,6 +31,7 @@ struct Metrics {
 };
 static Metrics metrics;
 class Output {
+    std::unique_ptr<GainMeter> meter;
     mining::PeakGuard guard;
     float trim;
     int skip = mining::PeakGuard::latency;
@@ -56,6 +58,7 @@ class Output {
             skip--;
             return;
         }
+        if (meter) meter->wet(l, r);
         for (auto v : {l, r}) {
             require(std::isfinite(v) && std::abs(v) < 1);
             uint32_t q = static_cast<uint32_t>(std::clamp(std::lround(v * 8388608.f), -8388608L, 8388607L));
@@ -68,7 +71,12 @@ class Output {
     }
 
   public:
-    explicit Output(float gain) : trim(gain) {}
+    explicit Output(float gain) : trim(gain) {
+        if (std::getenv("MQ_STAGE_GAINS")) meter = std::make_unique<GainMeter>();
+    }
+    void dry(const Block& wave, int frames) {
+        if (meter) meter->dry(wave.data(), frames);
+    }
     void emit(const Block& wave, int frames) {
 #ifdef LAB6_REFERENCE
         require(static_cast<int>(std::fwrite(wave.data(), 8, frames, stdout)) == frames);
@@ -82,6 +90,7 @@ class Output {
         for (int j = 0; j < mining::PeakGuard::latency; j++)
             sample(0, 0);
         finishBlock();
+        if (meter) meter->finish();
 #endif
         require(std::fflush(stdout) == 0);
     }
@@ -110,8 +119,10 @@ class Renderer {
     }
 
     void push(const Block& block) {
-        if (now < length)
+        if (now < length) {
+            out.dry(block, count(now));
             balance.dry(now, block, count(now));
+        }
         int ready = now - net.future;
         if (now < length + 3)
             analysis.run(now, block, spectra[now]);

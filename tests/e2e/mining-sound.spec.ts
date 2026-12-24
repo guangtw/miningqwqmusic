@@ -220,6 +220,75 @@ test('background before the play promise settles keeps the ordinary decoder audi
   await page.evaluate(() => Reflect.get(window, 'releasePlayCallback')());
 });
 
+test('Mining gain inspector follows the active session, pause and band selection', async ({ page, isMobile }) => {
+  const log = await prepare(page, { sound: 'original' });
+  const url = '/api/music/track/201/mining/session-' + 'f'.repeat(64) + '.flac';
+  const audio = probeWav(true, true, 400, 16);
+  const rows = Array.from({ length: 160 }, (_, i) => {
+    const row = Array<number | null>(60).fill(-30);
+    row[10] = -30 - i / 10;
+    row[40] = -31.3 - i / 10;
+    row[46] = -30 + i / 10;
+    row[59] = null;
+    return row;
+  });
+  let calls = 0;
+  await page.route('**/201/mining?eq=1', route => route.fulfill({ json: { code: 0, data: {
+    trackId: '201', url, eq: true, preview: false, frames: 768000, sampleRate: 48000, durationMs: 16000,
+    growing: false, audience: 'playback-authorized', renderVersion: 'mining-session-flac-v1',
+  } } }));
+  await page.route('**' + url + '*', route => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+    const start = Number(range?.[1] ?? 0), end = Math.min(audio.length - 1, Number(range?.[2] || audio.length - 1));
+    return route.fulfill({ status: range ? 206 : 200, headers: { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes',
+      'Content-Length': String(end - start + 1), ...(range ? { 'Content-Range': `bytes ${start}-${end}/${audio.length}` } : {}) },
+      body: audio.subarray(start, end + 1) });
+  });
+  await page.route('**/*.gains?start=*', route => {
+    calls++;
+    const start = Number(new URL(route.request().url()).searchParams.get('start'));
+    return route.fulfill({ json: { start, rows: rows.slice(start, start + 150), end: start + 150 >= rows.length } });
+  });
+  await play(page);
+  await expectPlaying(page, /ordinary-synthetic.wav$/);
+  await controls(page, isMobile);
+  await quality(page, isMobile).click();
+  await panel(page).getByRole('button', { name: '了解 Mining' }).click();
+  const dialog = page.getByRole('dialog', { name: /Mining/ });
+  await expect(dialog).toBeVisible();
+  expect(calls).toBe(0);
+  await dialog.getByRole('button', { name: '启用 Mining' }).click();
+  await expectPlaying(page, /session-.*\.flac/);
+  const dry = dialog.locator('path.dry');
+  const wet = dialog.locator('path.wet');
+  await expect(dry).toHaveAttribute('d', /^M/);
+  const dryStart = await dry.getAttribute('d');
+  await expect(dry).not.toHaveAttribute('d', dryStart!);
+  const initial = await wet.getAttribute('d');
+  await expect(wet).not.toHaveAttribute('d', initial!);
+  await expect(dialog.locator('.gain-value')).toHaveCount(0);
+  await dialog.getByRole('button', { name: '暂停' }).click();
+  await expect(dialog.getByRole('button', { name: '播放' })).toBeVisible();
+  await page.waitForTimeout(150);
+  const paused = await wet.getAttribute('d');
+  await page.waitForTimeout(250);
+  await expect(wet).toHaveAttribute('d', paused!);
+  await dialog.getByRole('slider', { name: '查看频段' }).fill('10');
+  await expect(dialog.locator('.gain-value')).toContainText('250 Hz');
+  await expect(dialog.locator('.gain-value')).toContainText('-1.3 dB');
+  expect(calls).toBe(1);
+  await page.evaluate(() => { Reflect.get(window, 'playedMedia').currentTime = 8; });
+  await dialog.getByRole('slider', { name: '查看频段' }).fill('16');
+  await expect(dialog.locator('.gain-value')).toContainText('+8.0 dB');
+  await page.route('**/202/mining?eq=1', r => r.fulfill({ status: 404, json: { code: 404 } }));
+  await page.locator('footer.player button[aria-label="下一首"]').evaluate(el => (el as HTMLButtonElement).click());
+  await expect(dialog.locator('.mining-track')).toContainText('第二段标记');
+  await expect(dry).toHaveCount(0);
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(dialog).toBeHidden();
+  expect(log.localDSP).toEqual([]);
+});
+
 test('retired preference resolves to ordinary Hi-Res and the Mining option remains accessible', async ({ page, isMobile }) => {
   const log = await prepare(page, { quality: 'jymaster' });
   await play(page);

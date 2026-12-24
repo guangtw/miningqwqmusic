@@ -13,6 +13,7 @@ import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
 import { resumableRecording } from "./mining-transfer";
 import { renderStream, renderSeekPcm, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
+import { MiningGains } from "./mining-gains";
 import { MiningBuffer, MiningPlaybackDemand, MiningScheduler, renderPriority } from "./mining-scheduler";
 
 const MAX_BYTES = 1200 * 1024 ** 2;
@@ -117,7 +118,10 @@ class Job {
   outputMd5 = "";
   cacheKey = "";
   cacheUntil = 0;
-  constructor(readonly identity: string, readonly frames: number, readonly track: string) {}
+  readonly gains: MiningGains;
+  constructor(readonly identity: string, readonly frames: number, readonly track: string) {
+    this.gains = new MiningGains(frames);
+  }
 }
 type Pool = { jobs: Map<string, Job>; tickets: Map<string, Ticket>; scheduler: MiningScheduler };
 const shared = globalThis as typeof globalThis & { __miningStreams?: Pool };
@@ -261,7 +265,7 @@ function seekWindow(job: Job, ticket: Ticket, frame: number) {
         written += data.length;
         window.last = first + Math.floor(written / 6);
         job.events.emit("progress");
-      });
+      }, job.gains.writer(start, first));
     if (written !== bytes) throw unavailable();
   })().catch(() => closeWindow(job, window));
   return window;
@@ -339,7 +343,7 @@ async function render(job: Job, url: string, maxBytes: number, reusedSource: boo
     },
     finish() { job.decodedDone = true; job.events.emit("decoded"); },
     read: active => decodedFrames(job, 0, active),
-  } : undefined);
+  } : undefined, job.gains.writer());
   if (job.written <= job.audioStart || job.pcmBytes !== job.frames * 6) throw unavailable();
   job.outputMd5 = outputDigest.digest("hex");
   job.done = true;
@@ -452,6 +456,17 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     current.waiters--;
     signal.removeEventListener("abort", stop);
   }
+}
+
+// Read only an existing playback ticket. Inspection must not start rendering,
+// wake the scheduler, extend retention, or count as playback.
+export async function sessionGains(request: Request, id: string, key: string, start: number) {
+  const ticket = pool.tickets.get(key);
+  if (!ticket?.job || ticket.retired || ticket.id !== id) throw unavailable();
+  const grant = await session(request);
+  if (ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.until <= Date.now() ||
+      ticket.controller.signal.aborted || ticket.retired || ticket.job.controller.signal.aborted) throw unavailable();
+  return ticket.job.gains.read(start);
 }
 
 export async function openSessionMining(request: Request, id: string, key: string, wave = false) {

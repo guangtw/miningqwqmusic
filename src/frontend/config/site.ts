@@ -298,7 +298,7 @@ export const miningOption = {
   key: 'mining' as const,
   label: 'Mining 声场',
   tier: 'local' as const,
-  spec: '云端声场 + 智能均衡',
+  spec: 'V6 · 神经网络增强',
   mark: { text: 'Mining', kind: 'mining' as const },
 };
 /** 音质面板里的一个选项：一档音源，或 Mining */

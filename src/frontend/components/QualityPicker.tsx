@@ -1,11 +1,14 @@
 import type { PlayQualityLevel } from '../api';
 import { miningAvailable, miningOption, qualities, qualityOf, qualityTiers, type QualityOption, type SoundChoice } from '../config/site';
 import { QualityMark } from './QualityMark';
+import { uiStore } from '../player/ui';
+import { Icon } from './Icon';
 
 interface Props {
   /** 当前选择：一档音源，或 Mining */
   value: SoundChoice;
   onPick: (choice: SoundChoice) => void;
+  onInspect?: () => void;
   /** 这首歌有哪些音质；null = 不知道（没在放歌或还没查到），全部按可选显示 */
   available?: PlayQualityLevel[] | null;
   /** 选了这首没有的音质时，后端实际会给哪一档 */
@@ -17,7 +20,7 @@ interface Props {
 }
 
 const labelOf = (k: PlayQualityLevel) => qualityOf(k).label;
-export function QualityPicker({ value, onPick, available = null, fallback = null, actualLevel = null, miningNote = null }: Props) {
+export function QualityPicker({ value, onPick, onInspect, available = null, fallback = null, actualLevel = null, miningNote = null }: Props) {
   const missing = (c: SoundChoice) => c !== 'mining' && !!available && !available.includes(c);
   const note = (c: SoundChoice) => {
     if (c === 'mining') return miningNote;
@@ -37,6 +40,14 @@ export function QualityPicker({ value, onPick, available = null, fallback = null
           <div className="qp-tier mono">
             {tier.label}
             <span>{tier.note}</span>
+            {tier.key === 'local' && (
+              <button type="button" className="mining-link" aria-haspopup="dialog" onClick={() => {
+                onInspect?.();
+                uiStore.set({ miningInfo: true });
+              }}>
+                {value === 'mining' ? '实时频谱' : '了解 Mining'} <Icon name="right" size={13} />
+              </button>
+            )}
           </div>
           <div className="qp-items">
             {items(tier.key).map((q) => {

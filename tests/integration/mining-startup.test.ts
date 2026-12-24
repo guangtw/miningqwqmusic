@@ -4,6 +4,7 @@ import { prepareSessionMining, releaseSessionMining, warmNextMining } from '@/sr
 import { requestContext } from '@/src/lib/music/request-context';
 import { NextRequest } from 'next/server';
 import { POST as accountPost } from '@/app/api/account/[...path]/route';
+import { GET as miningGet } from '@/app/api/music/track/[id]/mining/[asset]/route';
 
 const { lookup, render } = vi.hoisted(() => ({ lookup: vi.fn(), render: vi.fn() }));
 vi.mock('@/src/lib/music/service', () => ({ getPlaySource: lookup }));
@@ -46,6 +47,26 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+});
+
+it('only exposes measured spectra to the current authorized session without starting another render', async () => {
+  const id = '87009';
+  const { key } = await prepare(id);
+  const send = render.mock.calls[0][7];
+  const line = 'G 1 ' + '-203 '.repeat(30) + '-215 '.repeat(29) + '-9999\r\n';
+  send(Buffer.from(line.slice(0, 81)));
+  send(Buffer.from(line.slice(81)));
+  const get = (owner = 'listener', start = '1') => miningGet(
+    new Request('https://echo.invalid/audio?start=' + start, { headers: request(owner).headers }),
+    { params: Promise.resolve({ id, asset: 'session-' + key + '.gains' }) });
+  const response = await get();
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  expect(await response.json()).toEqual({ start: 1, rows: [[...Array(30).fill(-20.3), ...Array(29).fill(-21.5), null]], end: false });
+  expect((await get('other')).status).toBe(404);
+  expect((await get('listener', '-1')).status).toBe(400);
+  version++;
+  expect((await get()).status).toBe(404);
+  expect(render).toHaveBeenCalledTimes(1);
 });
 
 it('keeps an existing web player across two real proxy refreshes but never a login or a failed refresh', async () => {

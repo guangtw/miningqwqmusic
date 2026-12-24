@@ -323,6 +323,12 @@ function miningSelected() {
 }
 
 const sessionFlac = /^\/api\/music\/track\/\d+\/mining\/session-[0-9a-f]{64}\.flac$/;
+/** Only the currently loaded cloud rendition owns a measurement timeline. */
+export function miningGainUrl() {
+  const url = loaded?.cloudSource?.url.replace(/\.wav$/, '.flac');
+  return url && !outgoing() && get().activeMiningEq === true && sessionFlac.test(url)
+    ? url.replace(/\.flac$/, '.gains') : null;
+}
 
 // The progressive response has no final byte count. A native decoder can play
 // it immediately, but may clamp seeks to zero until it opens a finite resource.

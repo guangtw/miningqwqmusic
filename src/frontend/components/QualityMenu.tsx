@@ -158,6 +158,7 @@ export function QualityMenu({ plate = false, className = '' }: { plate?: boolean
             <QualityPicker
               value={choice}
               onPick={pickChoice}
+              onInspect={() => setOpen(false)}
               available={forTrack?.availableLevels ?? null}
               fallback={forTrack?.fallbackMap ?? null}
               actualLevel={level}

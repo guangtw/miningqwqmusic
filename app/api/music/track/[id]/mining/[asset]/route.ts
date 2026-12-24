@@ -1,4 +1,4 @@
-import { releaseSessionMining, warmNextMining } from "@/src/lib/music/session-mining";
+import { releaseSessionMining, sessionGains, warmNextMining } from "@/src/lib/music/session-mining";
 import { toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { miningAudio } from "@/src/lib/music/mining-assets";
 
@@ -9,6 +9,17 @@ type Context = { params: Promise<{ id: string; asset: string }> };
 
 export async function GET(request: Request, context: Context) {
   const { id, asset } = await context.params;
+  const key = /^session-([0-9a-f]{64})\.gains$/.exec(asset)?.[1];
+  if (key) {
+    const headers = { "Cache-Control": "private, no-store" };
+    const start = new URL(request.url).searchParams.get("start");
+    if (!start || !/^\d{1,5}$/.test(start)) return new Response(null, { status: 400, headers });
+    try {
+      return Response.json(await sessionGains(request, id, key, Number(start)), { headers });
+    } catch {
+      return new Response(null, { status: 404, headers });
+    }
+  }
   return miningAudio(request, id, asset);
 }
 

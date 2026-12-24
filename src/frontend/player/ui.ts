@@ -27,6 +27,7 @@ export const uiStore = createStore({
   npSwap: null as 'in' | 'out' | null,
   queue: false,
   login: false,
+  miningInfo: false,
   playlist: null as PlaylistDialog | null,
   importing: false,
   menu: null as TrackMenu | null,

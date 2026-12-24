@@ -11,6 +11,7 @@ import "@/src/frontend/styles/refresh.css";
 import "@/src/frontend/styles/immersive.css";
 import "@/src/frontend/styles/heartbeat.css";
 import "@/src/frontend/styles/light.css";
+import "@/src/frontend/styles/mining.css";
 import { ServiceWorkerRegister } from "@/src/components/sw-register";
 
 const siteUrl = "https://echo.miningqwq.cn";

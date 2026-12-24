@@ -5,6 +5,7 @@ import { ClientUpdateNotice } from './components/ClientUpdateNotice';
 import { ShareDialog } from './components/ShareDialog';
 import { ListenDrawer, ListenInviteCard } from './components/ListenDrawer';
 import { LoginDialog } from './components/LoginDialog';
+import { MiningDialog } from './components/MiningDialog';
 import { ImportDialog, PlaylistDialog } from './components/PlaylistDialogs';
 import { Empty } from './components/States';
 import { TrackMenu } from './components/TrackMenu';
@@ -114,6 +115,7 @@ export function App() {
           <ClientUpdateNotice />
         </div>
         <LoginDialog />
+        <MiningDialog />
         <PlaylistDialog />
         <ImportDialog />
         <TrackMenu />

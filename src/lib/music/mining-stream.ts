@@ -19,9 +19,13 @@ export function streamGeometry(durationMs: number) {
 type Acquire = (renderedFrames: number) => Promise<() => void>;
 type PcmSource = (signal: AbortSignal) => AsyncIterable<Buffer>;
 
-function launch(bin: string, args: string[], signal: AbortSignal) {
-  const child = spawn(bin, args, { signal, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-    env: { NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
+type GainSink = (bytes: Buffer) => void;
+function launch(bin: string, args: string[], signal: AbortSignal, gains?: GainSink) {
+  const child = spawn(bin, args, { signal, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    env: { NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      ...(gains && { MQ_STAGE_GAINS: "1" }) } });
+  if (gains) child.stderr.on("data", gains);
+  else child.stderr?.resume();
   const closed = new Promise<void>((resolve, reject) => {
     child.on("error", reject);
     child.once("close", code => code === 0 ? resolve() : reject(Error("Audio worker failed")));
@@ -30,13 +34,13 @@ function launch(bin: string, args: string[], signal: AbortSignal) {
 }
 
 export async function renderSeekPcm(source: PcmSource, frames: number, signal: AbortSignal, acquire: Acquire,
-  save: (bytes: Buffer) => Promise<void>) {
+  save: (bytes: Buffer) => Promise<void>, gains?: GainSink) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
   stop.throwIfAborted();
   // A seek may already be gone. Acquire its iterator before starting a worker.
   const pcm = Readable.from(source(stop));
-  const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)], stop);
+  const stage = launch(path.join(dir, "stage"), [path.join(dir, "kernels.bin"), String(frames)], stop, gains);
   let rendered = 0;
   const tasks = [stage.closed, pipeline(pcm, async function* (chunks) {
     for await (const chunk of chunks) {
@@ -53,7 +57,7 @@ export async function renderSeekPcm(source: PcmSource, frames: number, signal: A
 export type DecodedSpool = { write(bytes: Buffer): Promise<void>; finish(): void; read: PcmSource };
 
 export async function renderStream(input: Response, frames: number, signal: AbortSignal, append: (bytes: Buffer) => Promise<void>,
-  acquire: Acquire, savePcm?: (bytes: Buffer) => Promise<void>, decoded?: DecodedSpool) {
+  acquire: Acquire, savePcm?: (bytes: Buffer) => Promise<void>, decoded?: DecodedSpool, gains?: GainSink) {
   const controller = new AbortController();
   const stop = AbortSignal.any([signal, controller.signal]);
   stop.throwIfAborted();
@@ -110,7 +114,7 @@ export async function renderStream(input: Response, frames: number, signal: Abor
       if (savePcm) await savePcm(bytes);
       await new Promise<void>((resolve, reject) =>
         encoder.child.stdin.write(bytes, error => error ? reject(error) : resolve()));
-    }).then(() => { encoder.child.stdin.end(); }),
+    }, gains).then(() => { encoder.child.stdin.end(); }),
     (async () => {
       let prefix = Buffer.alloc(0);
       let headerWritten = false;

@@ -5,8 +5,39 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const kernel = readFileSync(path.resolve(dir, '../../public/audio/mining-kernels.json'));
-if (createHash('sha256').update(kernel).digest('hex') !== '2c837afa6cd75dc0574f92344847d09112825fe88a5712f3940a8cd799279357') throw Error('Unexpected Mining kernels');
-writeFileSync(path.join(dir, 'kernels.bin'), Buffer.concat(JSON.parse(kernel)['48000'].map(s => Buffer.from(s, 'base64'))));
-execFileSync('g++', ['-std=c++17', '-O3', '-march=native', '-ffast-math', path.join(dir, 'stage.cpp'), '-o', path.join(dir, 'stage')], { stdio: 'inherit' });
+const weights = path.join(dir, 'kernels.bin');
+const stage = path.join(dir, 'stage');
+const sha = data => createHash('sha256').update(data).digest('hex');
+const compile = (...flags) => execFileSync('g++', ['-std=c++17', '-O3', ...flags, '-o', stage], { stdio: 'inherit' });
+
+if (process.argv.length === 3 && process.argv[2] === '--v6') {
+  // Private, versioned research model. Never fetch or publish it with the public source package.
+  const expected = '9c2e0cc86525276364ed3e548b479e628a45ec6080d956ec317ae40a02c87540';
+  const model = readFileSync('/usr/local/libexec/mining-cloud/v6/' + expected + '.bin');
+  if (sha(model) !== expected) throw Error('Unexpected Mining v6 model');
+  writeFileSync(weights, model, { mode: 0o600, flag: 'wx' });
+  // Keep finite input/model checks and the same FP semantics as the validation worker.
+  compile('-mavx2', '-mfma', '-I' + dir, path.join(dir, 'v6/stage.cpp'));
+
+  // Fail before starting a candidate on incompatible CPUs or an invalid PCM contract.
+  const frames = 96037;
+  const input = Buffer.alloc(frames * 8);
+  for (let i = 0; i < frames; ++i) {
+    const level = i < 48000 ? 0.18 : 1.25;
+    input.writeFloatLE(level * Math.sin(i * 0.057), i * 8);
+    input.writeFloatLE(level * Math.sin(i * 0.063), i * 8 + 4);
+  }
+  const output = execFileSync(stage, [weights, String(frames)], { input, timeout: 15000 });
+  if (output.length !== frames * 6) throw Error('Incorrect Mining v6 output length');
+  let peak = 0;
+  for (let i = 0; i < output.length; i += 3) peak = Math.max(peak, Math.abs(output.readIntLE(i, 3)) / 8388608);
+  if (peak < 0.5 || peak > 0.90) throw Error('Unexpected Mining v6 output level');
+  console.log('MINING_V6_VERIFIED', expected, frames, peak);
+} else if (process.argv.length === 2) {
+  // Preserve the independently buildable public renderer for local development.
+  const kernel = readFileSync(path.resolve(dir, '../../public/audio/mining-kernels.json'));
+  if (sha(kernel) !== '2c837afa6cd75dc0574f92344847d09112825fe88a5712f3940a8cd799279357') throw Error('Unexpected Mining kernels');
+  writeFileSync(weights, Buffer.concat(JSON.parse(kernel)['48000'].map(s => Buffer.from(s, 'base64'))));
+  compile('-march=native', '-ffast-math', path.join(dir, 'stage.cpp'));
+} else throw Error('Unexpected renderer options');
 execFileSync(process.env.MINING_FFMPEG || (existsSync('/usr/local/libexec/mining-cloud/ffmpeg') ? '/usr/local/libexec/mining-cloud/ffmpeg' : 'ffmpeg'), ['-hide_banner', '-version'], { stdio: 'ignore' });

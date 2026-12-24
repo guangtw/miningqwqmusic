@@ -29,3 +29,9 @@ test-results
 
 # 本机私有：定稿题库含答案，不进 Git
 /.local/
+
+# Native outputs and private model data never belong in a release archive.
+/ops/mining-stream/stage
+/ops/mining-stream/stage.exe
+/ops/mining-stream/*.bin
+/ops/mining-stream/v6/*.bin

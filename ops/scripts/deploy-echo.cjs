@@ -99,7 +99,7 @@ function stage() {
       if (fs.existsSync(source + '/node_modules') && lockHash(source + '/package-lock.json') === lockHash(target + '/package-lock.json')) {
         execFileSync('cp', ['-a', '--reflink=auto', source + '/node_modules', target + '/node_modules'], options);
       } else execFileSync(node, [npmCli, 'ci', '--include=dev'], options);
-      if (target === musicRelease) execFileSync(node, ['ops/mining-stream/build.mjs'], options);
+      if (target === musicRelease) execFileSync(node, ['ops/mining-stream/build.mjs', '--v6'], options);
       if (target === loginRelease) execFileSync(node, ['node_modules/prisma/build/index.js', 'generate'], options);
       execFileSync(node, [npmCli, 'run', 'build'], options);
       console.log('LINUX_BUILD_PASSED', target);
@@ -212,7 +212,9 @@ async function liveAccountQa(origin) {
     'src/lib/music/mining-assets.ts', 'src/lib/music/mining-transfer.ts', 'ops/mining-stream/stage.cpp', 'ops/mining-stream/FrozenStage.h',
     'ops/mining-stream/InEarStage.h', 'ops/mining-stream/PeakGuard.h', 'ops/mining-stream/StreamEq.h', 'ops/mining-stream/StreamConvolution.h',
     'ops/mining-stream/SpectralContrast.h', 'ops/mining-stream/Radix2.h',
-    'ops/mining-stream/VocalBlend.h', 'ops/mining-stream/VoiceMask.h', 'ops/mining-stream/VoiceWeights.h'];
+    'ops/mining-stream/VocalBlend.h', 'ops/mining-stream/VoiceMask.h', 'ops/mining-stream/VoiceWeights.h',
+    'ops/mining-stream/build.mjs', 'ops/mining-stream/kernels.bin',
+    ...fs.readdirSync(path.join(musicRelease, 'ops/mining-stream/v6')).map(file => 'ops/mining-stream/v6/' + file)];
   if (streamFiles.some(file => !fs.existsSync(path.join(previousMusic, file)) ||
       digest(path.join(previousMusic, file)) !== digest(path.join(musicRelease, file)))) {
     execFileSync(node, [path.join(packageDir, 'ops/verify-mining-streams.cjs'), origin, loginRelease],

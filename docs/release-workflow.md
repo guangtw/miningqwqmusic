@@ -42,6 +42,14 @@ npm run deploy:echo -- --push
 
 账户迁移链新增 `20261104120000_membership_applications`，精确校验前后 schema 与 SQL，迁移前在线备份；原账号、会话、会员、历史码和头像继续复用。部署同时管理 `miningqwq-membership-worker` PM2 进程，正式切换后校验数据库心跳，回滚恢复原 Worker。新表默认关闭申请和发码，邮箱辅助登录复用原 Cookie 会话。前端联调/开放操作见 [会员申请](membership-application.md)，后台与保留策略见 [调度设计](membership-admission-design.md)。发布回归不发送真实验证码邮件。
 
+## Mining v6 试听
+
+正式站构建使用 `ops/mining-stream/build.mjs --v6`，需要支持 AVX2 和 FMA 的 x86-64 处理器。服务器预置的模型位于 `/usr/local/libexec/mining-cloud/v6/<SHA256>.bin`，目录权限 0700，文件权限 0600，仅供服务使用。摘要固定在构建脚本中。公开仓库和 Release 只含推理源码，不含私有模型、训练音轨或对照录音。无参数的本地构建仍可使用原有公开渲染器。
+
+本轮供已有播放授权的用户试听。模型沿用 v6 轻量版，固定预衰减从 3.6 dB 调至 1.15 dB，增益在双声道联动峰值保护前应用。未改原声、会话协议、下载或设备音量。调整音色或增益时同步更新 `offlineAudio.ts` 中的成品缓存版本。
+
+模型缺失、摘要不符、编译失败或合成信号检查失败均在切换前停止。保留旧版独立渲染程序和权重供回滚。通过标准候选与正式站三路播放检查后，核对受保护的构建日志中 `MINING_V6_VERIFIED` 和在用版本的 `ops/mining-stream/kernels.bin` 摘要。
+
 ## 网络检查
 
 服务器保持现有密钥认证、严格主机密钥校验和已授权的 sudo。2026-11-06 经用户授权，TCP 22 的云防火墙来源已由每日单 IP 改为校园出口池 `221.213.61.0/24`；该范围内出口变化无需重复修改白名单，不对全网开放。

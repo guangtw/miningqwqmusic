@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useBakedArt, type Baked } from '../lib/bakedArt';
+import { useBakedArt, type Baked, type Place } from '../lib/bakedArt';
+import { useRoute } from '../lib/router';
 import { tintVars, useTint, type Tint } from '../lib/palette';
 import { roomLight } from '../lib/roomLight';
 import { motionEnabled } from '../lib/settings';
@@ -9,6 +10,7 @@ import { sized } from './Cover';
 
 interface Layer {
   key: number;
+  place: Place;
   art: Baked | null;
   tint: Tint | null;
 }
@@ -34,10 +36,11 @@ function grain() {
 }
 
 /**
- * 日间普通唱机用青瓷，其余背景沿用封面色。两处共用换歌动画。
+ * 首页与日间普通唱机分区选色，和其他页面共用换色动画。
  * 换封面时新的显出来、旧的同时退下去，两条曲线对称，中途浓淡不变；连着切歌也是从当下的样子接着走。
  */
-export function Backdrop({ cover, live = true, place }: { cover?: string; live?: boolean; place: 'np' | 'room' }) {
+export function Backdrop({ cover, live = true, place }: { cover?: string; live?: boolean; place: Place }) {
+  const layer = place === 'home' ? 'room' : place;
   const url = sized(cover, 160);
   const art = useBakedArt(url, place);
   const tint = useTint(cover);
@@ -47,10 +50,10 @@ export function Backdrop({ cover, live = true, place }: { cover?: string; live?:
   useEffect(() => {
     // 还在算：先留着上一张的光
     if (!url || art === undefined || (art === null && !tint)) return;
-    setTopColor(place, art?.top);
+    setTopColor(layer, art?.top);
     const key = seq.current++;
     const fade = key > 0 && live && motionEnabled();
-    setLayers((prev) => [...(fade ? prev.slice(-3) : []), { key, art, tint }]);
+    setLayers((prev) => [...(fade ? prev.slice(-3) : []), { key, place, art, tint }]);
     if (!fade) return setShown(key);
     // 先以全透明进场，下一帧再亮起来，过渡才有起点
     let raf = requestAnimationFrame(() => (raf = requestAnimationFrame(() => setShown(key))));
@@ -59,15 +62,16 @@ export function Backdrop({ cover, live = true, place }: { cover?: string; live?:
       cancelAnimationFrame(raf);
       clearTimeout(t);
     };
-  }, [art, tint, url]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [art, tint, url, layer, place]); // eslint-disable-line react-hooks/exhaustive-deps
   const [noise, setNoise] = useState('');
   useEffect(() => setNoise(grain()), []);
   return (
-    <div className={`glow glow-${place}`} aria-hidden="true" style={noise ? ({ '--grain': `url("${noise}")` } as React.CSSProperties) : undefined}>
+    <div className={`glow glow-${layer}`} aria-hidden="true" style={noise ? ({ '--grain': `url("${noise}")` } as React.CSSProperties) : undefined}>
       {layers.map((l) => (
         <i
           key={l.key}
           className={l.key === shown ? 'on' : ''}
+          data-surface={l.place}
           data-fallback={l.art ? undefined : ''}
           style={l.art
             ? ({ '--day': `url("${l.art.day}")`, '--night': `url("${l.art.night}")` } as React.CSSProperties)
@@ -80,5 +84,6 @@ export function Backdrop({ cover, live = true, place }: { cover?: string; live?:
 
 /** 整个窗口后面的那片光 */
 export function RoomLight() {
-  return <Backdrop cover={useStore(roomLight, (s) => s.cover)} place="room" />;
+  const home = useRoute().parts.length === 0 && process.env.NEXT_PUBLIC_HARMONY_DEVICE_LIBRARY !== '1';
+  return <Backdrop cover={useStore(roomLight, (s) => s.cover)} place={home ? 'home' : 'room'} />;
 }

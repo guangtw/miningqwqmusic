@@ -7,6 +7,7 @@ const QUEST = '#2d1f17';
 interface Top {
   day: string;
   night: string;
+  home: boolean;
 }
 const tops: { np?: Top; room?: Top } = {};
 let npOpen = false;
@@ -36,7 +37,8 @@ function paint() {
     const night = read('--sky') === '#000';
     const top = phone ? tops[place]?.[night ? 'night' : 'day'] : undefined;
     if (place === 'np' && !night && top) return top;
-    return top ? flatten([[bg, 1], [top, Number(read(`--glow-${place}`)) || 0], [read('--sky'), Number(read('--sky-a')) || 0]]) || bg : bg;
+    const opacity = tops[place]?.home ? 1 : Number(read(`--glow-${place}`)) || 0;
+    return top ? flatten([[bg, 1], [top, opacity], [read('--sky'), Number(read('--sky-a')) || 0]]) || bg : bg;
   };
   const room = lit('room');
   // 滚动时状态栏底下那层渐隐（refresh.css）也用同一种颜色

@@ -70,6 +70,33 @@ function pigments(sample: Lab | undefined, limit: number) {
   ];
 }
 
+/** 首页。封套的主色往侧栏和右缘展开，明亮的辅色留给标题一侧。
+ * 列表方向的渐隐仍由房间原有的天光层完成。夜间留深底色，避免压暗封面本身。
+ */
+export function homeLight({ main, accent }: Palette, width: number, height: number, night: boolean, write: (i: number, color: Lab) => void) {
+  const base = pigments(main, 0.072);
+  const echo = pigments(accent, 0.075);
+  const side = night ? base(0.243, 0.038, 0.32) : base(0.889, 0.048, 0.34);
+  const sleeve = night ? base(0.358, 0.083, 0.1) : base(0.789, 0.089, 0.09);
+  const paper = night ? base(0.215, 0.019) : base(0.969, 0.014);
+  const text = night ? echo(0.265, 0.036) : echo(0.948, 0.032);
+  const edge = night ? base(0.312, 0.058, -0.35) : base(0.862, 0.065, -0.34);
+  for (let row = 0; row < height; row++) {
+    const y = row / (height - 1);
+    const left = curve(side, sleeve, paper, paper, y);
+    const record = curve(sleeve, sleeve, edge, paper, y);
+    const title = curve(paper, text, text, paper, y);
+    const right = curve(edge, paper, edge, side, y);
+    for (let col = 0; col < width; col++) {
+      const x = col / (width - 1);
+      const color = x < 0.33 ? mix(left, record, ramp(x / 0.33))
+        : x < 0.72 ? mix(record, title, ramp((x - 0.33) / 0.39))
+        : mix(title, right, ramp((x - 0.72) / 0.28));
+      write(row * width + col, color);
+    }
+  }
+}
+
 /** 沿着唱片、留白、歌词、外侧各走一条平滑的明暗曲线，再横向衔接。没有局部光源。 */
 export function porcelain({ main, accent }: Palette, width: number, height: number, write: (i: number, color: Lab) => void) {
   const base = pigments(main, 0.073);

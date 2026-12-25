@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { porcelain, selectPalette } from '@/src/frontend/lib/porcelain';
+import { homeLight, porcelain, selectPalette } from '@/src/frontend/lib/porcelain';
 
 type Lab = [number, number, number];
 const sea: Lab = [0.79, -0.064, -0.028];
@@ -48,5 +48,32 @@ describe('日间普通唱机 · 青瓷', () => {
       return colors[(colors.length - 1) / 2];
     };
     expect(render(65, 41)).toEqual(render(41, 65));
+  });
+});
+
+describe('首页封套背景', () => {
+  it('白天为标题留亮，夜间标题区域比封套周围更暗，辅色不会改变封套的主色', () => {
+    const render = (night: boolean, accent?: Lab) => {
+      const pixels: Lab[] = [];
+      homeLight({ main: sea, accent }, 101, 11, night, (i, color) => { pixels[i] = color; });
+      expect(pixels).toHaveLength(1111);
+      expect(pixels.every(([l]) => night ? l >= 0.2 && l < 0.38 : l > 0.77 && l < 0.98)).toBe(true);
+      return { cover: pixels[303 + 33], title: pixels[303 + 72] };
+    };
+    for (const night of [false, true]) {
+      const plain = render(night);
+      const colored = render(night, sand);
+      expect(colored.cover).toEqual(plain.cover);
+      expect(colored.title[2]).toBeGreaterThan(plain.title[2]);
+      expect(colored.cover[0] > colored.title[0]).toBe(night);
+    }
+  });
+
+  it('黑白封面在首页的日夜两版都不染色', () => {
+    for (const night of [false, true]) {
+      const pixels: Lab[] = [];
+      homeLight(sample(() => gray), 20, 32, night, (i, color) => { pixels[i] = color; });
+      expect(pixels.every(([, a, b]) => a === 0 && b === 0)).toBe(true);
+    }
   });
 });

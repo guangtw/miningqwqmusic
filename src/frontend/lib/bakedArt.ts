@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { porcelain, selectPalette } from './porcelain';
+import { homeLight, porcelain, selectPalette } from './porcelain';
 
 /**
  * 正在播放页背后那层颜色：把封面化成一片柔和的光，铺满整屏（#22：不挂 CSS 滤镜，切页和开合唱机时不掉帧）。
  *
- * 日间普通唱机单独从整张封面选色，画出青瓷底色。房间和夜间沿用原来的处理：
+ * 首页和日间普通唱机从整张封面选色。其余页面和夜间唱机沿用原来的处理：
  * 封面先缩成几十个点，自己做高斯模糊，再在感知均匀的 OKLab 里收拢：
  *   明暗  全部收到同一档附近，只留一点起伏——白封面不会刺眼，黑封面不会发脏，字压上去都看得清
  *   鲜艳  太艳的压下来，本来就素的保持素；通透靠亮度，不靠加颜色
@@ -32,14 +32,14 @@ export interface Baked {
   day: string;
   night: string;
   /** 最上面一条的平均色：手机状态栏要和它接上 */
-  top: { day: string; night: string };
+  top: { day: string; night: string; home: boolean };
 }
 
 const cache = new Map<string, Promise<Baked | null>>();
 const ready = new Map<string, Baked | null>();
 
 const height = () => Math.max(48, Math.min(240, Math.round((W * innerHeight) / Math.max(1, innerWidth))));
-type Place = 'np' | 'room';
+export type Place = 'np' | 'room' | 'home';
 
 const toLinear = (v: number) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 const toByte = (v: number) => 255 * Math.min(1, Math.max(0, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
@@ -131,16 +131,19 @@ function bake(url: string, key: string, place: Place, h: number): Promise<Baked 
       try {
         const canvas = document.createElement('canvas');
         canvas.width = W;
-        canvas.height = h;
+        canvas.height = W;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) return resolve(null);
-        const k = Math.max(W / img.naturalWidth, h / img.naturalHeight);
-        const dw = img.naturalWidth * k;
-        const dh = img.naturalHeight * k;
-        ctx.drawImage(img, (W - dw) / 2, (h - dh) / 2, dw, dh);
-        const data = ctx.getImageData(0, 0, W, h);
-        const planes = readLab(data.data);
-        soften(planes, W, h);
+        // 选色保持整幅封面，竖屏不丢两侧的小面积辅色。
+        const pick = () => {
+          ctx.drawImage(img, 0, 0, W, W);
+          const cover = ctx.getImageData(0, 0, W, W).data;
+          return selectPalette(readLab(cover), cover, W);
+        };
+        const palette = place === 'room' ? null : pick();
+        canvas.height = h;
+        const data = ctx.createImageData(W, h);
+        const write = (i: number, [L, a, b]: [number, number, number]) => writePixel(data.data, i, L, a, b, true);
         const rows = W * Math.max(1, Math.round(h * 0.04));
         const print = () => {
           ctx.putImageData(data, 0, 0);
@@ -148,21 +151,25 @@ function bake(url: string, key: string, place: Place, h: number): Promise<Baked 
           for (let i = 0; i < rows; i++) for (let c = 0; c < 3; c++) sum[c] += data.data[i * 4 + c];
           return { src: canvas.toDataURL('image/png'), top: `rgb(${sum.map((v) => Math.round(v / rows)).join(', ')})` };
         };
-        if (place === 'np') {
-          // 独立于窗口比例取色，竖屏不丢掉封面两侧的小面积辅色。
-          canvas.height = W;
-          ctx.drawImage(img, 0, 0, W, W);
-          const cover = ctx.getImageData(0, 0, W, W).data;
-          const palette = selectPalette(readLab(cover), cover, W);
-          canvas.height = h;
-          porcelain(palette, W, h, (i, [L, a, b]) => writePixel(data.data, i, L, a, b, true));
-        } else {
-          tone(planes, data.data, DAY);
+        const finish = (day: ReturnType<typeof print>, night: ReturnType<typeof print>) =>
+          resolve({ day: day.src, night: night.src, top: { day: day.top, night: night.top, home: place === 'home' } });
+        if (place === 'home' && palette) {
+          homeLight(palette, W, h, false, write);
+          const day = print();
+          homeLight(palette, W, h, true, write);
+          return finish(day, print());
         }
+        const k = Math.max(W / img.naturalWidth, h / img.naturalHeight);
+        const dw = img.naturalWidth * k;
+        const dh = img.naturalHeight * k;
+        ctx.drawImage(img, (W - dw) / 2, (h - dh) / 2, dw, dh);
+        const planes = readLab(ctx.getImageData(0, 0, W, h).data);
+        soften(planes, W, h);
+        if (palette) porcelain(palette, W, h, write);
+        else tone(planes, data.data, DAY);
         const day = print();
         tone(planes, data.data, NIGHT);
-        const night = print();
-        resolve({ day: day.src, night: night.src, top: { day: day.top, night: night.top } });
+        finish(day, print());
       } catch {
         // 图床不让跨域读像素：退回封面的主色
         resolve(null);

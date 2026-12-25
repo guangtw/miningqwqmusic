@@ -34,12 +34,12 @@ function grain() {
 }
 
 /**
- * 封面化开的一片光。正在播放页和整个窗口后面用的是同一种（浓淡不同，见 light.css）。
+ * 日间普通唱机用青瓷，其余背景沿用封面色。两处共用换歌动画。
  * 换封面时新的显出来、旧的同时退下去，两条曲线对称，中途浓淡不变；连着切歌也是从当下的样子接着走。
  */
 export function Backdrop({ cover, live = true, place }: { cover?: string; live?: boolean; place: 'np' | 'room' }) {
   const url = sized(cover, 160);
-  const art = useBakedArt(url);
+  const art = useBakedArt(url, place);
   const tint = useTint(cover);
   const seq = useRef(0);
   const [layers, setLayers] = useState<Layer[]>([]);
@@ -65,7 +65,14 @@ export function Backdrop({ cover, live = true, place }: { cover?: string; live?:
   return (
     <div className={`glow glow-${place}`} aria-hidden="true" style={noise ? ({ '--grain': `url("${noise}")` } as React.CSSProperties) : undefined}>
       {layers.map((l) => (
-        <i key={l.key} className={l.key === shown ? 'on' : ''} style={l.art ? ({ '--day': `url("${l.art.day}")`, '--night': `url("${l.art.night}")` } as React.CSSProperties) : { ...tintVars(l.tint), backgroundColor: 'hsl(var(--tint-h) calc(var(--tint-s) * 0.45) 68%)' }} />
+        <i
+          key={l.key}
+          className={l.key === shown ? 'on' : ''}
+          data-fallback={l.art ? undefined : ''}
+          style={l.art
+            ? ({ '--day': `url("${l.art.day}")`, '--night': `url("${l.art.night}")` } as React.CSSProperties)
+            : { ...tintVars(l.tint), backgroundColor: 'hsl(var(--tint-h) calc(var(--tint-s) * 0.45) 68%)' }}
+        />
       ))}
     </div>
   );

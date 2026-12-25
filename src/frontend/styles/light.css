@@ -34,13 +34,12 @@ body {
    封面化开的一片颜色（components/Backdrop.tsx）。唱机后面浓一些，整个窗口后面淡一些、往下渐渐没入底色 */
 :root {
   --title-ls: -0.022em;
-  --glow-np: 0.8;
+  --glow-np: 1;
   --glow-room: 0.62;
   --sky: #fff;
   --sky-a: 0.42;
-  /* 光从右上角化进来，左下再回一点；中间留给颜色。分几段收，边上看不出圈 */
-  --sky-np: radial-gradient(74% 78% at 80% 0%, rgba(255, 255, 255, 0.76), rgba(255, 255, 255, 0.5) 26%, rgba(255, 255, 255, 0.2) 56%, rgba(255, 255, 255, 0.05) 80%, rgba(255, 255, 255, 0)),
-    radial-gradient(58% 44% at 40% 108%, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.12) 52%, rgba(255, 255, 255, 0)), linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 44%);
+  /* 青瓷已经算好日间明暗，这里只保留细颗粒。 */
+  --sky-np: none;
   --settle: color-mix(in srgb, var(--bg) 40%, transparent) 40%, color-mix(in srgb, var(--bg) 78%, transparent) 68%, var(--bg);
   /* 半透明的几种材质，从薄到厚 */
   --veil: rgba(255, 255, 255, 0.42);
@@ -147,6 +146,9 @@ body {
 .glow i.on {
   opacity: var(--glow-np);
   transition-timing-function: cubic-bezier(0.25, 0.5, 0.5, 1);
+}
+.glow-np i.on[data-fallback] {
+  opacity: 0.34;
 }
 .glow i.on:only-child {
   transition: none;

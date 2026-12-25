@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
+import { porcelain, selectPalette } from './porcelain';
 
 /**
  * 正在播放页背后那层颜色：把封面化成一片柔和的光，铺满整屏（#22：不挂 CSS 滤镜，切页和开合唱机时不掉帧）。
  *
+ * 日间普通唱机单独从整张封面选色，画出青瓷底色。房间和夜间沿用原来的处理：
  * 封面先缩成几十个点，自己做高斯模糊，再在感知均匀的 OKLab 里收拢：
  *   明暗  全部收到同一档附近，只留一点起伏——白封面不会刺眼，黑封面不会发脏，字压上去都看得清
  *   鲜艳  太艳的压下来，本来就素的保持素；通透靠亮度，不靠加颜色
- * 日夜各出一张（模糊只算一次），浓淡由 CSS 的透明度决定。不用画布滤镜，所以 iPhone 上也有。
+ * 日夜各出一张。不用画布滤镜，所以 iPhone 上也有。
  */
 
 const W = 128;
@@ -37,7 +39,7 @@ const cache = new Map<string, Promise<Baked | null>>();
 const ready = new Map<string, Baked | null>();
 
 const height = () => Math.max(48, Math.min(240, Math.round((W * innerHeight) / Math.max(1, innerWidth))));
-const keyOf = (url: string) => `${url}|${height()}`;
+type Place = 'np' | 'room';
 
 const toLinear = (v: number) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 const toByte = (v: number) => 255 * Math.min(1, Math.max(0, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
@@ -52,9 +54,9 @@ function blurLine(src: Float32Array, dst: Float32Array, n: number, step: number,
   }
 }
 
-/** 化开，留在 OKLab 里：[明暗, a, b] */
-function soften(px: Uint8ClampedArray, w: number, h: number) {
-  const size = w * h;
+/** [明暗, a, b]。选色读原始值，模糊只在需要的视图里做。 */
+function readLab(px: Uint8ClampedArray) {
+  const size = px.length / 4;
   const planes = [new Float32Array(size), new Float32Array(size), new Float32Array(size)];
   for (let i = 0; i < size; i++) {
     const r = toLinear(px[i * 4]);
@@ -68,16 +70,18 @@ function soften(px: Uint8ClampedArray, w: number, h: number) {
     planes[2][i] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
   }
 
+  return planes;
+}
+
+function soften(planes: Float32Array[], w: number, h: number) {
   const kernel = Array.from({ length: SIGMA * 3 + 1 }, (_, i) => Math.exp(-(i * i) / (2 * SIGMA * SIGMA)));
   const total = kernel.reduce((a, k, i) => a + (i ? 2 * k : k), 0);
   const even = kernel.map((k) => k / total);
-  const tmp = new Float32Array(size);
+  const tmp = new Float32Array(w * h);
   for (const p of planes) {
     for (let y = 0; y < h; y++) blurLine(p, tmp, w, 1, y * w, even);
     for (let x = 0; x < w; x++) blurLine(tmp, p, h, w, x, even);
   }
-
-  return planes;
 }
 
 /** 收拢明暗和鲜艳，写回像素 */
@@ -91,26 +95,40 @@ function tone(planes: Float32Array[], px: Uint8ClampedArray, { mid, dark, light,
     const k = c > 1e-4 ? Math.min(c * lift, max) / c : 0;
     const a = planes[1][i] * k;
     const b = planes[2][i] * k;
-    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-    const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-    const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-    // 差半级的细噪：放大到整屏时，缓慢的渐变不会断成一条条
-    const n = Math.random() - 0.5;
-    px[i * 4] = n + toByte(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
-    px[i * 4 + 1] = n + toByte(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
-    px[i * 4 + 2] = n + toByte(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
-    px[i * 4 + 3] = 255;
+    writePixel(px, i, L, a, b);
   }
 }
 
-function bake(url: string, key: string): Promise<Baked | null> {
+function writePixel(px: Uint8ClampedArray, i: number, L: number, a: number, b: number, fit = false) {
+  for (let pass = 0; ; pass++) {
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    const r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    const g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    const blue = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+    // 青瓷的亮色超出屏幕色域时，只收彩度，保住明暗和色相。
+    if (fit && pass < 11 && (Math.min(r, g, blue) < -0.0004 || Math.max(r, g, blue) > 1.0004)) {
+      a *= 0.92;
+      b *= 0.92;
+      continue;
+    }
+    const n = fit ? 0 : Math.random() - 0.5;
+    px[i * 4] = n + toByte(r);
+    px[i * 4 + 1] = n + toByte(g);
+    px[i * 4 + 2] = n + toByte(blue);
+    px[i * 4 + 3] = 255;
+    return;
+  }
+}
+
+function bake(url: string, key: string, place: Place, h: number): Promise<Baked | null> {
   return new Promise<Baked | null>((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => {
       try {
-        const h = height();
         const canvas = document.createElement('canvas');
         canvas.width = W;
         canvas.height = h;
@@ -121,17 +139,29 @@ function bake(url: string, key: string): Promise<Baked | null> {
         const dh = img.naturalHeight * k;
         ctx.drawImage(img, (W - dw) / 2, (h - dh) / 2, dw, dh);
         const data = ctx.getImageData(0, 0, W, h);
-        const planes = soften(data.data, W, h);
+        const planes = readLab(data.data);
+        soften(planes, W, h);
         const rows = W * Math.max(1, Math.round(h * 0.04));
-        const print = (t: Tone) => {
-          tone(planes, data.data, t);
+        const print = () => {
           ctx.putImageData(data, 0, 0);
           const sum = [0, 0, 0];
           for (let i = 0; i < rows; i++) for (let c = 0; c < 3; c++) sum[c] += data.data[i * 4 + c];
           return { src: canvas.toDataURL('image/png'), top: `rgb(${sum.map((v) => Math.round(v / rows)).join(', ')})` };
         };
-        const day = print(DAY);
-        const night = print(NIGHT);
+        if (place === 'np') {
+          // 独立于窗口比例取色，竖屏不丢掉封面两侧的小面积辅色。
+          canvas.height = W;
+          ctx.drawImage(img, 0, 0, W, W);
+          const cover = ctx.getImageData(0, 0, W, W).data;
+          const palette = selectPalette(readLab(cover), cover, W);
+          canvas.height = h;
+          porcelain(palette, W, h, (i, [L, a, b]) => writePixel(data.data, i, L, a, b, true));
+        } else {
+          tone(planes, data.data, DAY);
+        }
+        const day = print();
+        tone(planes, data.data, NIGHT);
+        const night = print();
         resolve({ day: day.src, night: night.src, top: { day: day.top, night: night.top } });
       } catch {
         // 图床不让跨域读像素：退回封面的主色
@@ -147,18 +177,19 @@ function bake(url: string, key: string): Promise<Baked | null> {
 }
 
 /** 化开的封面。undefined = 还在算；null = 算不了，调用方只用主色 */
-export function useBakedArt(url: string | undefined): Baked | null | undefined {
-  const key = url ? keyOf(url) : '';
+export function useBakedArt(url: string | undefined, place: Place): Baked | null | undefined {
+  const h = url ? height() : 0;
+  const key = url ? `${place}|${url}|${h}` : '';
   const [out, setOut] = useState<{ key: string; art: Baked | null } | null>(() => (ready.has(key) ? { key, art: ready.get(key)! } : null));
   useEffect(() => {
     if (!url) return setOut(null);
     let alive = true;
     let p = cache.get(key);
-    if (!p) cache.set(key, (p = bake(url, key)));
+    if (!p) cache.set(key, (p = bake(url, key, place, h)));
     void p.then((art) => alive && setOut({ key, art }));
     return () => {
       alive = false;
     };
-  }, [url, key]);
+  }, [url, key, place, h]);
   return out?.key === key ? out.art : undefined;
 }

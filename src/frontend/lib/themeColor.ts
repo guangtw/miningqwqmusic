@@ -33,7 +33,9 @@ function paint() {
   if (!bg) return;
   const phone = window.matchMedia('(max-width: 860px)').matches;
   const lit = (place: 'np' | 'room') => {
-    const top = phone ? tops[place]?.[read('--sky') === '#000' ? 'night' : 'day'] : undefined;
+    const night = read('--sky') === '#000';
+    const top = phone ? tops[place]?.[night ? 'night' : 'day'] : undefined;
+    if (place === 'np' && !night && top) return top;
     return top ? flatten([[bg, 1], [top, Number(read(`--glow-${place}`)) || 0], [read('--sky'), Number(read('--sky-a')) || 0]]) || bg : bg;
   };
   const room = lit('room');

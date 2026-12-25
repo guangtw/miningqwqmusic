@@ -41,7 +41,7 @@ export function Immersive({ open, lines, hasLyric, preparing = false, leaving = 
 
   const hostRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<ImmersiveStage | null>(null);
-  const [gl, setGl] = useState<'loading' | 'on' | 'off'>('loading');
+  const [gl, setGl] = useState<'loading' | 'warming' | 'on' | 'off'>('loading');
   const timeline = useRef({ lines, unsynced });
   timeline.current = { lines, unsynced };
 
@@ -150,13 +150,8 @@ export function Immersive({ open, lines, hasLyric, preparing = false, leaving = 
     let stage: ImmersiveStage | null = null;
     let ro: ResizeObserver | null = null;
     let unregister: (() => void) | null = null;
-    void import('../immersive/stage').then((mod) => {
+    void import('../immersive/stage').then(async (mod) => {
       if (disposed) return;
-      if (!mod.webglAvailable()) {
-        setGl('off');
-        immersiveReady();
-        return;
-      }
       const read = (): StageInput => {
         const s = playerStore.get();
         const timeMs = s.playing ? audioTime() : s.position;
@@ -171,34 +166,31 @@ export function Immersive({ open, lines, hasLyric, preparing = false, leaving = 
         }));
         return { playing: s.playing, timeMs, lines: ls, active: activeLineIndex(ls, timeMs), plainLyrics, upNext };
       };
-      try {
-        stage = new mod.ImmersiveStage(host, {
-          read,
-          tap: () => null,
-          onPlayIndex: (i) => jumpTo(i),
-          onDoubleTap: () => handlers.current.toggleFullscreen(),
-          onActivity: () => handlers.current.wake(),
-          reducedMotion: !motionEnabled(),
-        });
-      } catch {
-        setGl('off');
-        immersiveReady();
-        return;
-      }
-      stageRef.current = stage;
-      const built = stage;
-      // 先画一帧把着色器都编译掉、等封面铺进沙里，再告诉外面可以开始了：编译那几百毫秒落在过渡之前，不卡在动画里
-      built.prewarm();
-      setGl('on');
-      void built.dressed().then(() => {
-        if (disposed) return;
-        built.prewarm();
-        unregister = registerStage(built);
-        immersiveReady();
+      stage = new mod.ImmersiveStage(host, {
+        read,
+        tap: () => null,
+        onPlayIndex: (i) => jumpTo(i),
+        onDoubleTap: () => handlers.current.toggleFullscreen(),
+        onActivity: () => handlers.current.wake(),
+        reducedMotion: !motionEnabled(),
       });
+      stageRef.current = stage;
+      // warming 时允许换歌、装入封面，但先不开渲染循环。
+      setGl('warming');
       ro = new ResizeObserver(() => stage?.resize());
       ro.observe(host);
+      await Promise.all([stage.compile(), stage.dressed()]);
+      if (disposed) return;
+      await stage.prewarm();
+      if (disposed) return;
+      unregister = registerStage(stage);
+      setGl('on');
+      immersiveReady();
     }).catch(() => {
+      if (disposed) return;
+      ro?.disconnect();
+      stage?.dispose();
+      stage = stageRef.current = null;
       setGl('off');
       immersiveReady();
     });
@@ -215,7 +207,7 @@ export function Immersive({ open, lines, hasLyric, preparing = false, leaving = 
   // 收的时候面板已经算关了，舞台等收完才停
   useEffect(() => {
     const stage = stageRef.current;
-    if (!stage) return;
+    if (!stage || gl !== 'on') return;
     const sync = () => {
       if (open && !document.hidden) stage.start();
       else if (!stage.leaving || document.hidden) stage.stop();
@@ -251,7 +243,7 @@ export function Immersive({ open, lines, hasLyric, preparing = false, leaving = 
   return (
     <section
       ref={sectionRef}
-      className={`immersive ${fullscreen ? 'bare' : ''} ${idle ? 'idle' : ''} ${preparing ? 'preparing' : ''} ${leaving ? 'leaving' : ''} gl-${gl}`}
+      className={`immersive ${fullscreen ? 'bare' : ''} ${idle ? 'idle' : ''} ${preparing ? 'preparing' : ''} ${leaving ? 'leaving' : ''} gl-${gl === 'warming' ? 'loading' : gl}`}
       aria-hidden={preparing || leaving || undefined}
       aria-label="沉浸播放"
       onPointerMove={(e) => { if (e.pointerType === 'mouse') wake(); }}

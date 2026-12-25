@@ -12,6 +12,13 @@ html[data-immersive] :is(.player, .player-skin, .dock) {
    唱片化成沙、光从唱片漾开又收回，都由场景自己画（data-stage-live）；圈外是透明的，
    所以这一段面板压在播放台上面、自己不带底色，底下的页面和那张唱片一直在原处等着。
    这里只管控件：进来时等沙铺开再浮出来，离开时先走 */
+/* 记住了沉浸模式、刚选歌就打开时，先留住原页面和播放台，等舞台第一帧。 */
+html[data-stage-pending] .nowplaying {
+  opacity: 0;
+}
+html[data-stage-pending] :is(.player, .player-skin, .dock) {
+  opacity: 1;
+}
 html[data-stage-move] .nowplaying {
   transform: none;
   visibility: visible;

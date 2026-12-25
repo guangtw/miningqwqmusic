@@ -139,15 +139,6 @@ function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext):
   }
 }
 
-export function webglAvailable(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    return !!(c.getContext('webgl2') || c.getContext('webgl'));
-  } catch {
-    return false;
-  }
-}
-
 export class ImmersiveStage {
   readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -165,7 +156,9 @@ export class ImmersiveStage {
 
   private layout: Layout | null = null;
   private raf = 0;
-  private last = 0;
+  private last: number | null = null;
+  private width = 0;
+  private height = 0;
   private time = 0;
   private real = 0;
   /** 0 = 沙还叠成一张唱片，1 = 铺成了封面。见 pour / gather */
@@ -242,9 +235,11 @@ export class ImmersiveStage {
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'im-canvas';
     this.canvas.setAttribute('aria-hidden', 'true');
+    // 直接用这块画布探测，避免冷启动时为探测单独创建一次图形上下文。
+    const context = this.canvas.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'high-performance' });
+    if (!context) throw new Error('WebGL 2 unavailable');
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, context, alpha: true });
     host.appendChild(this.canvas);
-
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, alpha: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x0a0a0b, 1);
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
@@ -294,11 +289,12 @@ export class ImmersiveStage {
   start() {
     if (this.running || this.disposed) return;
     this.running = true;
-    this.last = performance.now();
+    this.last = null;
     const loop = (now: number) => {
       if (!this.running) return;
       this.raf = requestAnimationFrame(loop);
-      const real = (now - this.last) / 1000;
+      // 只比较同一个时钟上的两帧。编译完的首个 rAF 时间戳可能早于调用 start 的时刻。
+      const real = this.last === null ? 0 : Math.max(0, (now - this.last) / 1000);
       this.last = now;
       this.frame(Math.min(this.maxDt, real), real);
     };
@@ -310,13 +306,36 @@ export class ImmersiveStage {
     cancelAnimationFrame(this.raf);
   }
 
-  /**
-   * 不开表先画一帧：所有着色器（沙、天空、字、卡片、泛光、SMAA）在这一下编译完。
-   * 放在过渡开始之前做，过渡里的第一帧就不会卡住几百毫秒
-   */
-  prewarm() {
+  /** 按合成器实际使用的离屏目标预编译场景，和封面加载并行。 */
+  compile() {
+    // 先请求卡片的文字和封面，及时带上贴图编译，避免进场途中切换材质。
+    this.cards.set(this.opts.read().upNext);
+    const target = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.composer.readBuffer);
+    try {
+      return this.renderer.compileAsync(this.scene, this.camera);
+    } finally {
+      this.renderer.setRenderTarget(target);
+    }
+  }
+
+  /** 试画后等 GPU 完成首批指令，避免把首次贴图上传和合成开销算进进场时间。 */
+  async prewarm() {
     if (this.disposed || this.running) return;
     this.frame(0);
+    // 第一帧触发字形的异步加载，给浏览器一帧处理它，再把带字的效果也画进预热帧。
+    await new Promise(requestAnimationFrame);
+    if (this.disposed || this.running) return;
+    this.frame(0);
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return;
+    gl.flush();
+    const deadline = performance.now() + 350;
+    do {
+      await new Promise(requestAnimationFrame);
+    } while (!this.disposed && performance.now() < deadline && gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED);
+    gl.deleteSync(sync);
   }
 
   /**
@@ -341,6 +360,8 @@ export class ImmersiveStage {
       return;
     }
     this.disc = from;
+    // 预热留下的是已经铺满的封面。下一帧画好唱片之前，画布不能露出来。
+    this.canvas.style.visibility = 'hidden';
     this.flow = 0;
     this.lit = 0;
     this.back = 0;
@@ -377,8 +398,8 @@ export class ImmersiveStage {
   /** 唱片在镜头坐标里的位置：正对镜头、和沙雕差不多远的一张圆盘，不管镜头怎么动都压在屏幕上同一处 */
   private placeDisc(dist: number) {
     const u = this.field.uniforms;
-    const w = Math.max(1, this.host.clientWidth);
-    const h = Math.max(1, this.host.clientHeight);
+    const w = this.width;
+    const h = this.height;
     const unit = (2 * TAN * dist) / h;
     if (this.disc) {
       (u.uDiscAt.value as THREE.Vector3).set((this.disc.x - w / 2) * unit, (h / 2 - this.disc.y) * unit, -dist);
@@ -414,8 +435,8 @@ export class ImmersiveStage {
     else if ((this.litWait -= ms) <= 0) this.lit = Math.max(0, this.lit - ms / this.litMs);
     u.uLitK.value = this.lit;
     if (this.lit >= 1) return;
-    const w = Math.max(1, this.host.clientWidth);
-    const h = Math.max(1, this.host.clientHeight);
+    const w = this.width;
+    const h = this.height;
     const x = this.disc?.x ?? w / 2;
     const y = this.disc?.y ?? h / 2;
     const r0 = (this.disc?.d ?? 0) / 2 / h;
@@ -461,7 +482,12 @@ export class ImmersiveStage {
   resize() {
     const w = Math.max(1, this.host.clientWidth);
     const h = Math.max(1, this.host.clientHeight);
-    this.dpr = Math.min(this.dpr, this.budgetDpr());
+    const dpr = Math.min(this.dpr, this.budgetDpr());
+    // ResizeObserver 首次回调也会报一次现有尺寸，重复 setSize 会清空刚画好的画布。
+    if (w === this.width && h === this.height && dpr === this.dpr) return;
+    this.width = w;
+    this.height = h;
+    this.dpr = dpr;
     this.applySize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -470,8 +496,8 @@ export class ImmersiveStage {
   }
 
   private applySize() {
-    const w = Math.max(1, this.host.clientWidth);
-    const h = Math.max(1, this.host.clientHeight);
+    const w = this.width;
+    const h = this.height;
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(this.dpr);
@@ -704,7 +730,8 @@ export class ImmersiveStage {
       it.slot = w.slot;
     }
 
-    const k = 1 - Math.exp(-dt * 4.2);
+    // 预热和唱片刚散开时歌词还没入场，跨句就直接摆到新的位置。
+    const k = this.real <= this.lyricsFrom ? 1 : 1 - Math.exp(-dt * 4.2);
     const glow = this.glow;
     for (const it of [...this.items]) {
       const u = it.line.uniforms;
@@ -722,7 +749,8 @@ export class ImmersiveStage {
         p.scale += (target.scale - p.scale) * k;
         p.opacity += (target.opacity - p.opacity) * k;
         p.blur += (target.blur - p.blur) * k;
-      } else if (this.real - it.exitAt > 1.6) {
+      } else if (it.exitAt <= u.uEnterAt.value || this.real - it.exitAt > 1.6) {
+        // 入场前已经唱完的行没有退场动画，否则会把预热帧的旧歌词又画出来。
         this.lyricRoot.remove(it.group);
         it.line.dispose();
         this.items.splice(this.items.indexOf(it), 1);
@@ -965,8 +993,10 @@ export class ImmersiveStage {
 
     this.final.uniforms.uTime.value = this.real;
     this.bloom.strength = 0.22 + p.level * 0.08;
-    this.composer.render(dt);
+    // 降分辨率会清空缓冲区，必须在绘制前完成。
     this.adapt(dt);
+    this.composer.render(dt);
+    if (this.canvas.style.visibility) this.canvas.style.visibility = '';
     if (!this.host.dataset.ready) this.host.dataset.ready = '1';
   }
 

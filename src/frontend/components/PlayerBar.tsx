@@ -5,7 +5,7 @@ import { artistNames } from '../lib/format';
 import { dropLayer, hasLayer, popAbove, popLayer, pushLayer } from '../lib/backstack';
 import { snap, transition } from '../lib/motion';
 import { getSettings, motionEnabled, subscribeSettings, updateSettings, type Settings } from '../lib/settings';
-import { closeStage, endStageMove, midSwap, openStage, swapFromStage, swapToStage } from '../lib/stageMove';
+import { closeStage, endStageMove, midSwap, openStage, resumeStageOpen, swapFromStage, swapToStage } from '../lib/stageMove';
 import { href } from '../lib/router';
 import { useStore } from '../lib/store';
 import { currentTrack, cycleMode, MODE_LABEL, next, playerStore, prev, setVolume, swapDirection, toggle, toggleMute } from '../player/player';
@@ -63,13 +63,15 @@ function cancelPrep() {
 
 /** 舞台搭好了（或者没法搭：没有 WebGL），可以切过去了。由 Immersive 调 */
 export function immersiveReady() {
+  resumeStageOpen();
   const done = prepDone;
   if (!done) return;
-  prepDone = null;
   if (prepTimer) clearTimeout(prepTimer);
   prepTimer = null;
   // 等这一帧画上屏再开始
-  requestAnimationFrame(() => done());
+  requestAnimationFrame(() => {
+    if (prepDone === done) done();
+  });
 }
 
 export function setNowPlayingMode(mode: Settings['npMode']) {

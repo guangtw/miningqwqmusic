@@ -38,14 +38,12 @@ export interface StageHandle {
 const MS: Record<StageMove, number> = { open: 940, in: 940, close: 720, out: 720 };
 
 let handle: StageHandle | null = null;
-let waiting: { from: Disc | null; until: number } | null = null;
+let waiting: { from: Disc | null; timer: ReturnType<typeof setTimeout> } | null = null;
 let current: { kind: StageMove; timer: ReturnType<typeof setTimeout>; done?: () => void } | null = null;
 
-/** 舞台搭好时登记。面板先开了、舞台后到的，补上那一段散开 */
+/** 舞台搭好时登记。 */
 export function registerStage(h: StageHandle) {
   handle = h;
-  if (waiting && performance.now() < waiting.until) h.pour(waiting.from);
-  waiting = null;
   return () => {
     if (handle === h) handle = null;
   };
@@ -81,6 +79,12 @@ function fadeBar(show: boolean, delay = 0) {
 
 /** 正在进出时立刻落到终点（又按了一次、换页了） */
 export function endStageMove() {
+  if (waiting) {
+    clearTimeout(waiting.timer);
+    waiting = null;
+    delete document.documentElement.dataset.stagePending;
+    window.removeEventListener('hashchange', endStageMove);
+  }
   const m = current;
   if (!m) return;
   current = null;
@@ -111,23 +115,38 @@ function begin(kind: StageMove, done?: () => void) {
   window.addEventListener('hashchange', endStageMove);
 }
 
-function pour(from: Disc | null) {
-  if (handle) handle.pour(from);
-  else waiting = { from, until: performance.now() + 4000 };
+/** 冷启动只进场一次。超时或没 WebGL 时走淡入，迟到的舞台不会再把画面收回唱片。 */
+export function resumeStageOpen() {
+  if (!waiting) return;
+  const { from } = waiting;
+  endStageMove();
+  if (!uiStore.get().nowPlaying) return;
+  begin('open');
+  handle?.pour(from);
 }
 
 /** update 里把 nowPlaying 打开 */
 export function openStage(update: () => void) {
   if (!motionEnabled()) return snap(update);
   const from = miniDisc();
+  if (!handle && document.querySelector('.nowplaying .immersive.gl-loading')) {
+    endStageMove();
+    document.documentElement.dataset.stagePending = '';
+    waiting = { from, timer: setTimeout(resumeStageOpen, 1200) };
+    window.addEventListener('hashchange', endStageMove);
+    return snap(update);
+  }
   begin('open');
   snap(update);
-  pour(from);
+  handle?.pour(from);
 }
 
 /** update 里把 nowPlaying 关掉 */
 export function closeStage(update: () => void) {
-  waiting = null;
+  if (waiting) {
+    endStageMove();
+    return snap(update);
+  }
   if (!motionEnabled()) return snap(update);
   begin('close', () => handle?.rest());
   if (!handle) fadeBar(true);
@@ -145,12 +164,11 @@ export function swapToStage(update: () => void) {
     uiStore.set({ npSwap: 'in' });
     update();
   });
-  pour(from);
+  handle?.pour(from);
 }
 
 /** 沉浸 → 唱机。唱机先在底下摆好，沙收到它的唱片上 */
 export function swapFromStage(update: () => void) {
-  waiting = null;
   if (!motionEnabled()) return flushSync(update);
   begin('out', () => uiStore.set({ npSwap: null }));
   fadeBar(true, handle ? 360 : 0);

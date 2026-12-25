@@ -176,7 +176,41 @@ async function recordMoves(page: Page) {
   });
 }
 const moves = (page: Page) => page.evaluate(() => (window as Window & { __moves?: string[] }).__moves);
-const settled = (page: Page) => expect.poll(() => page.evaluate(() => 'stageMove' in document.documentElement.dataset)).toBe(false);
+const settled = (page: Page) => expect.poll(() => page.evaluate(() => {
+  const root = document.documentElement.dataset;
+  return 'stagePending' in root || 'stageMove' in root;
+})).toBe(false);
+
+test('the prewarmed full cover stays hidden until the first disc frame', async ({ page }) => {
+  await page.goto('/#/playlist/p1');
+  await page.getByRole('button', { name: '放上唱机' }).first().click();
+  const opener = page.getByRole('button', { name: '打开正在播放' }).first();
+  await opener.click();
+  await page.locator('.nowplaying.open .np-head').waitFor();
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    new MutationObserver(() => {
+      const move = root.dataset.stageMove;
+      if (move !== 'in' && move !== 'open') return;
+      const canvas = document.querySelector('.im-canvas');
+      const visibility = canvas && 'stageLive' in root.dataset ? getComputedStyle(canvas).visibility : 'fallback';
+      root.setAttribute('data-test-' + move, visibility);
+    }).observe(root, { attributes: true, attributeFilter: ['data-stage-move'] });
+  });
+  await page.locator('.np-head').getByRole('button', { name: '沉浸' }).click();
+  const panel = page.getByRole('region', { name: '沉浸播放' });
+  for (const move of ['in', 'open']) {
+    if (move === 'open') {
+      await panel.getByRole('button', { name: '收起' }).click();
+      await settled(page);
+      await opener.click();
+    }
+    await expect(page.locator('html')).toHaveAttribute('data-test-' + move, /hidden|fallback/);
+    await settled(page);
+    await expect(panel).toBeVisible();
+    if (await panel.locator('.im-canvas').count()) await expect(panel.locator('.im-canvas')).toBeVisible();
+  }
+});
 
 test('the record pours into the stage and gathers back, and a change of mind carries on from there', async ({ page }) => {
   await page.goto('/#/playlist/p1');

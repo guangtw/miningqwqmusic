@@ -4,16 +4,16 @@
     {
       "platform": "windows",
       "name": "Windows",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "architecture": "x64",
-      "releaseTag": "windows-v1.0.6",
-      "publishedAt": "2026-12-03T11:30:15Z",
+      "releaseTag": "windows-v1.0.7",
+      "publishedAt": "2026-12-26T05:20:37Z",
       "artifacts": [
         {
           "variant": "installer",
-          "fileName": "MiningQwQMusic-Windows-1.0.6-x64-Setup.exe",
-          "size": 88349525,
-          "sha256": "2e50b8109afdd73a8553df0691fbf832d94f3c2d9fd0fb676f747fbfa7a02616",
+          "fileName": "MiningQwQMusic-Windows-1.0.7-x64-Setup.exe",
+          "size": 88411780,
+          "sha256": "d5602f082adb8390e5b48b861b49ffeb032c1e633672604f9c92dabae511a61a",
           "contentType": "application/vnd.microsoft.portable-executable"
         }
       ]

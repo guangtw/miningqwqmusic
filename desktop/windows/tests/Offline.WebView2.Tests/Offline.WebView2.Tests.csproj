@@ -21,7 +21,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" />
-    <Compile Include="$(AppRoot)/Offline/*.cs;$(AppRoot)/Services/NavigationPolicy.cs;$(AppRoot)/Services/AppPreferences.cs;$(AppRoot)/Services/Diagnostics.cs"/>
+    <Compile Include="$(AppRoot)/Offline/*.cs;$(AppRoot)/Services/NavigationPolicy.cs;$(AppRoot)/Services/AppPreferences.cs;$(AppRoot)/Services/WindowShape.cs;$(AppRoot)/Services/Diagnostics.cs"/>
     <Compile Include="../Offline.Tests/Fixture.cs" Link="Fixture.cs" />
     <Content Include="$(AppRoot)/Assets/offline-*" Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Content Include="$(StyleRoot)/tokens.css;$(StyleRoot)/app.css;$(StyleRoot)/motion.css;$(StyleRoot)/refresh.css" Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>

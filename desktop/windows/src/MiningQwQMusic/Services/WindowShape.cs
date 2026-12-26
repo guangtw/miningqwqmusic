@@ -8,7 +8,7 @@ internal static class WindowShape
 {
     /// <summary>First build with IsWindowArranged (Windows 10 1903), which tells a snapped window from a free one.</summary>
     internal const int FirstBuild = 18362;
-    // With a 12 px inset the player gets a 28 px corner at default web scale.
+    // At the largest radius the player follows the window with a 16–20 DIP inset.
     internal const int Smallest = 8, Largest = 40;
 
     /// <summary>

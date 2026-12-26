@@ -19,13 +19,18 @@ if (roundTrip is not { DesktopLyrics: true, LyricsLocked: true, LyricsX: -1200, 
 var nativeData = typeof(TrayIcon).GetNestedType("NotifyIconData", System.Reflection.BindingFlags.NonPublic)!;
 if (System.Runtime.InteropServices.Marshal.SizeOf(nativeData) != (IntPtr.Size == 8 ? 976 : 956)) throw new Exception("Notification icon native ABI mismatch");
 Console.WriteLine("PASS: tray default migration, preference persistence and native icon ABI");
-if (legacy.WindowRadius != 0 || new AppPreferences().WindowRadius != 0) throw new Exception("Large window corners must stay off by default");
+if (legacy.WindowRadius != 40 || new AppPreferences().WindowRadius != 40 || roundTrip.WindowRadius != 40)
+    throw new Exception("New and legacy profiles must start with concentric corners");
+var systemFrame = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>("{\"WindowRadius\":0}")!;
+if (systemFrame.WindowRadius != 0 || System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(
+    System.Text.Json.JsonSerializer.Serialize(systemFrame))!.WindowRadius != 0)
+    throw new Exception("An explicit system frame preference must survive upgrades and restart");
 var rounded = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(new AppPreferences { WindowRadius = 24 }))!;
 if (rounded.WindowRadius != 24) throw new Exception("The corner radius must survive saving the settings");
 static int Radius(int preferred, int build = 26100, bool maximized = false, bool snapped = false, bool fullScreen = false, bool highContrast = false) =>
     WindowShape.Radius(preferred, build, maximized, snapped, fullScreen, highContrast);
-if (Radius(24) != 24 || Radius(24, 19045) != 24 || Radius(24, 18362) != 24 || Radius(2) != 8 || Radius(400) != 40 || Radius(40) - 12 != 28) throw new Exception("Corner radius or its limits are wrong");
-if (Radius(0) != 0 || Radius(-5) != 0) throw new Exception("A missing or negative radius must keep the system corners");
+if (Radius(24) != 24 || Radius(24, 19045) != 24 || Radius(24, 18362) != 24 || Radius(2) != 8 || Radius(400) != 40 || Radius(legacy.WindowRadius) != 40) throw new Exception("Corner radius or its limits are wrong");
+if (Radius(0) != 0 || Radius(-5) != 0) throw new Exception("A zero or negative radius must keep the system corners");
 if (Radius(24, 17763) != 0 || WindowShape.IsAvailable(24, 17763)) throw new Exception("Windows 10 1809 cannot report snapped windows and must keep its frame");
 if (Radius(24, maximized: true) + Radius(24, snapped: true) + Radius(24, fullScreen: true) + Radius(24, highContrast: true) != 0) throw new Exception("Maximized, snapped, full screen and high contrast windows must be square");
 var open = WindowShape.DragStrip(0, 900, 24, 0, 0).ToArray();

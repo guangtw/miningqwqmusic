@@ -50,7 +50,12 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(null);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
-        edge = WindowEdge.TryCreate(this, Root, hwnd, preferences.WindowRadius, ApplyDragStrips);
+        edge = WindowEdge.TryCreate(this, Root, hwnd, preferences.WindowRadius, () =>
+        {
+            ApplyDragStrips();
+            UpdateWindowAppearance();
+        });
+        CaptionInputShield.PointerEntered += (_, _) => edge?.RevealCaption();
         Root.SizeChanged += (_, _) => { SetDragRegions(); UpdateWindowAppearance(); };
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         tray = new TrayIcon(hwnd, Path.Combine(AppContext.BaseDirectory, "Assets", "TrayIcon.ico"), RestoreFromTray, Command, ExitApplication);
@@ -139,7 +144,11 @@ public sealed partial class MainWindow : Window
                 previous.Close();
                 replaceWebView = false;
             }
-            var options = new CoreWebView2EnvironmentOptions { AllowSingleSignOnUsingOSPrimaryAccount = false };
+            var options = new CoreWebView2EnvironmentOptions
+            {
+                AllowSingleSignOnUsingOSPrimaryAccount = false,
+                ScrollBarStyle = CoreWebView2ScrollbarStyle.FluentOverlay
+            };
             var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null,
                 Path.Combine(AppPreferences.DataDirectory, "WebView2"), options);
             if (closed) return;
@@ -380,6 +389,11 @@ public sealed partial class MainWindow : Window
                 {
                     case "ready": UpdateWindowAppearance(); break;
                     case "closeToTray": preferences.CloseToTray = request.Value; preferences.Save(); UpdateWindowAppearance(); break;
+                    case "concentricCorners" when Environment.OSVersion.Version.Build >= WindowShape.FirstBuild:
+                        preferences.WindowRadius = request.Value ? WindowShape.Largest : 0;
+                        preferences.Save();
+                        UpdateWindowAppearance();
+                        break;
                     case "fullScreen": ToggleFullScreen(); break;
                     case "downloads": _ = ShowDownloadsAsync(); break;
                     case "reload": Refresh(); break;
@@ -491,8 +505,14 @@ public sealed partial class MainWindow : Window
         CaptionInputShield.Width = bounds.Width / scale;
         CaptionInputShield.Height = bounds.Height / scale;
         if (Core is not { } core || !NavigationPolicy.IsTrusted(core.Source)) return;
-        core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "window", fullScreen, captionInsetPx = bounds.Width, captionHeightPx = bounds.Height }));
-        core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "desktop-settings", protocol = 1, clientVersion = ClientVersion, closeToTray = preferences.CloseToTray, fullScreen }));
+        core.PostWebMessageAsJson(JsonSerializer.Serialize(new {
+            type = "window", fullScreen, captionInsetPx = bounds.Width, captionHeightPx = bounds.Height,
+            cornerRadiusPx = edge?.RadiusPixels ?? 0, concentric = edge?.Concentric ?? false
+        }));
+        core.PostWebMessageAsJson(JsonSerializer.Serialize(new {
+            type = "desktop-settings", protocol = 1, clientVersion = ClientVersion, closeToTray = preferences.CloseToTray, fullScreen,
+            windowRadius = Environment.OSVersion.Version.Build >= WindowShape.FirstBuild ? (int?)preferences.WindowRadius : null
+        }));
     }
     private void SetDragRegions(JsonElement? regions = null)
     {

@@ -53,6 +53,16 @@
     if (data.type === 'window') {
       document.documentElement.dataset.desktopFullscreen = String(!!data.fullScreen);
       const pixelRatio = window.devicePixelRatio || 1;
+      // Let Chromium antialias artwork at the same curve as the shell, before
+      // the native compositor clips the rectangular WebView surface.
+      const radius = Number.isFinite(data.cornerRadiusPx) ? data.cornerRadiusPx : 0;
+      // WebView text scaling can change the number of CSS pixels per DIP.
+      // Choose the mode in native units, then align the arcs in CSS pixels.
+      document.documentElement.dataset.concentric = String(!!data.concentric && radius > 0 && !data.fullScreen);
+      document.documentElement.style.setProperty('--window-radius', `${radius / pixelRatio}px`);
+      document.documentElement.style.setProperty('--window-gap', `${Math.round(radius * 0.30) / pixelRatio}px`);
+      document.documentElement.style.setProperty('--window-clip', radius > 0 && !data.fullScreen
+        ? `inset(0 round ${(radius + 1) / pixelRatio}px)` : 'none');
       captionInset = Number.isFinite(data.captionInsetPx) ? Math.max(0, data.captionInsetPx / pixelRatio) : 138;
       captionHeight = Number.isFinite(data.captionHeightPx) ? Math.max(0, data.captionHeightPx / pixelRatio) : 32;
       document.documentElement.style.setProperty('--caption-inset', `${captionInset}px`);
@@ -79,6 +89,33 @@
     const style = document.createElement('style');
     style.textContent = `
       html { --caption-inset: 138px; overscroll-behavior: none; }
+      html[data-desktop="windows"] .app { clip-path: var(--window-clip, none); }
+      html[data-desktop="windows"] .main { scrollbar-gutter: auto; scrollbar-width: auto; scrollbar-color: auto; }
+      @media (min-width: 861px) {
+        html[data-concentric="true"] { --deck-gap: var(--window-gap); }
+        html[data-concentric="true"] .player {
+          /* Keep the right edge stationary as the sidebar folds. Use the same
+             upper bound as the open deck on exceptionally wide monitors. */
+          --sbar: 0px;
+          --extra: max(0px, (var(--avail) - 2160px) / 2);
+          --bottom-curve: max(24px, var(--window-radius) - var(--edge-bottom) - var(--extra));
+          border-radius: 24px 24px var(--bottom-curve) var(--bottom-curve);
+          max-width: calc(min(var(--avail), 2160px) - 2 * var(--edge-bottom));
+        }
+        @supports (color: light-dark(black, white)) {
+          html[data-concentric="true"] .player {
+            --bar-drop: 0 0 0 0.5px light-dark(rgb(23 26 30 / 6%), rgb(0 0 0 / 20%)),
+              0 1px 2px light-dark(rgb(23 26 30 / 5%), rgb(0 0 0 / 24%)),
+              0 4px 18px -6px light-dark(rgb(23 26 30 / 19%), rgb(0 0 0 / 48%));
+          }
+        }
+      }
+      @media (min-width: 861px) and (max-width: 940px) {
+        /* Leave space between the queue and mute when the quality badge is wide. */
+        html[data-concentric="true"]:not([data-side-folded]) .player:not(.np-open) .tools .volume {
+          width: clamp(34px, calc(50vw - 397px), 64px);
+        }
+      }
       html[data-desktop-fullscreen="true"] { --caption-inset: 0px; }
       body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
       button,a,img { -webkit-user-drag: none; }

@@ -8,7 +8,8 @@ internal static class WindowShape
 {
     /// <summary>First build with IsWindowArranged (Windows 10 1903), which tells a snapped window from a free one.</summary>
     internal const int FirstBuild = 18362;
-    internal const int Smallest = 8, Largest = 32;
+    // With a 12 px inset the player gets a 28 px corner at default web scale.
+    internal const int Smallest = 8, Largest = 40;
 
     /// <summary>
     /// Width in DIPs of the resize border. It lies inside the page now that the window has no frame, so it
@@ -38,7 +39,9 @@ internal static class WindowShape
         if (border <= 0 || width <= 2 * corner || height <= 2 * corner) return ([], [], [], []);
         captionWidth = Math.Clamp(captionWidth, 0, width - corner);
         captionHeight = Math.Clamp(captionHeight, 0, height - corner);
-        var small = Math.Min(corner, 2 * border);
+        // The diagonal crosses the visible arc at 0.293 r. Keep this grip
+        // just large enough to reach it, clear of the centre of Close.
+        var small = Math.Min(corner, Math.Max(2 * border, (3 * corner + 4) / 5));
         Box topLeft = new(0, 0, corner, corner), topRight = new(width - small, 0, small, small);
         Box bottomLeft = new(0, height - corner, corner, corner), bottomRight = new(width - corner, height - corner, corner, corner);
         return (

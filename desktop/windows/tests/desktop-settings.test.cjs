@@ -50,6 +50,27 @@ test('settings require native acknowledgement and update without duplicate rows'
   assert.equal(f.form.children.length,4);
 });
 
+test('corner preference is opt-in and changes selection only after native acknowledgement', () => {
+  const f = fixture();
+  f.events.DOMContentLoaded();
+  const update = windowRadius => {
+    f.events['host-message']({data:{type:'desktop-settings',protocol:1,closeToTray:true,fullScreen:false,windowRadius}});
+    f.flush();
+  };
+  update(0);
+  const group = f.form.children[2].children[1].children[0];
+  assert.equal(group.getAttribute('aria-label'), '窗口圆角');
+  assert.equal(group.children[0].getAttribute('aria-checked'), 'true');
+  group.children[1].events.click();
+  assert.equal(f.messages.at(-1).action, 'concentricCorners');
+  assert.equal(f.messages.at(-1).value, true);
+  assert.equal(group.children[1].getAttribute('aria-checked'), 'false');
+  update(40);
+  assert.equal(group.children[1].getAttribute('aria-checked'), 'true');
+  group.children[0].events.click();
+  assert.equal(f.messages.at(-1).value, false);
+});
+
 test('查看下载 opens the shared offline shelf only when both the supported site and acknowledged bridge are present', () => {
   for (const bridgeFirst of [true, false]) {
     const f = fixture();

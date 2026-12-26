@@ -32,12 +32,15 @@ internal sealed class WindowEdge : IDisposable
     private readonly Action regionsChanged;
     private readonly SubclassProc callback;
     private readonly DispatcherQueue dispatcher;
+    private readonly DispatcherQueueTimer captionTimer;
+    private bool captionHidden, revealingCaption;
     private readonly Windows.UI.ViewManagement.AccessibilitySettings accessibility = new();
     private readonly SolidColorBrush hairline = new() { Opacity = HairlineOpacity };
     private readonly Grid root, host = new();
     private readonly Border smoke, line;
     private WebView2? web;
     private RectangleClip? webClip;
+    private (int Width, int Height, int Radius) windowCut;
     private (int Radius, bool HighContrast)? applied;
     private int radius;
     private double scale = 1;
@@ -46,6 +49,8 @@ internal sealed class WindowEdge : IDisposable
     /// <summary>Widths of the resize border and its corners in physical pixels; 0 while Windows has its own frame.</summary>
     internal int BorderPixels => frameless ? (int)Math.Ceiling(WindowShape.Border * scale) : 0;
     internal int CornerPixels => frameless ? (int)Math.Ceiling(WindowShape.Corner(radius) * scale) : 0;
+    internal int RadiusPixels => frameless ? (int)Math.Round(radius * scale) : 0;
+    internal bool Concentric => frameless && radius == WindowShape.Largest;
 
     /// <summary>Returns null, leaving the window untouched, when the preference is off or the system is too old.</summary>
     internal static WindowEdge? TryCreate(Window window, Grid root, nint hwnd, int preferred, Action regionsChanged)
@@ -73,6 +78,10 @@ internal sealed class WindowEdge : IDisposable
         this.regionsChanged = regionsChanged;
         appWindow = window.AppWindow;
         dispatcher = window.DispatcherQueue;
+        captionTimer = dispatcher.CreateTimer();
+        captionTimer.Interval = TimeSpan.FromMilliseconds(950);
+        captionTimer.IsRepeating = false;
+        captionTimer.Tick += (_, _) => HideCaptionWhenIdle();
         callback = WindowMessage;
 
         // Same tint as the dialog overlay of WinUI, which is a plain rectangle and would fill the cut-outs.
@@ -98,6 +107,7 @@ internal sealed class WindowEdge : IDisposable
         if (!SetWindowSubclass(hwnd, callback, SubclassId, 0)) throw new InvalidOperationException("SetWindowSubclass failed");
         BlendWithDesktop();
         Refresh();
+        captionTimer.Start();
     }
 
     /// <summary>Clips this WebView2. Call again once it has loaded a page and whenever the control is replaced.</summary>
@@ -132,12 +142,43 @@ internal sealed class WindowEdge : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        captionTimer.Stop();
         if (web is not null) web.SizeChanged -= WebSizeChanged;
         web = null;
         RemoveWindowSubclass(hwnd, callback, SubclassId);
     }
 
     private void WebSizeChanged(object sender, SizeChangedEventArgs args) => Refresh();
+
+    private bool NearCaption()
+    {
+        if (!GetCursorPos(out var point) || !ScreenToClient(hwnd, ref point) || !GetClientRect(hwnd, out var client)) return false;
+        return point.X >= client.Right - Math.Max(appWindow.TitleBar.RightInset, 138 * scale) - 36 * scale &&
+               point.X < client.Right && point.Y >= 0 && point.Y < 56 * scale;
+    }
+
+    private void HideCaptionWhenIdle()
+    {
+        if (disposed || highContrast || appWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) return;
+        if (NearCaption()) { captionTimer.Start(); return; }
+        SetCaptionHidden(true);
+    }
+
+    private void SetCaptionHidden(bool hidden)
+    {
+        if (disposed || captionHidden == hidden) return;
+        // Collapse the controls themselves, never leave an invisible Close hit target.
+        try { appWindow.TitleBar.PreferredHeightOption = hidden ? TitleBarHeightOption.Collapsed : TitleBarHeightOption.Standard; }
+        catch (Exception ex) { Diagnostics.Log("调整窗口按钮", ex); return; }
+        captionHidden = hidden;
+        if (!hidden) { Schedule(); captionTimer.Start(); }
+    }
+
+    internal void RevealCaption()
+    {
+        if (disposed || !captionHidden || revealingCaption || appWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) return;
+        revealingCaption = dispatcher.TryEnqueue(() => { revealingCaption = false; SetCaptionHidden(false); });
+    }
 
     private void Schedule()
     {
@@ -172,7 +213,7 @@ internal sealed class WindowEdge : IDisposable
 
     private void Apply((int Radius, bool HighContrast) state)
     {
-        var previous = (BorderPixels, CornerPixels);
+        var previous = (BorderPixels, CornerPixels, RadiusPixels);
         radius = state.Radius;
         scale = host.XamlRoot?.RasterizationScale ?? Math.Max(96, GetDpiForWindow(hwnd)) / 96d;
 
@@ -182,6 +223,8 @@ internal sealed class WindowEdge : IDisposable
         if (applied != state)
         {
             applied = state;
+            if (highContrast) SetCaptionHidden(false);
+            else if (!captionHidden) captionTimer.Start();
             // Windows 11 gives every window it rounds a shadow and a border, frame or not. Windows 10 ignores both.
             SetAttribute(33, highContrast ? 0 : 1);
             SetAttribute(34, unchecked((int)(highContrast ? 0xFFFFFFFF : 0xFFFFFFFE)));
@@ -190,9 +233,31 @@ internal sealed class WindowEdge : IDisposable
         if (frameless != CanDropFrame()) SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20);
         // One physical pixel at every scale. Snapped windows are square but still need an edge next to their neighbour.
         line.BorderThickness = new Thickness(frameless ? 1 / scale : 0);
+        ClipWindow();
         ClipWebView();
         ClipCaption();
-        if ((BorderPixels, CornerPixels) != previous) regionsChanged();
+        if ((BorderPixels, CornerPixels, RadiusPixels) != previous) regionsChanged();
+    }
+
+    // WebView2 and XAML clips leave the backing HWND rectangular. After a focus
+    // change Windows can paint its frame into those transparent corners.
+    private void ClipWindow()
+    {
+        var size = appWindow.Size;
+        // Keep the binary region just outside the antialiased XAML outline.
+        var pixels = Math.Max(0, RadiusPixels - 2);
+        var cut = frameless && pixels > 0 && size.Width > 0 && size.Height > 0
+            ? (size.Width, size.Height, pixels) : default;
+        if (windowCut == cut) return;
+        var region = cut == default ? 0 : CreateRoundRectRgn(0, 0, size.Width + 1, size.Height + 1, 2 * pixels, 2 * pixels);
+        if (cut != default && region == 0) return;
+        // SetWindowRgn synchronously sends window-position notifications. Mark the
+        // new size first; ownership of a non-null region passes to Windows on success.
+        var previous = windowCut;
+        windowCut = cut;
+        if (SetWindowRgn(hwnd, region, true) != 0) return;
+        windowCut = previous;
+        if (region != 0) DeleteObject(region);
     }
 
     /// <summary>
@@ -244,6 +309,8 @@ internal sealed class WindowEdge : IDisposable
 
     private nint WindowMessage(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint reference)
     {
+        const uint HitTest = 0x84;
+        if (message == HitTest && captionHidden && !revealingCaption && NearCaption()) RevealCaption();
         const uint EraseBackground = 0x14, SettingChange = 0x1A, CalculateFrame = 0x83, PaintFrame = 0x85, ActivateFrame = 0x86, CompositionChanged = 0x31E;
         if (message == CalculateFrame)
         {
@@ -310,6 +377,9 @@ internal sealed class WindowEdge : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref Point point);
     [StructLayout(LayoutKind.Sequential)] private struct BlurBehind { public uint Flags; public int Enable; public nint Region; public int TransitionOnMaximized; }
     [StructLayout(LayoutKind.Sequential)] private struct QueueOptions { public int Size, ThreadType, ApartmentType; }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate nint SubclassProc(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint reference);
@@ -328,6 +398,8 @@ internal sealed class WindowEdge : IDisposable
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("gdi32.dll")] private static extern nint GetStockObject(int index);
     [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
+    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint window, nint region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
     [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteObject(nint handle);
     [DllImport("CoreMessaging.dll")] private static extern int CreateDispatcherQueueController(QueueOptions options, out nint controller);
 }

@@ -75,17 +75,24 @@
       windowButtons.append(fullscreen);
       mounted = [
         field('关闭窗口时', choice('关闭窗口时', [['收进托盘', 'closeToTray', true], ['直接退出', 'closeToTray', false]]), '收进托盘后继续播放。可在托盘菜单中控制播放或退出。'),
+        ...(settings.windowRadius == null ? [] : [field('窗口圆角',
+          choice('窗口圆角', [['跟随系统', 'concentricCorners', false], ['同心圆角', 'concentricCorners', true]]),
+          '选择同心圆角后，移到右上角可唤出窗口按钮。更改后需退出唱片行再打开。')]),
         field('窗口', windowButtons),
         field('应用', actions),
       ];
       target.append(...mounted);
     }
-    for (const value of [true, false]) {
-      const button = buttons.get(`closeToTray:${value}`);
-      const checked = settings.closeToTray === value;
-      if (button.getAttribute('aria-checked') !== String(checked)) {
-        button.setAttribute('aria-checked', String(checked));
-        button.classList.toggle('on', checked);
+    for (const action of ['closeToTray', 'concentricCorners']) {
+      for (const value of [true, false]) {
+        const button = buttons.get(`${action}:${value}`);
+        if (!button) continue;
+        const checked = action === 'closeToTray' ? settings.closeToTray === value
+          : value ? settings.windowRadius >= 40 : settings.windowRadius <= 0;
+        if (button.getAttribute('aria-checked') !== String(checked)) {
+          button.setAttribute('aria-checked', String(checked));
+          button.classList.toggle('on', checked);
+        }
       }
     }
     const label = settings.fullScreen ? '退出全屏' : '进入全屏';
@@ -94,7 +101,7 @@
   const schedule = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(sync); } };
   bridge.addEventListener('message', ({ data }) => {
     if (data?.type !== 'desktop-settings' || data.protocol !== 1 || typeof data.closeToTray !== 'boolean' || typeof data.fullScreen !== 'boolean') return;
-    settings = { closeToTray: data.closeToTray, fullScreen: data.fullScreen };
+    settings = { closeToTray: data.closeToTray, fullScreen: data.fullScreen, windowRadius: data.windowRadius };
     schedule();
   });
   addEventListener('DOMContentLoaded', () => {

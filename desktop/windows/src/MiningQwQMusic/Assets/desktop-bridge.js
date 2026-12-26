@@ -60,7 +60,7 @@
       // Choose the mode in native units, then align the arcs in CSS pixels.
       document.documentElement.dataset.concentric = String(!!data.concentric && radius > 0 && !data.fullScreen);
       document.documentElement.style.setProperty('--window-radius', `${radius / pixelRatio}px`);
-      document.documentElement.style.setProperty('--window-gap', `${Math.round(radius * 0.30) / pixelRatio}px`);
+      document.documentElement.style.setProperty('--window-gap', `${Math.round(radius * 0.45) / pixelRatio}px`);
       document.documentElement.style.setProperty('--window-clip', radius > 0 && !data.fullScreen
         ? `inset(0 round ${(radius + 1) / pixelRatio}px)` : 'none');
       captionInset = Number.isFinite(data.captionInsetPx) ? Math.max(0, data.captionInsetPx / pixelRatio) : 138;
@@ -92,13 +92,17 @@
       html[data-desktop="windows"] .app { clip-path: var(--window-clip, none); }
       html[data-desktop="windows"] .main { scrollbar-gutter: auto; scrollbar-width: auto; scrollbar-color: auto; }
       @media (min-width: 861px) {
-        html[data-concentric="true"] { --deck-gap: var(--window-gap); }
+        html[data-concentric="true"] {
+          /* Keep the glass away from both edges. Give compact controls back
+             a little space, without a jump when the sidebar folds. */
+          --deck-gap: clamp(calc(var(--window-radius) * .4), calc(var(--window-gap) + 1vw - 11px), calc(var(--window-radius) * .5));
+        }
         html[data-concentric="true"] .player {
           /* Keep the right edge stationary as the sidebar folds. Use the same
              upper bound as the open deck on exceptionally wide monitors. */
           --sbar: 0px;
           --extra: max(0px, (var(--avail) - 2160px) / 2);
-          --bottom-curve: max(24px, var(--window-radius) - var(--edge-bottom) - var(--extra));
+          --bottom-curve: max(18px, var(--window-radius) - var(--edge-bottom) - var(--extra));
           border-radius: 24px 24px var(--bottom-curve) var(--bottom-curve);
           max-width: calc(min(var(--avail), 2160px) - 2 * var(--edge-bottom));
         }
@@ -113,7 +117,7 @@
       @media (min-width: 861px) and (max-width: 940px) {
         /* Leave space between the queue and mute when the quality badge is wide. */
         html[data-concentric="true"]:not([data-side-folded]) .player:not(.np-open) .tools .volume {
-          width: clamp(34px, calc(50vw - 397px), 64px);
+          width: clamp(30px, calc(50vw - 402px), 64px);
         }
       }
       html[data-desktop-fullscreen="true"] { --caption-inset: 0px; }

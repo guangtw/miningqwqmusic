@@ -9,9 +9,13 @@ if (!NavigationPolicy.IsExternalWebLink("https://example.test/music")) throw new
 Console.WriteLine($"PASS: {trusted.Length + blocked.Length + 1} navigation policy cases");
 var legacy = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>("{\"Width\":1280,\"Height\":860}")!;
 if (!legacy.CloseToTray) throw new Exception("Upgrading existing settings must default to the tray");
+if (legacy.DesktopLyrics || legacy.LyricsLocked || legacy.LyricsX is not null) throw new Exception("Desktop lyric must start hidden and unlocked after upgrade");
+legacy.DesktopLyrics = true; legacy.LyricsLocked = true; legacy.LyricsX = -1200; legacy.LyricsY = 40;
+legacy.LyricsSize = 38;
 legacy.CloseToTray = false;
 var roundTrip = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(legacy))!;
 if (roundTrip.CloseToTray) throw new Exception("Explicit exit preference must survive restart");
+if (roundTrip is not { DesktopLyrics: true, LyricsLocked: true, LyricsX: -1200, LyricsY: 40, LyricsSize: 38 }) throw new Exception("Desktop lyric state must survive restart");
 var nativeData = typeof(TrayIcon).GetNestedType("NotifyIconData", System.Reflection.BindingFlags.NonPublic)!;
 if (System.Runtime.InteropServices.Marshal.SizeOf(nativeData) != (IntPtr.Size == 8 ? 976 : 956)) throw new Exception("Notification icon native ABI mismatch");
 Console.WriteLine("PASS: tray default migration, preference persistence and native icon ABI");
@@ -63,15 +67,43 @@ if (WindowShape.CaptionOutline((1142, 0, 1280, 32), 1280, 1, 0) is not null || W
     WindowShape.CaptionOutline((1142, 400, 1280, 432), 1280, 1, 24) is not null) throw new Exception("Only the buttons in the rounded top-right corner may be cut");
 Console.WriteLine("PASS: window corner defaults, square fallbacks, resize regions, drag strip and caption outline");
 foreach (var payload in new[] { "{\"type\":\"desktop-ready\"}", "{\"type\":\"desktop-action\",\"action\":\"closeToTray\",\"value\":false}",
-    "{\"type\":\"desktop-action\",\"action\":\"concentricCorners\",\"value\":true}", "{\"type\":\"desktop-action\",\"action\":\"downloads\"}" })
+    "{\"type\":\"desktop-action\",\"action\":\"concentricCorners\",\"value\":true}", "{\"type\":\"desktop-action\",\"action\":\"downloads\"}",
+    "{\"type\":\"desktop-action\",\"action\":\"lyricsReset\"}", "{\"type\":\"desktop-action\",\"action\":\"desktopLyrics\",\"value\":true}", "{\"type\":\"desktop-action\",\"action\":\"lyricsLocked\",\"value\":false}" })
 {
     using var json = System.Text.Json.JsonDocument.Parse(payload);
     if (!DesktopRequest.TryParse(json.RootElement, out _)) throw new Exception("Valid desktop request rejected");
 }
 foreach (var payload in new[] { "[]", "{}", "{\"type\":1}", "{\"type\":\"desktop-action\",\"action\":\"run\"}",
-    "{\"type\":\"desktop-action\",\"action\":\"concentricCorners\",\"value\":40}", "{\"type\":\"desktop-action\",\"action\":\"closeToTray\",\"value\":\"false\"}", "{\"type\":\"desktop-action\",\"action\":\"closeToTray\"}" })
+    "{\"type\":\"desktop-action\",\"action\":\"concentricCorners\",\"value\":40}", "{\"type\":\"desktop-action\",\"action\":\"closeToTray\",\"value\":\"false\"}", "{\"type\":\"desktop-action\",\"action\":\"closeToTray\"}",
+    "{\"type\":\"desktop-action\",\"action\":\"desktopLyrics\"}", "{\"type\":\"desktop-action\",\"action\":\"lyricsLocked\",\"value\":1}" })
 {
     using var json = System.Text.Json.JsonDocument.Parse(payload);
     if (DesktopRequest.TryParse(json.RootElement, out _)) throw new Exception("Invalid desktop request accepted");
 }
 Console.WriteLine("PASS: desktop capability request allowlist and value types");
+using (var json = System.Text.Json.JsonDocument.Parse("""
+    {"type":"desktop-lyric","title":"Song","artist":"Artist","primary":"Line","secondary":"Translation","start":1000,"end":4500,"position":2410,"playing":true,"reduced":false}
+    """))
+{
+    if (DesktopLyricFrame.Read(json.RootElement) is not { Start: 1000, End: 4500, Position: 2410, Playing: true })
+        throw new Exception("Lyric frame timing must retain millisecond precision");
+}
+using (var json = System.Text.Json.JsonDocument.Parse("""{"title":"","artist":"","primary":"","secondary":"","start":4500,"end":1000}"""))
+{
+    if (DesktopLyricFrame.Read(json.RootElement) is not null) throw new Exception("Inverted lyric timestamps accepted");
+}
+const string timedLine = """
+    {"title":"Test","artist":"A","primary":"春天","secondary":"Spring","start":0,"end":1200,"position":230,
+     "words":[{"text":"春","startMs":0,"endMs":400},{"text":"天","startMs":400,"endMs":800}],
+     "translationWords":[{"text":"Spring","startMs":0,"endMs":800}]}
+    """;
+using (var json = System.Text.Json.JsonDocument.Parse(timedLine))
+    if (DesktopLyricFrame.Read(json.RootElement) is not { Words.Length: 2, TranslationWords.Length: 1 })
+        throw new Exception("Word timings dropped");
+foreach (var bad in new[]{ timedLine.Replace("春天", "夏天"), timedLine.Replace("400,\"endMs\":800", "400,\"endMs\":3"),
+    timedLine.Replace("[{\"text\":\"春\"", "[null,{\"text\":\"春\""), timedLine.Replace("Spring\",\"startMs", "Winter\",\"startMs") })
+{
+    using var json = System.Text.Json.JsonDocument.Parse(bad);
+    if (DesktopLyricFrame.Read(json.RootElement) != null) throw new Exception("Invalid lyric word accepted");
+}
+Console.WriteLine("PASS: desktop lyric frame decoding");

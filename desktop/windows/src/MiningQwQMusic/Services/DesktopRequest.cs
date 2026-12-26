@@ -11,13 +11,13 @@ internal readonly record struct DesktopRequest(string Action, bool Value = false
         if (type.GetString() == "desktop-ready") { request = new("ready"); return true; }
         if (type.GetString() != "desktop-action" || !root.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String) return false;
         var name = action.GetString();
-        if (name is "closeToTray" or "concentricCorners")
+        if (name is "closeToTray" or "concentricCorners" or "desktopLyrics" or "lyricsLocked")
         {
             if (!root.TryGetProperty("value", out var value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
             request = new(name, value.GetBoolean());
             return true;
         }
-        if (name is not ("fullScreen" or "downloads" or "reload" or "exit")) return false;
+        if (name is not ("lyricsReset" or "fullScreen" or "downloads" or "reload" or "exit")) return false;
         request = new(name);
         return true;
     }

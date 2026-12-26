@@ -17,6 +17,7 @@ import { TabBar } from './components/TabBar';
 import { useSwipeNav } from './lib/swipeNav';
 import { installShortcuts } from './lib/shortcuts';
 import { installEdgeBack } from './lib/systemBack';
+import { installDesktopLyrics } from './lib/desktopLyrics';
 import { RoomLight } from './components/Backdrop';
 import { setNowPlayingOpen, watchThemeColor } from './lib/themeColor';
 import { useMedia } from './lib/motion';
@@ -62,6 +63,7 @@ export function RecordStoreShell({ children, overlays }: { children: React.React
 
   // 系统返回（安卓返回键调 window.__qwqBack）+ iPhone 主屏幕 App 的左边缘返回手势
   useEffect(() => installEdgeBack(), []);
+  useEffect(installDesktopLyrics, []);
   useEffect(() => installShortcuts(), []);
   useEffect(() => watchThemeColor(), []);
   const playing = useStore(uiStore, (s) => s.nowPlaying);

@@ -46,8 +46,8 @@ test('concentric insets are measured in native pixels even with different web an
     f.events.message({data:{type:'window',cornerRadiusPx:radius,concentric:true}});
     assert.equal(f.document.documentElement.dataset.concentric, 'true');
     const pixels = key => Math.round(parseFloat(f.properties[key]) * ratio);
-    assert.equal(pixels('--window-gap'), radius * 0.3);
-    assert.equal(pixels('--window-radius') - pixels('--window-gap'), radius * 0.7);
+    assert.equal(pixels('--window-gap'), Math.round(radius * 0.45));
+    assert.equal(pixels('--window-radius'), radius);
   }
   f.events.message({data:{type:'window',cornerRadiusPx:0}});
   assert.equal(f.document.documentElement.dataset.concentric, 'false');

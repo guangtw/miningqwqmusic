@@ -35,19 +35,36 @@ test('settings require native acknowledgement and update without duplicate rows'
   assert.equal(f.form.children.length,1);
   assert.equal(f.messages[0].type,'desktop-ready');
   f.events['host-message']({data:{type:'desktop-settings',protocol:1,closeToTray:true,fullScreen:false}}); f.flush();
-  assert.equal(f.form.children.length,4);
+  assert.equal(f.form.children.length,5);
   const group=f.form.children[1].children[1].children[0];
   assert.equal(group.children[0].getAttribute('aria-checked'),'true');
   group.children[1].events.click();
   assert.equal(f.messages.at(-1).action,'closeToTray');
   assert.equal(f.messages.at(-1).value,false);
   f.events['host-message']({data:{type:'desktop-settings',protocol:1,closeToTray:false,fullScreen:false}}); f.flush();
-  assert.equal(f.form.children.length,4);
+  assert.equal(f.form.children.length,5);
   assert.equal(group.children[1].getAttribute('aria-checked'),'true');
   f.location.hash='#/account';f.events.hashchange();f.flush();
   assert.equal(f.form.children.length,1);
   f.location.hash='#/account?tab=settings';f.events.hashchange();f.flush();
-  assert.equal(f.form.children.length,4);
+  assert.equal(f.form.children.length,5);
+});
+test('desktop lyric switch and lock stay in sync with the shell, lock disabled while hidden',()=>{
+  const f=fixture(); f.events.DOMContentLoaded(); f.flush();
+  f.events['host-message']({data:{type:'desktop-settings',protocol:1,closeToTray:true,fullScreen:false,desktopLyrics:false,lyricsLocked:true}}); f.flush();
+  const [show,lock]=f.form.children[2].children[1].children[0].children;
+  assert.equal(show.getAttribute('aria-label'),'桌面歌词');
+  assert.equal(show.children[1].getAttribute('aria-checked'),'true');
+  assert.equal(lock.children[1].getAttribute('aria-checked'),'true');
+  assert.equal(lock.children[0].disabled,true);
+  show.children[0].events.click();
+  assert.deepEqual({...f.messages.at(-1)},{type:'desktop-action',action:'desktopLyrics',value:true});
+  f.events['host-message']({data:{type:'desktop-settings',protocol:1,closeToTray:true,fullScreen:false,desktopLyrics:true,lyricsLocked:true}}); f.flush();
+  assert.equal(f.form.children.length,5);
+  assert.equal(show.children[0].getAttribute('aria-checked'),'true');
+  assert.equal(lock.children[0].disabled,false);
+  lock.children[0].events.click();
+  assert.deepEqual({...f.messages.at(-1)},{type:'desktop-action',action:'lyricsLocked',value:false});
 });
 
 test('corner preference is opt-in and changes selection only after native acknowledgement', () => {
@@ -77,7 +94,7 @@ test('查看下载 opens the shared offline shelf only when both the supported s
     f.events.DOMContentLoaded();
     f.events['host-message']({ data: { type: 'desktop-settings', protocol: 1, closeToTray: true, fullScreen: false } });
     const signal = () => { f.events['mining-offline-ready'](); f.flush(); };
-    const actions = () => f.form.children[3].children[1].children[0].children;
+    const actions = () => f.form.children.at(-1).children[1].children[0].children;
     const labels = () => actions().map(button => button.textContent);
     if (bridgeFirst) f.window.MiningOffline = { version: 1 };
     else f.form.offlineCacheLimit = new Node('input');

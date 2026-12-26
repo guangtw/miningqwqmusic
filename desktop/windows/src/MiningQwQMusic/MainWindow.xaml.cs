@@ -38,6 +38,7 @@ public sealed partial class MainWindow : Window
     private readonly WindowEdge? edge;
     private List<RectInt32> dragStrips = [];
     private CoreWebView2? Core => MusicWebView.CoreWebView2;
+    private DesktopLyricsWindow? lyricsWindow;
 
     public MainWindow()
     {
@@ -58,7 +59,10 @@ public sealed partial class MainWindow : Window
         CaptionInputShield.PointerEntered += (_, _) => edge?.RevealCaption();
         Root.SizeChanged += (_, _) => { SetDragRegions(); UpdateWindowAppearance(); };
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        tray = new TrayIcon(hwnd, Path.Combine(AppContext.BaseDirectory, "Assets", "TrayIcon.ico"), RestoreFromTray, Command, ExitApplication);
+        tray = new TrayIcon(hwnd, Path.Combine(AppContext.BaseDirectory, "Assets", "TrayIcon.ico"), RestoreFromTray, Command, ExitApplication, TrayDesktop)
+        {
+            LyricsLocked = preferences.LyricsLocked
+        };
         AppWindow.Closing += (_, args) =>
         {
             if (exiting || !preferences.CloseToTray) return;
@@ -79,6 +83,8 @@ public sealed partial class MainWindow : Window
         {
             closed = true;
             edge?.Dispose();
+            // The lyric overlay is a second top-level window: it must go with the player or the process stays alive.
+            CloseLyricsWindow();
             tray.Dispose();
             lifetime.Cancel();
             offline?.Dispose();
@@ -122,6 +128,7 @@ public sealed partial class MainWindow : Window
     private async void Root_Loaded(object sender, RoutedEventArgs e)
     {
         Root.XamlRoot.Changed += (_, _) => UpdateWindowAppearance();
+        if (preferences.DesktopLyrics) SetDesktopLyrics(true);
         await InitializeWebViewAsync();
     }
 
@@ -144,13 +151,7 @@ public sealed partial class MainWindow : Window
                 previous.Close();
                 replaceWebView = false;
             }
-            var options = new CoreWebView2EnvironmentOptions
-            {
-                AllowSingleSignOnUsingOSPrimaryAccount = false,
-                ScrollBarStyle = CoreWebView2ScrollbarStyle.FluentOverlay
-            };
-            var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null,
-                Path.Combine(AppPreferences.DataDirectory, "WebView2"), options);
+            var environment = await WebViewPolicy.CreateEnvironmentAsync();
             if (closed) return;
             await MusicWebView.EnsureCoreWebView2Async(environment);
             if (closed) return;
@@ -358,12 +359,14 @@ public sealed partial class MainWindow : Window
 
     private void WebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (!NavigationPolicy.IsTrusted(args.Source) || args.WebMessageAsJson.Length > 4096) return;
+        if (!NavigationPolicy.IsTrusted(args.Source) || args.WebMessageAsJson.Length > 24576) return;
         try
         {
             using var json = JsonDocument.Parse(args.WebMessageAsJson);
             var root = json.RootElement;
-            if (root.TryGetProperty("type", out var messageType) && messageType.GetString() == "client-update")
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var kind) || kind.ValueKind != JsonValueKind.String) return;
+            if (args.WebMessageAsJson.Length > 4096 && kind.GetString() != "desktop-lyric") return;
+            if (kind.GetString() == "client-update")
             {
                 var action = root.GetProperty("action").GetString();
                 var version = root.TryGetProperty("version", out var value) ? value.GetString() ?? "" : "";
@@ -375,6 +378,12 @@ public sealed partial class MainWindow : Window
                     case "upgrade": _ = UpgradeClientAsync(version); break;
                     case "install": _ = InstallClientUpdateAsync(version); break;
                 }
+                return;
+            }
+            if (kind.GetString() == "desktop-lyric")
+            {
+                if (lyricsWindow is not null && DesktopLyricFrame.Read(root) is { } frame)
+                    lyricsWindow.Render(frame);
                 return;
             }
             if (root.TryGetProperty("type", out var type) && type.GetString() == "caption-layout")
@@ -394,6 +403,9 @@ public sealed partial class MainWindow : Window
                         preferences.Save();
                         UpdateWindowAppearance();
                         break;
+                    case "desktopLyrics": SetDesktopLyrics(request.Value); break;
+                    case "lyricsLocked": SetLyricsLocked(request.Value); break;
+                    case "lyricsReset": lyricsWindow?.ResetPosition(); break;
                     case "fullScreen": ToggleFullScreen(); break;
                     case "downloads": _ = ShowDownloadsAsync(); break;
                     case "reload": Refresh(); break;
@@ -431,6 +443,83 @@ public sealed partial class MainWindow : Window
         }
         edge?.SetInk(((SolidColorBrush)Application.Current.Resources["ShellInkBrush"]).Color);
         UpdateCaptionTheme();
+        UpdateLyricsAppearance();
+    }
+
+    // The lyric uses the player's ink for the sweep and the player's page colour for the glyph halo.
+    private void UpdateLyricsAppearance()
+    {
+        if (lyricsWindow is null) return;
+        static Windows.UI.Color BrushColor(string key) => ((SolidColorBrush)Application.Current.Resources[key]).Color;
+        lyricsWindow.SetAppearance(Root.ActualTheme == ElementTheme.Dark, BrushColor("ShellInkBrush"), BrushColor("ShellBackgroundBrush"));
+    }
+
+    private void SetDesktopLyrics(bool enabled)
+    {
+        if (closed) return;
+        if (enabled && lyricsWindow is null)
+        {
+            try
+            {
+                var window = new DesktopLyricsWindow(preferences, LyricsRequest);
+                lyricsWindow = window;
+                window.Closed += (_, _) =>
+                {
+                    // A system close turns the preference off. Exiting the app keeps it.
+                    if (lyricsWindow != window || closed) return;
+                    lyricsWindow = null;
+                    SetDesktopLyrics(false);
+                };
+                UpdateLyricsAppearance();
+                window.ShowPassive();
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Log("打开桌面歌词", ex);
+                CloseLyricsWindow();
+                enabled = false;
+                ShowNotice("桌面歌词未打开", "可以在唱机调校中重新开启。", InfoBarSeverity.Warning);
+            }
+        }
+        else if (!enabled) CloseLyricsWindow();
+        preferences.DesktopLyrics = enabled;
+        preferences.Save();
+        tray.LyricsShown = enabled;
+        UpdateWindowAppearance();
+    }
+
+    private void SetLyricsLocked(bool locked)
+    {
+        if (closed) return;
+        preferences.LyricsLocked = locked;
+        preferences.Save();
+        lyricsWindow?.SetLocked(locked);
+        tray.LyricsLocked = locked;
+        UpdateWindowAppearance();
+    }
+
+    private void CloseLyricsWindow()
+    {
+        if (lyricsWindow is not { } window) return;
+        lyricsWindow = null;
+        preferences.Save();
+        window.Close();
+    }
+
+    private void LyricsRequest(string action)
+    {
+        switch (action)
+        {
+            case "close": SetDesktopLyrics(false); break;
+            case "lock": SetLyricsLocked(true); break;
+            case "previous" or "play" or "next": Command(action); break;
+        }
+    }
+
+    private void TrayDesktop(string action)
+    {
+        if (action == "lyrics") SetDesktopLyrics(!preferences.DesktopLyrics);
+        else if (action == "lyricsLock") SetLyricsLocked(!preferences.LyricsLocked);
     }
 
     private void UpdateCaptionTheme()
@@ -465,12 +554,14 @@ public sealed partial class MainWindow : Window
 
     private void ShowLoading()
     {
+        lyricsWindow?.Render(null);
         ErrorPanel.Visibility = Visibility.Collapsed;
         LoadingPanel.Visibility = Visibility.Visible;
         LoadingRing.IsActive = true;
     }
     private void ShowError(string title, string message)
     {
+        lyricsWindow?.Render(null);
         LoadingRing.IsActive = false;
         LoadingPanel.Visibility = Visibility.Collapsed;
         ErrorTitle.Text = title;
@@ -511,6 +602,7 @@ public sealed partial class MainWindow : Window
         }));
         core.PostWebMessageAsJson(JsonSerializer.Serialize(new {
             type = "desktop-settings", protocol = 1, clientVersion = ClientVersion, closeToTray = preferences.CloseToTray, fullScreen,
+            lyricProtocol = 2, desktopLyrics = lyricsWindow is not null, lyricsLocked = preferences.LyricsLocked,
             windowRadius = Environment.OSVersion.Version.Build >= WindowShape.FirstBuild ? (int?)preferences.WindowRadius : null
         }));
     }

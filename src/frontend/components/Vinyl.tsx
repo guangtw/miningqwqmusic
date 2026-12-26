@@ -10,7 +10,7 @@ const REV_MS = 1800;
  * 让元素像唱片一样转：转速用弹簧逼近目标，
  * 开始播放时慢慢转起来，暂停时带着惯性慢慢停下。
  */
-export function useSpin(ref: React.RefObject<HTMLElement>, spinning?: boolean) {
+export function useSpin(ref: React.RefObject<HTMLElement>, spinning?: boolean, suspended = false) {
   const anim = useRef<Animation | null>(null);
   const spring = useRef(new Spring(0, 14, 7));
   const raf = useRef(0);
@@ -37,40 +37,43 @@ export function useSpin(ref: React.RefObject<HTMLElement>, spinning?: boolean) {
     const a = anim.current;
     if (!a) return;
     const s = spring.current;
-    s.target = spinning ? 1 : 0;
-    // 转速归零就暂停，转起来之前先恢复：只有弹簧还在加减速的那一两秒在主线程上逐帧改转速，
-    // 匀速转着的时候整段动画交给合成器
-    const settle = () => {
-      if (s.value === 0) a.pause();
-      else a.playbackRate = s.value;
-    };
-    if (!motionEnabled()) {
-      s.snap(s.target);
-      if (s.value) a.play();
-      settle();
+    cancelAnimationFrame(raf.current);
+    // 收起唱机就停在当前角度并清空余速。用户按暂停时仍走下面的弹簧减速。
+    if (suspended) {
+      s.snap(0);
+      a.pause();
       return;
     }
-    cancelAnimationFrame(raf.current);
-    if (s.target > 0 && a.playState === 'paused') {
-      a.playbackRate = Math.max(0.001, s.value);
-      a.play();
+    s.target = spinning ? 1 : 0;
+    if (!motionEnabled() || (s.value === s.target && !s.velocity)) {
+      s.snap(s.target);
+      if (s.value) a.play();
+      else a.pause();
+      return;
     }
+    // Edge 上逐帧改 playbackRate 有时会让刚恢复的动画一直停在起点。
+    // 加减速时按前后两帧的平均转速推进角度；匀速后再交回合成器。
+    a.pause();
+    let time = Number(a.currentTime);
     let last = performance.now();
     const tick = (now: number) => {
-      const moving = s.step((now - last) / 1000);
+      const ms = Math.max(0, Math.min(now - last, 1000 / 30));
       last = now;
-      if (moving) {
-        a.playbackRate = Math.max(0.001, s.value);
-        raf.current = requestAnimationFrame(tick);
-      } else settle();
+      const before = s.value;
+      const moving = s.step(ms / 1000);
+      time += ms * Math.max(0, (before + s.value) / 2);
+      a.currentTime = time;
+      if (moving) raf.current = requestAnimationFrame(tick);
+      else if (s.target) a.play();
     };
     raf.current = requestAnimationFrame(tick);
-  }, [spinning]);
+  }, [spinning, suspended]);
 }
 
 interface VinylProps {
   cover?: string;
   spinning?: boolean;
+  suspended?: boolean;
   className?: string;
   /** 标签图的尺寸（像素），决定取多大的缩略图 */
   labelPx?: number;
@@ -81,15 +84,15 @@ interface VinylProps {
  * 所以转起来时能看到光在纹路上「流」。
  */
 export const Vinyl = forwardRef<HTMLDivElement, VinylProps>(function Vinyl(
-  { cover, spinning, className = '', labelPx = 160 },
+  { cover, spinning, suspended, className = '', labelPx = 160 },
   outerRef,
 ) {
   const discRef = useRef<HTMLDivElement>(null);
-  useSpin(discRef, spinning);
+  useSpin(discRef, spinning, suspended);
   const label = sized(cover, labelPx);
   return (
     <div ref={outerRef} className={`vinyl ${className}`}>
-      <div ref={discRef} className="vinyl-disc" data-can-spin={spinning === undefined ? undefined : ''}>
+      <div ref={discRef} className="vinyl-disc" data-can-spin={spinning === undefined || suspended ? undefined : ''}>
         <div className="vinyl-label">{label && <img src={label} alt="" decoding="async" />}</div>
       </div>
       <div className="vinyl-sheen" aria-hidden="true" />

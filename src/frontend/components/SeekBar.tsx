@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatTime } from '../lib/format';
 import { useStore } from '../lib/store';
-import { audioDuration, audioTime, playerStore, seek } from '../player/player';
+import { audioTime, playerStore, seek } from '../player/player';
 
 /** 进度动画和真实播放时间差出这么多就重新对齐（毫秒） */
 const DRIFT_MS = 150;
@@ -29,13 +29,10 @@ export function SeekBar({ compact = false }: { compact?: boolean }) {
   const painted = useRef({ text: '' });
 
   const anims = useRef<Animation[]>([]);
-  /** 正在跑的进度动画是从哪个时刻、哪个位置起步的 */
-  const run = useRef<{ at: number; from: number } | null>(null);
 
   const stop = () => {
     anims.current.forEach((a) => a.cancel());
     anims.current = [];
-    run.current = null;
   };
 
   const writeText = (ms: number) => {
@@ -49,23 +46,21 @@ export function SeekBar({ compact = false }: { compact?: boolean }) {
   // 停着（暂停、拖动、缓冲）时直接写位置
   const paint = (ms: number, total: number) => {
     stop();
-    const pct = total > 0 ? Math.min(100, (ms / total) * 100) : 0;
+    const pct = total > 0 ? Math.max(0, Math.min(100, (ms / total) * 100)) : 0;
     if (fillRef.current) fillRef.current.style.transform = `scaleX(${pct / 100})`;
     if (railRef.current) railRef.current.style.transform = `translateX(${pct}%)`;
     writeText(ms);
   };
 
-  // 放着时：从当前位置匀速走到结尾，合成器上跑
-  const start = (ms: number, total: number) => {
+  // 两条动画都用歌曲的毫秒时间轴。分母和右侧时长、拖动定位用同一个值。
+  const start = (ms: number) => {
+    const fill = fillRef.current;
+    if (!fill?.animate || duration <= 0 || ms >= duration) return paint(ms, duration);
     stop();
-    const p = total > 0 ? Math.min(1, ms / total) : 0;
-    const left = Math.max(0, total - ms);
-    const timing: KeyframeAnimationOptions = { duration: left, easing: 'linear', fill: 'forwards' };
-    if (fillRef.current?.animate && left > 0) {
-      anims.current.push(fillRef.current.animate([{ transform: `scaleX(${p})` }, { transform: 'scaleX(1)' }], timing));
-      if (railRef.current) anims.current.push(railRef.current.animate([{ transform: `translateX(${p * 100}%)` }, { transform: 'translateX(100%)' }], timing));
-      run.current = { at: performance.now(), from: ms };
-    } else paint(ms, total);
+    const timing: KeyframeAnimationOptions = { duration, easing: 'linear', fill: 'forwards' };
+    anims.current.push(fill.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], timing));
+    if (railRef.current) anims.current.push(railRef.current.animate([{ transform: 'translateX(0%)' }, { transform: 'translateX(100%)' }], timing));
+    for (const animation of anims.current) animation.currentTime = Math.max(0, ms);
     writeText(ms);
   };
 
@@ -86,13 +81,13 @@ export function SeekBar({ compact = false }: { compact?: boolean }) {
   useEffect(() => {
     if (drag != null) return paint(drag, duration);
     if (!advancing) return paint(playing && !shown ? audioTime() : position, duration);
-    start(audioTime(), audioDuration());
-    // 定时对一次：差出太多就从真实位置重新起步；顺手在走到整秒时改时间文字
+    start(audioTime());
+    // 音频正常播放时，填充条或拖动点也可能单独卡住，分别核对它们的动画时间。
     const check = window.setInterval(() => {
       const now = audioTime();
-      const r = run.current;
-      const expected = r ? r.from + (performance.now() - r.at) : -Infinity;
-      if (Math.abs(expected - now) > DRIFT_MS) start(now, audioDuration());
+      if (!anims.current.length || anims.current.some(a =>
+        a.playState !== 'running' || a.currentTime == null || Math.abs(Number(a.currentTime) - now) > DRIFT_MS
+      )) start(now);
       else writeText(now);
     }, CHECK_MS);
     return () => {

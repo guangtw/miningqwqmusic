@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { coverOf } from '../api';
 import { formatTime } from '../lib/format';
-import { Spring } from '../lib/motion';
+import { Spring, transitionSettled } from '../lib/motion';
 import { motionEnabled } from '../lib/settings';
 import { useStore } from '../lib/store';
 import { audioDuration, audioTime, currentTrack, playerStore, seek, swapDirection } from '../player/player';
@@ -104,6 +104,21 @@ export function Turntable({ vtName, active = true, open = active }: { vtName?: s
   }, [upcoming]);
   const activeRef = useRef(active);
   activeRef.current = active;
+  // 小唱片飞到唱盘后才起转。iPhone 在 flushSync 更新面板后才登记飞行动画，
+  // 等这次同步更新结束再取过渡，避免飞行途中已经加速到接近匀速。
+  const [landed, setLanded] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setLanded(false);
+      return;
+    }
+    let current = true;
+    void Promise.resolve().then(transitionSettled).then(() => {
+      if (current) setLanded(true);
+    });
+    return () => { current = false; };
+  }, [active]);
+
   const currentId = useRef(track?.id);
   const holdUntil = useRef(0);
   useEffect(() => {
@@ -275,8 +290,8 @@ export function Turntable({ vtName, active = true, open = active }: { vtName?: s
             <div className="deck-drop" aria-hidden="true" />
             <Vinyl
               cover={r.cover}
-              // 面板收起时唱盘也不转，省下一层一直在合成的动画
-              spinning={!r.leaving && !r.entering && playing && drag == null && active}
+              suspended={!active || !landed}
+              spinning={!r.leaving && !r.entering && playing && drag == null}
               className="deck-vinyl"
               labelPx={400}
               ref={(el) => {

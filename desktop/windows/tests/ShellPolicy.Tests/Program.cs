@@ -15,6 +15,52 @@ if (roundTrip.CloseToTray) throw new Exception("Explicit exit preference must su
 var nativeData = typeof(TrayIcon).GetNestedType("NotifyIconData", System.Reflection.BindingFlags.NonPublic)!;
 if (System.Runtime.InteropServices.Marshal.SizeOf(nativeData) != (IntPtr.Size == 8 ? 976 : 956)) throw new Exception("Notification icon native ABI mismatch");
 Console.WriteLine("PASS: tray default migration, preference persistence and native icon ABI");
+if (legacy.WindowRadius != 0 || new AppPreferences().WindowRadius != 0) throw new Exception("Large window corners must stay off by default");
+var rounded = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(new AppPreferences { WindowRadius = 24 }))!;
+if (rounded.WindowRadius != 24) throw new Exception("The corner radius must survive saving the settings");
+static int Radius(int preferred, int build = 26100, bool maximized = false, bool snapped = false, bool fullScreen = false, bool highContrast = false) =>
+    WindowShape.Radius(preferred, build, maximized, snapped, fullScreen, highContrast);
+if (Radius(24) != 24 || Radius(24, 19045) != 24 || Radius(24, 18362) != 24 || Radius(2) != 8 || Radius(400) != 32) throw new Exception("Corner radius or its limits are wrong");
+if (Radius(0) != 0 || Radius(-5) != 0) throw new Exception("A missing or negative radius must keep the system corners");
+if (Radius(24, 17763) != 0 || WindowShape.IsAvailable(24, 17763)) throw new Exception("Windows 10 1809 cannot report snapped windows and must keep its frame");
+if (Radius(24, maximized: true) + Radius(24, snapped: true) + Radius(24, fullScreen: true) + Radius(24, highContrast: true) != 0) throw new Exception("Maximized, snapped, full screen and high contrast windows must be square");
+var open = WindowShape.DragStrip(0, 900, 24, 0, 0).ToArray();
+if (open.Length != 1 || open[0] != new WindowShape.Box(0, 0, 900, 24)) throw new Exception("Without large corners the drag strip must not change");
+var native = WindowShape.Borders(1040, 700, 0, 0, 138, 32);
+if (native.Top.Length + native.Left.Length + native.Bottom.Length + native.Right.Length != 0) throw new Exception("A window with its own frame needs no resize regions");
+foreach (var corner in new[] { WindowShape.Corner(24), WindowShape.Corner(0) })
+{
+    const int width = 1040, height = 700, border = WindowShape.Border, captionWidth = 138, captionHeight = 32;
+    var borders = WindowShape.Borders(width, height, border, corner, captionWidth, captionHeight);
+    foreach (var (left, right) in new[] { (0, 902), (2, 902), (5, 902), (12, 902), (200, 902), (0, 3), (0, 8), (0, 12) })
+    {
+        var parts = WindowShape.DragStrip(left, right, 24, border, corner).ToArray();
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                if (x > 220 && x < 880 && y > 40 && y < height - 20) continue;
+                bool Hit(WindowShape.Box[] boxes) => boxes.Any(box => box.Contains(x, y));
+                bool top = Hit(borders.Top), side = Hit(borders.Left), bottom = Hit(borders.Bottom), end = Hit(borders.Right);
+                var resize = top || side || bottom || end;
+                // Every pixel of the strip either drags the window or resizes it, never both and never neither.
+                var drags = parts.Count(part => part.Contains(x, y));
+                if (drags != (x >= left && x < right && y < 24 && !resize ? 1 : 0)) throw new Exception($"Drag strip {left}-{right} is wrong at {x},{y}");
+                var buttons = x >= width - captionWidth && y < captionHeight;
+                if (buttons && resize && (x < width - 2 * border || y >= 2 * border)) throw new Exception($"The caption buttons are covered at {x},{y}");
+                if (!buttons && !resize && (x < border || y < border || x >= width - border || y >= height - border)) throw new Exception($"The window cannot be resized at {x},{y}");
+                if (top && bottom || side && end) throw new Exception($"Opposite borders meet at {x},{y}");
+            }
+    }
+    // The middle of each visible arc, 0.29 r from both edges, must resize both ways.
+    var arc = (int)Math.Ceiling(0.293 * 24);
+    if (!borders.Top.Any(box => box.Contains(arc - 1, arc - 1)) || !borders.Left.Any(box => box.Contains(arc - 1, arc - 1)) ||
+        !borders.Bottom.Any(box => box.Contains(width - arc, height - arc)) || !borders.Right.Any(box => box.Contains(width - arc, height - arc)) ||
+        !borders.Top.Any(box => box.Contains(width - arc, arc - 1)) || !borders.Right.Any(box => box.Contains(width - arc, arc - 1))) throw new Exception("The visible corners must resize both ways");
+}
+if (WindowShape.CaptionOutline((1142, 0, 1280, 32), 1280, 1, 24) != (-48, 1, 139, 80)) throw new Exception("Caption outline is not aligned with the window corner");
+if (WindowShape.CaptionOutline((1142, 0, 1280, 32), 1280, 1, 0) is not null || WindowShape.CaptionOutline((0, 0, 138, 32), 1280, 1, 24) is not null ||
+    WindowShape.CaptionOutline((1142, 400, 1280, 432), 1280, 1, 24) is not null) throw new Exception("Only the buttons in the rounded top-right corner may be cut");
+Console.WriteLine("PASS: window corner defaults, square fallbacks, resize regions, drag strip and caption outline");
 foreach (var payload in new[] { "{\"type\":\"desktop-ready\"}", "{\"type\":\"desktop-action\",\"action\":\"closeToTray\",\"value\":false}", "{\"type\":\"desktop-action\",\"action\":\"downloads\"}" })
 {
     using var json = System.Text.Json.JsonDocument.Parse(payload);

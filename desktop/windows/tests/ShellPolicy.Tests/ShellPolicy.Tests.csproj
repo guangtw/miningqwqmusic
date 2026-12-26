@@ -6,5 +6,6 @@
     <Compile Include="../../src/MiningQwQMusic/Services/Diagnostics.cs" Link="Diagnostics.cs"/>
     <Compile Include="../../src/MiningQwQMusic/Services/TrayIcon.cs" Link="TrayIcon.cs"/>
     <Compile Include="../../src/MiningQwQMusic/Services/DesktopRequest.cs" Link="DesktopRequest.cs"/>
+    <Compile Include="../../src/MiningQwQMusic/Services/WindowShape.cs" Link="WindowShape.cs"/>
   </ItemGroup>
 </Project>

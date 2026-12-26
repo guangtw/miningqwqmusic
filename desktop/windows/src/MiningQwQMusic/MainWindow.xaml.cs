@@ -35,6 +35,8 @@ public sealed partial class MainWindow : Window
     private bool exiting;
     private readonly TrayIcon tray;
     private readonly nint hwnd;
+    private readonly WindowEdge? edge;
+    private List<RectInt32> dragStrips = [];
     private CoreWebView2? Core => MusicWebView.CoreWebView2;
 
     public MainWindow()
@@ -48,6 +50,7 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(null);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
+        edge = WindowEdge.TryCreate(this, Root, hwnd, preferences.WindowRadius, ApplyDragStrips);
         Root.SizeChanged += (_, _) => { SetDragRegions(); UpdateWindowAppearance(); };
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         tray = new TrayIcon(hwnd, Path.Combine(AppContext.BaseDirectory, "Assets", "TrayIcon.ico"), RestoreFromTray, Command, ExitApplication);
@@ -70,6 +73,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            edge?.Dispose();
             tray.Dispose();
             lifetime.Cancel();
             offline?.Dispose();
@@ -130,6 +134,7 @@ public sealed partial class MainWindow : Window
                 var host = (Panel)previous.Parent;
                 MusicWebView = new WebView2 { Visibility = Visibility.Collapsed };
                 host.Children.Insert(0, MusicWebView);
+                edge?.Follow(MusicWebView);
                 host.Children.Remove(previous);
                 previous.Close();
                 replaceWebView = false;
@@ -212,6 +217,7 @@ public sealed partial class MainWindow : Window
         {
             ErrorPanel.Visibility = Visibility.Collapsed;
             MusicWebView.Visibility = Visibility.Visible;
+            edge?.Follow(MusicWebView);
             UpdateWindowAppearance();
             MusicWebView.Focus(FocusState.Programmatic);
         }
@@ -409,6 +415,7 @@ public sealed partial class MainWindow : Window
             if (value.Length != 7 || value[0] != '#' || !uint.TryParse(value.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var rgb)) continue;
             ((SolidColorBrush)Application.Current.Resources[brushes[i]]).Color = Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
         }
+        edge?.SetInk(((SolidColorBrush)Application.Current.Resources["ShellInkBrush"]).Color);
         UpdateCaptionTheme();
     }
 
@@ -435,10 +442,11 @@ public sealed partial class MainWindow : Window
             dialog.Background = (SolidColorBrush)Application.Current.Resources["ShellBackgroundBrush"];
             dialog.Foreground = (SolidColorBrush)Application.Current.Resources["ShellInkBrush"];
             dialog.CornerRadius = new CornerRadius(14);
+            edge?.ShowSmoke(true);
             return await dialog.ShowAsync();
         }
         catch (Exception ex) { Diagnostics.Log("显示对话框", ex); return ContentDialogResult.None; }
-        finally { dialogQueue.Release(); }
+        finally { edge?.ShowSmoke(false); dialogQueue.Release(); }
     }
 
     private void ShowLoading()
@@ -506,7 +514,18 @@ public sealed partial class MainWindow : Window
             }
         }
         else if (!fullScreen && available > 0) rectangles.Add(new RectInt32(0, 0, available, (int)(24 * scale)));
-        InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Caption, rectangles.ToArray());
+        dragStrips = rectangles;
+        ApplyDragStrips();
+    }
+    private void ApplyDragStrips()
+    {
+        if (closed) return;
+        var source = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        source.SetRegionRects(NonClientRegionKind.Caption, dragStrips
+            .SelectMany(strip => WindowShape.DragStrip(strip.X, strip.X + strip.Width, strip.Height, edge?.BorderPixels ?? 0, edge?.CornerPixels ?? 0))
+            .Select(part => new RectInt32(part.X, part.Y, part.Width, part.Height)).ToArray());
+        var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        edge?.SetBorders(source, Math.Max(AppWindow.TitleBar.RightInset, (int)Math.Ceiling(138 * scale)), Math.Max(AppWindow.TitleBar.Height, (int)Math.Ceiling(32 * scale)));
     }
     public void RestoreFromTray()
     {

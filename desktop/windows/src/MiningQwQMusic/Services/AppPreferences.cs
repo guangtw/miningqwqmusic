@@ -6,6 +6,8 @@ internal sealed class AppPreferences
 {
     internal static string DataDirectory { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiningQwQMusic");
     private static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
+    /// <summary>Corner radius of the main window in DIPs; 0 keeps the system corners. Off until checked on real machines.</summary>
+    public int WindowRadius { get; set; }
     public bool CloseToTray { get; set; } = true;
     public int Width { get; set; } = 1280;
     public int Height { get; set; } = 860;

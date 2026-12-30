@@ -53,10 +53,11 @@ function listen(event, path) {
   const stop = new AbortController();
   const transfer = { stop, path };
   transfers.set(id, transfer);
-  const notify = async (state, blob) => {
+  const notify = async (state, blob, offset = 0) => {
     const client = await self.clients.get(id);
     if (client && transfers.get(id) === transfer && !stop.signal.aborted)
-      client.postMessage({ type: "mining-buffer", state, path, blob });
+      client.postMessage({ type: "mining-buffer", state, path, blob, offset });
+    else stop.abort();
   };
   // Do not inherit the decoder's cancellation signal. It may suspend its
   // preload during a pause. A track change explicitly cancels both branches.
@@ -64,12 +65,30 @@ function listen(event, path) {
     mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store", signal: stop.signal
   });
   event.waitUntil(response.then(async result => {
-    if (result.status !== 200 || result.headers.get("Content-Type") !== "audio/flac") throw Error();
-    const copy = result.clone();
+    if (result.status !== 200 || result.headers.get("Content-Type") !== "audio/flac" || !result.body) throw Error();
+    const reader = result.clone().body.getReader();
     await notify("receiving");
-    const blob = await copy.blob();
-    if (blob.size < 42) throw Error();
-    await notify("ready", blob);
+    // Hand over bounded blocks. If the radio drops or the worker is stopped,
+    // the page can finish the same ticket from its last confirmed byte.
+    let offset = 0, size = 0, chunks = [], sent = Date.now();
+    while (!stop.signal.aborted) {
+      let packet;
+      try {
+        packet = await reader.read();
+      } catch {
+        if (!stop.signal.aborted) await notify("failed", new Blob(chunks), offset);
+        break;
+      }
+      const { done, value } = packet;
+      if (value) { chunks.push(value); size += value.byteLength; }
+      if (!done && size < (offset ? 512 : 128) * 1024 && Date.now() - sent < 2000) continue;
+      await notify(done ? "ready" : "receiving", new Blob(chunks), offset);
+      if (done) break;
+      offset += size;
+      size = 0;
+      chunks = [];
+      sent = Date.now();
+    }
   }).catch(() => notify("failed")).finally(() => {
     if (transfers.get(id) === transfer) transfers.delete(id);
   }));

@@ -635,13 +635,13 @@ export async function openSessionMining(request: Request, id: string, key: strin
     } };
 }
 
-export async function updateMiningPlayback(request: Request, id: string, key: string, paused: boolean, position: number) {
+export async function updateMiningPlayback(request: Request, id: string, key: string, paused: boolean, position: number, order: number) {
   const ticket = pool.tickets.get(key);
   if (!ticket?.job || ticket.id !== id || !Number.isSafeInteger(position) || position < 0 || position > ticket.job.frames / 48) return;
   const grant = await session(request);
   if (ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.retired || ticket.until <= Date.now() ||
       ticket.controller.signal.aborted || ticket.job.done) return;
-  ticket.demand.update(position, paused, Date.now());
+  ticket.demand.update(position, paused, Date.now(), order);
 }
 
 export async function releaseSessionMining(request: Request, id: string, key: string) {

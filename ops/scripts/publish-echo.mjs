@@ -95,7 +95,9 @@ function checkRepo(repo) {
 function npm(stage, args) {
   const cli = process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
   if (!fs.existsSync(cli)) throw Error('Run this script with npm run deploy:echo');
-  run(process.execPath, [cli, ...args], stage, { env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', PLAYWRIGHT_PORT: '3047', PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:3047', PLAYWRIGHT_ISOLATED: '1', PLAYWRIGHT_PRODUCTION: '1', PLAYWRIGHT_WORKERS: '1', REFERENCE_BASE_URL: '' } });
+  // Keep serial release checks by default. Playwright's config validates
+  // the opt-in worker count (1–4) without changing the test selection.
+  run(process.execPath, [cli, ...args], stage, { env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', PLAYWRIGHT_PORT: '3047', PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:3047', PLAYWRIGHT_ISOLATED: '1', PLAYWRIGHT_PRODUCTION: '1', PLAYWRIGHT_WORKERS: process.env.ECHO_PLAYWRIGHT_WORKERS || '1', REFERENCE_BASE_URL: '' } });
 }
 function dependencies(repo, exported) {
   if (flags.has('--reuse-local-deps')) {

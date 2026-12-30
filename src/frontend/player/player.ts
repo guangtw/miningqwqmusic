@@ -332,6 +332,10 @@ function miningSelected() {
 const sessionFlac = /^\/api\/music\/track\/\d+\/mining\/session-[0-9a-f]{64}\.flac$/;
 let listeningCopy: CurrentTrackBuffer | undefined;
 let copyExpiry: ReturnType<typeof setTimeout> | undefined;
+function copyToOpen() {
+  const url = listeningCopy?.readyUrl;
+  return url && audio.getAttribute('src') !== url ? loaded?.cloudSource : undefined;
+}
 function discardCopy() {
   clearTimeout(copyExpiry);
   listeningCopy?.dispose();
@@ -344,7 +348,7 @@ function prepareCopy(source: CloudPlayback) {
   const until = authStore.get().playbackAuthorization?.expiresAt;
   const deadline = Math.min(source.playbackUntil ?? Infinity, until ? Date.parse(until) : Infinity);
   if (!(deadline > Date.now())) return;
-  listeningCopy = new CurrentTrackBuffer(source.url, source.frames);
+  listeningCopy = new CurrentTrackBuffer(source.url, source.frames, deadline);
   const expire = () => {
     const left = deadline - Date.now();
     if (left > 0) {
@@ -466,8 +470,14 @@ export function advanceOnEnd() {
   if (get().mode === 'one') {
     repairedClock = false;
     if (loaded) loaded.cursor = 0;
-    audio.currentTime = 0;
-    void softPlay().catch(() => set({ playing: false }));
+    const resumeCloud = copyToOpen();
+    if (resumeCloud && !remoteTarget) {
+      // Starting the loop must not require another range from an expired ticket.
+      void resolveAndPlay(get().index, { resumeAt: 0, resumeCloud });
+    } else {
+      audio.currentTime = 0;
+      void softPlay().catch(() => set({ playing: false }));
+    }
     emit('seek');
   } else {
     leave('ended');
@@ -490,20 +500,27 @@ function recordOutput() {
 // neither resume nor surface an error. Re-open the same render once as a
 // finite stream at the last audible position. Never restart at zero.
 let stalledPlayback: ReturnType<typeof setTimeout> | undefined;
+function clearStallWatch() {
+  clearTimeout(stalledPlayback);
+  stalledPlayback = undefined;
+}
 function watchInterruptedStream() {
   const current = loaded;
   const source = current?.cloudSource;
   const at = mediaCursor();
-  if (!source?.growing || !source.seekPreparation || !sessionFlac.test(source.url) || at <= 0 ||
+  if (stalledPlayback !== undefined || !get().loading || !source?.growing ||
+      !source.seekPreparation || !sessionFlac.test(source.url) || at <= 0 ||
       !audio.getAttribute('src')?.split('?')[0].endsWith('.flac') || audio.seeking || audio.paused) return;
-  clearTimeout(stalledPlayback);
   stalledPlayback = setTimeout(() => {
+    stalledPlayback = undefined;
     if (loaded !== current || !intendedPlaying || !get().loading || audio.paused || audio.seeking ||
-        audio.ended || Math.abs(mediaCursor() - at) > 100 || (!navigator.onLine && !listeningCopy?.readyUrl)) return;
+        audio.ended || (!navigator.onLine && !listeningCopy?.readyUrl)) return;
+    if (Math.abs(mediaCursor() - at) > 100) return watchInterruptedStream();
     trace?.('stalled', at);
     void resolveAndPlay(get().index, { resumeAt: at, autoplay: true, remote: !!remoteTarget, resumeCloud: source });
-  }, 1800);
+  }, listeningCopy?.readyUrl ? 150 : at < 5000 ? 750 : 1800);
 }
+window.addEventListener('online', watchInterruptedStream);
 
 function wire(el: HTMLAudioElement) {
   if (trace) {
@@ -533,7 +550,7 @@ function wire(el: HTMLAudioElement) {
   on('volumechange', () => { if (loaded?.awaitingVolume) recordOutput(); });
   on('pause', () => {
     if (audio.paused) {
-      clearTimeout(stalledPlayback);
+      clearStallWatch();
       if (!audio.ended) listeningCopy?.setPaused(true, mediaCursor());
       if (loaded) loaded.awaitingVolume = false;
       saveCursor(true);
@@ -549,7 +566,7 @@ function wire(el: HTMLAudioElement) {
   });
   on('playing', () => {
     if (audio.paused) return;
-    clearTimeout(stalledPlayback);
+    clearStallWatch();
     listeningCopy?.setPaused(false, mediaCursor());
     set({ loading: false, playing: !pausing });
     const t = currentTrack();
@@ -674,9 +691,10 @@ function stopMining(position: number, message: string) {
 }
 
 function recoverMining(position: number, message: string) {
-  if (!renewedOnce && navigator.onLine && miningSelected()) {
+  const source = copyToOpen();
+  if (!renewedOnce && (navigator.onLine || source) && miningSelected()) {
     renewedOnce = true;
-    void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, remote: !!remoteTarget });
+    void resolveAndPlay(get().index, { resumeAt: position, autoplay: intendedPlaying, remote: !!remoteTarget, resumeCloud: source });
   } else stopMining(position, message);
 }
 
@@ -693,7 +711,7 @@ async function resolveAndPlay(
   if (!track) return;
   // An explicit shelf selection plays the exact saved rendition.
   const mining = !opts.offlineEntry && !opts.forceOriginal && miningSelected();
-  clearTimeout(stalledPlayback);
+  clearStallWatch();
   loadController?.abort();
   if (!mining && Date.now() < retryNotBefore && !opts.offlineEntry && !(hasOfflineAudio() && !navigator.onLine && !opts.remote && !opts.bypassOffline)) {
     unload();
@@ -730,7 +748,8 @@ async function resolveAndPlay(
     }
   };
   let silenced: Promise<void> | undefined;
-  if (!audio.paused && !audio.ended && !audio.error && (audio.readyState == null || audio.readyState >= 2) && gain > 0) {
+  const stalled = opts.resumeCloud && get().loading && !audio.seeking && audio.readyState < 3;
+  if (!stalled && !audio.paused && !audio.ended && !audio.error && (audio.readyState == null || audio.readyState >= 2) && gain > 0) {
     silenced = fadeTo(0, FADE_OUT_MS).then(replace);
   } else {
     ++fadeId;
@@ -1055,8 +1074,9 @@ export function toggle() {
   intendedPlaying = true;
   // A finished listening copy outlives the transfer URL, not the selection
   // or grant. Resume at the decoder's actual pause point (after fade-out).
-  if (audio.paused && loaded.cloudSource && listeningCopy?.readyUrl && audio.getAttribute('src') !== listeningCopy.readyUrl) {
-    return void resolveAndPlay(s.index, { resumeAt: audioTime(), resumeCloud: loaded.cloudSource, remote: !!remoteTarget });
+  const resumeCloud = copyToOpen();
+  if (audio.paused && resumeCloud) {
+    return void resolveAndPlay(s.index, { resumeAt: audioTime(), resumeCloud, remote: !!remoteTarget });
   }
   // 暂停太久地址可能过期，先续签
   if (expiringSoon() && !listeningCopy?.readyUrl) {
@@ -1193,7 +1213,8 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
   if (Math.abs(audio.currentTime * 1000 - r.positionMs) > 1500) {
     trace?.('room-align', r.positionMs);
     if (loaded.mining && needsIndexedMedia(audio, r.positionMs / 1000)) {
-      void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: r.playing, remote: true });
+      void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: r.playing, remote: true,
+        resumeCloud: listeningCopy?.readyUrl ? loaded.cloudSource : undefined });
       return;
     }
     loaded.cursor = r.positionMs;
@@ -1201,8 +1222,9 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     set({ position: r.positionMs });
   }
   if (r.playing && !audible()) {
-    if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true, remote: true,
-      resumeCloud: listeningCopy?.readyUrl ? loaded.cloudSource : undefined });
+    const resumeCloud = copyToOpen();
+    if ((expiringSoon() && !listeningCopy?.readyUrl) || (audio.paused && resumeCloud))
+      void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true, remote: true, resumeCloud });
     else void softPlay().catch(() => toast('浏览器拦下了自动播放，点一下播放键跟上大家。'));
   } else if (!r.playing) softPause();
 }
@@ -1239,7 +1261,7 @@ export function cycleMode() {
 }
 
 function unload(keepSourceChoice = false) {
-  clearTimeout(stalledPlayback);
+  clearStallWatch();
   releaseCloudSource();
   loadToken += 1;
   pendingLoad = null;

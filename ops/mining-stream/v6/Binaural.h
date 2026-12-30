@@ -53,15 +53,15 @@ class Binaural {
         }
     }
 
-    void front(int j, float mix, Complex& mid, Complex& side) const {
+    void front(int j, float mix, Complex& side) const {
         const Complex h = cross[j] * mix;
-        // Keep the arrival phase, damp the comb ripple of a full
-        // virtual speaker pair. An unsteered center is unchanged.
-        auto bounded = [](Complex tap, float ripple) {
-            return tap * (1.f / std::sqrt(ripple + (1.f - ripple) * std::norm(tap)));
-        };
-        mid *= bounded(1.f + h, .07f);
-        side *= bounded(1.f - h, .18f);
+        // Reference the virtual speakers to their on-axis sum. Keep the
+        // interaural phase difference but remove the common delay. No part
+        // of a center vocal leaking through a mask gets a second arrival.
+        const Complex sum = 1.f + h, difference = 1.f - h;
+        const float power = std::norm(sum);
+        side *= difference * std::conj(sum) /
+                std::sqrt(power * (.24f * power + .76f * std::norm(difference)));
     }
 
     void add(const Block& send, Block& out) {

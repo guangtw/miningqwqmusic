@@ -32,8 +32,9 @@ export async function POST(request: Request, context: Context) {
   const mode = toPlayUnblockMode(params.get("unblockMode"));
   const activity = params.get("activity");
   const position = params.get("ms") ?? "";
-  if (key && (activity === "pause" || activity === "resume") && /^\d{1,7}$/.test(position))
-    await updateMiningPlayback(request, id, key, activity === "pause", Number(position)).catch(() => {});
+  const order = params.get("order") ?? "";
+  if (key && (activity === "pause" || activity === "resume") && /^\d{1,7}$/.test(position) && /^[1-9]\d{0,9}$/.test(order))
+    await updateMiningPlayback(request, id, key, activity === "pause", Number(position), Number(order)).catch(() => {});
   else if (key && mode) await warmNextMining(request, id, key, params.get("next") ?? "", mode).catch(() => {});
   return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
 }

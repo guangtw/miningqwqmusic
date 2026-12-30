@@ -51,7 +51,9 @@ async function listen({ id, cookie }, start) {
   const headers = { cookie };
   const descriptor = await fetch(origin + '/api/music/track/' + id + '/mining?eq=1', { headers, signal: limit });
   const { data } = await descriptor.json();
-  if (!descriptor.ok || data?.renderVersion !== 'mining-session-flac-v1' || !data.eq || data.trackId !== id) throw Error('Cloud selection failed for ' + id + ' (' + descriptor.status + ')');
+  if (!descriptor.ok || data?.renderVersion !== 'mining-session-flac-v1' || !data.eq || data.trackId !== id ||
+      data.transientBuffer !== true || !(data.playbackUntil > Date.now()))
+    throw Error('Cloud selection failed for ' + id + ' (' + descriptor.status + ')');
   const readyMs = Math.round(performance.now() - start);
   const url = origin + data.url;
   const stop = new AbortController();
@@ -65,12 +67,24 @@ async function listen({ id, cookie }, start) {
   // Capture a small slice at a real early-disconnect offset. A resumed read
   // must be byte-identical and cannot wait for the remainder of the track.
   const offset = 306770, sample = Buffer.alloc(8192);
-  let delivered = 0;
+  let delivered = 0, resume;
+  async function verifyResume() {
+    const then = performance.now();
+    const retry = await fetch(url, { headers: { ...headers, range: 'bytes=' + offset + '-' + (offset + sample.length - 1) },
+      signal: AbortSignal.any([limit, AbortSignal.timeout(5000)]) });
+    if (retry.status !== 206 || !sample.equals(Buffer.from(await retry.arrayBuffer())))
+      throw Error('Interrupted FLAC did not resume at its original byte offset');
+    console.log('MINING_FLAC_RESUME_VERIFIED', id, Math.round(performance.now() - then), 'ms');
+  }
   const feeding = pipeline(Readable.fromWeb(media.body), async function* capture(chunks) {
     for await (const chunk of chunks) {
       const from = Math.max(offset, delivered), until = Math.min(offset + sample.length, delivered + chunk.length);
-      if (until > from) chunk.copy(sample, from - offset, from - delivered, until - delivered);
+      if (until > from) sample.set(chunk.subarray(from - delivered, until - delivered), from - offset);
       delivered += chunk.length;
+      if (!resume && delivered >= offset + sample.length) {
+        resume = verifyResume();
+        void resume.catch(() => {});
+      }
       yield chunk;
     }
   }, decoder.stdin).catch(() => {});
@@ -96,15 +110,12 @@ async function listen({ id, cookie }, start) {
     await finished;
   } finally { stop.abort(); decoder.kill(); await feeding; limit.removeEventListener('abort', cancel); }
   if (audibleMs === null || bytes !== 30 * 288000) throw Error('Missing thirty decoded seconds for ' + id);
+  const decoded30Ms = Math.round(performance.now() - start);
   const deep = await seek;
   if (!deep) throw Error("Cold seek was not exercised");
-  const then = performance.now();
-  const retry = await fetch(url, { headers: { ...headers, range: 'bytes=' + offset + '-' + (offset + sample.length - 1) },
-    signal: AbortSignal.any([limit, AbortSignal.timeout(5000)]) });
-  if (delivered < offset + sample.length || retry.status !== 206 || !sample.equals(Buffer.from(await retry.arrayBuffer())))
-    throw Error('Interrupted FLAC did not resume at its original byte offset');
-  console.log('MINING_FLAC_RESUME_VERIFIED', id, Math.round(performance.now() - then), 'ms');
-  return { id, ...deep, readyMs, audibleMs, decoded30Ms: Math.round(performance.now() - start), decodedSeconds: bytes / 288000, probe, url, cookie };
+  if (!resume) throw Error('Missing early FLAC resume sample');
+  await resume;
+  return { id, ...deep, readyMs, audibleMs, decoded30Ms, decodedSeconds: bytes / 288000, probe, url, cookie };
 }
 
 (async () => {

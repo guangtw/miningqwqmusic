@@ -1,6 +1,7 @@
 #pragma once
 #include "Projection.h"
 #include "Binaural.h"
+#include "Presence.h"
 
 namespace local6 {
 struct ToneFrame {
@@ -11,8 +12,9 @@ class Timbre {
     const Profile& c;
     History<ToneFrame> f;
     Binaural room;
-    Spectrum drySpectrum, roomSpectrum;
-    std::array<Block, 4> direct{}, diffuse{};
+    Presence presence;
+    Spectrum drySpectrum, roomSpectrum, centerSpectrum;
+    std::array<Block, 4> direct{}, diffuse{}, center{};
     const Transform& fft;
     static void pack(Spectrum& data, int j, Complex l, Complex r) {
         data[j] = {l.real() - r.imag(), l.imag() + r.real()};
@@ -77,13 +79,17 @@ class Timbre {
             Complex m = z.m[j] * gain, s = z.s[j] * gain;
             Complex a = m * c.pool[j].get(z.sendM), b = s * c.pool[j].get(z.sendS);
             pack(roomSpectrum, j, a + b, a - b);
-            room.front(j, c.pool[j].get(z.front), m, s);
+            pack(centerSpectrum, j, m * c.pool[j].get(z.fundamental), m * c.pool[j].get(z.vocal));
+            room.front(j, c.pool[j].get(z.front), s);
             pack(drySpectrum, j, m + s, m - s);
         }
         auto& out = reconstruct(t, drySpectrum, direct);
         auto& send = reconstruct(t, roomSpectrum, diffuse);
-        if (t >= 3)
+        auto& focused = reconstruct(t, centerSpectrum, center);
+        if (t >= 3) {
             room.add(send, out);
+            presence.add(focused, out);
+        }
         return out;
     }
 

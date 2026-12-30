@@ -170,12 +170,42 @@ it('reopens a stuck progressive decoder at the same cursor without another resol
   audio().currentTime = 1.35;
   audio().readyState = 1;
   audio().dispatchEvent(new Event('waiting'));
-  await vi.advanceTimersByTimeAsync(1900);
+  await vi.advanceTimersByTimeAsync(520);
+  expect(send).not.toHaveBeenCalled();
+  audio().dispatchEvent(new Event('waiting'));
+  await vi.advanceTimersByTimeAsync(260);
   expect(send).toHaveBeenCalledWith(sessionUrl('101') + '?seekFrame=112800', expect.objectContaining({ method: 'HEAD' }));
   expect(audio().src).toBe(sessionUrl('101').replace('.flac', '.wav'));
   expect(audio().currentTime).toBeCloseTo(1.35);
   expect(sources.mining).toHaveBeenCalledTimes(1);
   expect(sources.original).not.toHaveBeenCalled();
+});
+
+it('lets a short network gap heal normally and retries an interrupted stream after reconnect', async () => {
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id), seekPreparation: true }));
+  const send = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  await start('mining', true);
+  audio().currentTime = 1.25;
+  audio().dispatchEvent(new Event('waiting'));
+  await vi.advanceTimersByTimeAsync(350);
+  audio().dispatchEvent(new Event('playing'));
+  await settle();
+  expect(send).not.toHaveBeenCalled();
+  audio().currentTime = 2.5;
+  audio().readyState = 1;
+  vi.stubGlobal('navigator', { userAgent: 'Android', onLine: false });
+  audio().dispatchEvent(new Event('waiting'));
+  await settle();
+  expect(send).not.toHaveBeenCalled();
+  vi.stubGlobal('navigator', { userAgent: 'Android', onLine: true });
+  window.dispatchEvent(new Event('online'));
+  await settle();
+  expect(audio().src).toBe(sessionUrl('101').replace('.flac', '.wav'));
+  expect(audio().currentTime).toBeCloseTo(2.5);
+  expect(sources.mining).toHaveBeenCalledTimes(1);
 });
 
 it('cancels the outgoing fade and stall recovery when skipping twice and pausing the pending song', async () => {
@@ -471,6 +501,30 @@ it('recovers the last playing cursor if a cold media error resets its clock befo
   await settle();
   expect(player.audioTime()).toBe(37000);
   expect(player.playerStore.get().playing).toBe(true);
+});
+
+it('loops a complete listening copy after going offline without resolving or fetching the track again', async () => {
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id), transientBuffer: true }));
+  const send = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  const player = await start('mining', true);
+  const { CurrentTrackBuffer } = await import('@/src/frontend/player/currentTrackBuffer');
+  const ready = vi.spyOn(CurrentTrackBuffer.prototype, 'readyUrl', 'get').mockReturnValue('blob:completed');
+  try {
+    player.setMode('one');
+    vi.stubGlobal('navigator', { userAgent: 'Android', onLine: false });
+    audio().currentTime = 180;
+    audio().paused = true;
+    audio().dispatchEvent(new Event('ended'));
+    await settle();
+    expect(audio().src).toBe('blob:completed');
+    expect(audio().currentTime).toBe(0);
+    expect(audio().paused).toBe(false);
+    expect(sources.mining).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  } finally { ready.mockRestore(); }
 });
 
 it('a premature end at 25 seconds in a cold single-track loop resumes the current track once', async () => {

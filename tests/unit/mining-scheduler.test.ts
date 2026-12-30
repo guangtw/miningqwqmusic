@@ -1,6 +1,16 @@
 import { expect, it } from 'vitest';
 import { MiningPlaybackDemand, MiningScheduler, renderPriority } from '@/src/lib/music/mining-scheduler';
 
+it('ignores a delayed pause after resume and accounts only for elapsed playback time', () => {
+  const demand = new MiningPlaybackDemand();
+  demand.update(1300, true, 10000, 1);
+  expect(demand.paused).toBe(true);
+  demand.update(1300, false, 910000, 2);
+  demand.update(1300, true, 910500, 1);
+  expect(demand.paused).toBe(false);
+  expect(demand.startedAt).toBe(908700);
+});
+
 it('keeps rendering with spare capacity and reserves the next free slot for the listener with least audio', async () => {
   const scheduler = new MiningScheduler(3);
   const signal = new AbortController().signal;

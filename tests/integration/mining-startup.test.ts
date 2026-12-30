@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { miningAudio, miningSource } from '@/src/lib/music/mining-assets';
+import { MiningScheduler } from '@/src/lib/music/mining-scheduler';
 import { prepareSessionMining, releaseSessionMining, warmNextMining } from '@/src/lib/music/session-mining';
 import { requestContext } from '@/src/lib/music/request-context';
 import { NextRequest } from 'next/server';
 import { POST as accountPost } from '@/app/api/account/[...path]/route';
-import { GET as miningGet } from '@/app/api/music/track/[id]/mining/[asset]/route';
+import { GET as miningGet, POST as miningPost } from '@/app/api/music/track/[id]/mining/[asset]/route';
 
 const { lookup, render } = vi.hoisted(() => ({ lookup: vi.fn(), render: vi.fn() }));
 vi.mock('@/src/lib/music/service', () => ({ getPlaySource: lookup }));
@@ -172,6 +173,59 @@ it('does not keep rendering a skipped recording after an ineligible cache reques
   expect(manifest.status).toBe(404);
   await releaseSessionMining(request(), id, key);
   expect(render.mock.calls[0][2].aborted).toBe(true);
+});
+
+it('yields paused work to new listeners and only honors the latest owner activity', async () => {
+  const id = '87012';
+  const { name } = await prepare(id);
+  const acquire = render.mock.calls[0][4];
+  const scheduler = vi.spyOn(MiningScheduler.prototype, 'acquire');
+  const activity = (state: string, order: number, owner = 'listener') => miningPost(
+    new Request('https://echo.invalid/audio?activity=' + state + '&ms=7000&order=' + order, {
+      method: 'POST', headers: request(owner).headers,
+    }), { params: Promise.resolve({ id, asset: name }) });
+  try {
+    const release = await acquire(10 * 48000);
+    const priority = scheduler.mock.calls.at(-1)![0];
+    release();
+    expect(priority()).toBe(10);
+    await activity('pause', 1);
+    expect(priority()).toBe(25);
+    await activity('resume', 5, 'other');
+    expect(priority()).toBe(25);
+    await activity('resume', 3);
+    await activity('pause', 2);
+    expect(priority()).toBeLessThanOrEqual(3);
+    expect(priority()).toBeGreaterThan(1);
+    expect(render).toHaveBeenCalledTimes(1);
+  } finally { scheduler.mockRestore(); }
+});
+
+it('keeps only the latest unfinished eligible cache writer across rapid skips', async () => {
+  const first = new AbortController(), second = new AbortController();
+  const writer = async (id: string, signal: AbortSignal) => {
+    const { name } = await prepare(id);
+    const url = 'https://fixture.music.126.net/' + id;
+    lookup.mockResolvedValueOnce({ trackId: id, access: 'free', preview: false, url, offline: { url } });
+    const result = miningAudio(new Request('https://echo.invalid/audio?cache=manifest', {
+      headers: request().headers, signal,
+    }), id, name);
+    await vi.waitFor(() => expect(lookup).toHaveBeenLastCalledWith(id, expect.objectContaining({ forOffline: true })));
+    return { result };
+  };
+  try {
+    const a = await writer('87013', first.signal);
+    const b = await writer('87014', second.signal);
+    expect(render.mock.calls[0][2].aborted).toBe(false);
+    await prepare('87015');
+    expect(render.mock.calls[0][2].aborted).toBe(true);
+    expect((await a.result).status).toBe(404);
+    expect(render.mock.calls[1][2].aborted).toBe(false);
+    second.abort();
+    expect((await b.result).status).toBe(404);
+    expect(render.mock.calls[1][2].aborted).toBe(true);
+    expect(render.mock.calls[2][2].aborted).toBe(false);
+  } finally { first.abort(); second.abort(); }
 });
 
 it.each(['same', 'changed', 'expired'])('warms one low-priority URL without rendering and rechecks the %s grant or URL', async scenario => {

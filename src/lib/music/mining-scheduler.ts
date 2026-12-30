@@ -37,8 +37,11 @@ export class MiningPlaybackDemand {
   startedAt = 0;
   waveEnd = 0;
   paused = false;
+  private order = 0;
 
-  update(positionMs: number, paused: boolean, now: number) {
+  update(positionMs: number, paused: boolean, now: number, order: number) {
+    if (order <= this.order) return; // account checks and mobile retries can reorder requests
+    this.order = order;
     this.paused = paused;
     this.startedAt = now - positionMs;
   }

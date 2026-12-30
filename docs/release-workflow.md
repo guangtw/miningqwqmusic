@@ -54,6 +54,10 @@ npm run deploy:echo -- --push
 
 沿用 v6 模型和双声道联动峰值保护。在音色校正后、包络补偿前，按低频占比、人声置信度、齿音及原录音的衰减调整听感。成品复用标识更新为 `inear-v6.2`，不改变会话流的格式。
 
+空间处理只在服务器进行，输入和输出均为双声道。每 10 毫秒根据人声置信度、中侧声道的协方差、起音和衰减分配直达声与空间声。正面路径使用 ±35° 的双耳相位与幅度差。环境路径将两路信号分别送到双耳，包含房间早期反射和后方 ±135°、仰角 0° 和 40° 的反射。卷积窗口 80 毫秒，尾部不延长曲目。双声道素材没有可供还原的独立音频对象或母带位置数据。
+
+实测数据来自 Bill Gardner 和 Keith Martin 的 [MIT KEMAR](https://sound.media.mit.edu/resources/KEMAR.html) 和 [Surrey Room A](https://github.com/IoSR-Surrey/RealRoomBRIRs)。授权见 `ops/mining-stream/v6/BinauralLicense.txt`。运行 `python ops/scripts/build-mining-room.py diffuse.zip UniS_Room_A_BRIR_48k.sofa` 可重建常量表。服务端构建不需要 Python 或外部数据。
+
 当前曲目的临时缓冲独立于用户开启的离线缓存。受 Service Worker 控制的播放器可在播放同一条 FLAC 流时保留一个 Blob。没有接管播放请求的环境在暂停持续 1.2 秒后补取同一会话的音频。文件头、帧数、最终长度通过校验后才能用于恢复。只保留当前页面的这一首，换歌、离开页面、授权变化或到期时释放，不写入 CacheStorage 或离线库。浏览器挂起或回收页面可能中断接收，恢复时未完成的副本仍走授权播放流程。
 
 服务器优先处理活跃播放，暂停后仍可用空闲资源继续渲染。每个播放器至多保留上一首已获准且仍在写入的后台缓存任务。发布验收中的 `MINING_FLAC_RESUME_VERIFIED` 核对中途按字节续传和连续流的数据一致性。已知偏移的请求只需等对应区间，后缀范围和明确要求完整索引的请求仍需最终长度。

@@ -1,5 +1,6 @@
 #pragma once
 #include "Projection.h"
+#include "Binaural.h"
 
 namespace local6 {
 struct ToneFrame {
@@ -9,13 +10,19 @@ struct ToneFrame {
 class Timbre {
     const Profile& c;
     History<ToneFrame> f;
-    Spectrum spectrum;
-    std::array<Block, 4> overlap{};
+    Binaural room;
+    Spectrum drySpectrum, roomSpectrum;
+    std::array<Block, 4> direct{}, diffuse{};
     const Transform& fft;
+    static void pack(Spectrum& data, int j, Complex l, Complex r) {
+        data[j] = {l.real() - r.imag(), l.imag() + r.real()};
+        if (j > 0 && j < N / 2)
+            data[N - j] = {l.real() + r.imag(), r.real() - l.imag()};
+    }
 
   public:
     Timbre(const Profile& p, int length, const Transform& transform)
-        : c(p), f(2 * (p.window + p.taper) + 6, length), fft(transform) {}
+        : c(p), f(2 * (p.window + p.taper) + 6, length), room(transform), fft(transform) {}
 
     void measure(int t, const Spectra& z, bool wet) {
         ToneFrame& x = f[t];
@@ -67,11 +74,21 @@ class Timbre {
             // Apply the listening contour after matching the source timbre,
             // before linked envelope compensation and true-peak protection.
             float gain = dbAmp(tone + contrast + c.pool[j].get(z.finish));
-            Complex l = (z.m[j] + z.s[j]) * gain, r = (z.m[j] - z.s[j]) * gain;
-            spectrum[j] = {l.real() - r.imag(), l.imag() + r.real()};
-            if (j > 0 && j < N / 2)
-                spectrum[N - j] = {l.real() + r.imag(), r.real() - l.imag()};
+            Complex m = z.m[j] * gain, s = z.s[j] * gain;
+            Complex a = m * c.pool[j].get(z.sendM), b = s * c.pool[j].get(z.sendS);
+            pack(roomSpectrum, j, a + b, a - b);
+            room.front(j, c.pool[j].get(z.front), m, s);
+            pack(drySpectrum, j, m + s, m - s);
         }
+        auto& out = reconstruct(t, drySpectrum, direct);
+        auto& send = reconstruct(t, roomSpectrum, diffuse);
+        if (t >= 3)
+            room.add(send, out);
+        return out;
+    }
+
+  private:
+    Block& reconstruct(int t, Spectrum& spectrum, std::array<Block, 4>& overlap) {
         fft(spectrum, true);
         for (int q = 0; q < 4; q++) {
             Block& out = overlap[(t + q) % 4];

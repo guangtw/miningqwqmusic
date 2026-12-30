@@ -78,13 +78,22 @@ inline void Contours::apply(int t, Spectra& z) {
         float a = x.pm[k], b = x.ps[k], v = x.v[k], s = b / (a + b + 1.e-7f), d = x.diff[k];
         float diffuse = clamp01(1 - (sq(x.cr[k]) + sq(x.ci[k])) / (possible[k] * b + 1.e-13f));
         float tail = ramp(horizon[k] / (a + b + .0007f * total + 1.e-5f), .97f, 3.f);
-        // Shape existing decays in both channels. No copied/delayed lead or
-        // invented ambience in a mono mix. Keep the low end stereo-linked.
+        // Coherent stereo instruments get the front speaker path. Only
+        // diffuse energy excites the room. Neither path opens for mono,
+        // pure difference, sub bass or a centered lead on its own.
         float decay = tail * tone.reflection * (1.f - v) * ramp(d, .12f, .73f) * ramp(s, .02f, .25f);
         float center = ramp(singing[k], .12f, .78f) * (1.f - ramp(s, .055f, .38f));
-        z.finish[k] = bass * (1.86f * tone.foundation + .58f * tone.warmth) +
-                      (.28f + .79f * center) * tone.body + (.14f + .64f * center) * tone.clarity +
-                      (1.17f + .35f * center) * sparkle * tone.air + .46f * decay - .80f;
+        float stereo = tone.room * ramp(s, .006f, .128f) * (1.f - ramp(s, .72f, .985f));
+        float lead = clamp01(.65f * center + .65f * v);
+        z.front[k] = .61f * stereo * (1.f - .75f * lead) * (1.f - .38f * d) * (1.f - .36f * onset);
+        float field = .52f * stereo * ramp(d, .08f, .72f) * (1.f - .72f * onset) * (.91f + .54f * tail);
+        z.sendM[k] = .61f * field * sq(1.f - lead);
+        z.sendS[k] = field * (1.f - .51f * lead);
+        float impact = c.beat[k].get(drum) * (1.f - .6f * v);
+        float sustain = lead * (1.f - .76f * onset) * (1.f - ramp(s, .24f, .52f));
+        z.finish[k] = bass * ((2.58f + .81f * impact) * tone.foundation + .81f * tone.warmth) +
+                      (.22f + .78f * center) * tone.body + (.41f + .49f * center) * tone.clarity +
+                      (1.53f + .28f * center) * sparkle * tone.air + .11f * decay - .95f;
         float bed = ceiling * tone.room;
         float room = bed * ramp(s, .015f, .44f) * (1 - .73f * v) * (1 - .63f * ramp(s, .79f, .995f)) *
                      (.98f + .20f * tail);
@@ -104,8 +113,11 @@ inline void Contours::apply(int t, Spectra& z) {
         float focus = (x.focus[k] - .62f * mean[7]) * (1 + mod[7]);
         common += voice * c.coefficients[6] + focus * c.coefficients[7] +
                   (x.fricative[k] - .62f * mean[8]) * params[8];
-        g[k] = common + beat * params[9] + room * params[10];
-        gs[k] = lateral * params[11] * (lateral > 0.f ? .82f : 1.f);
+        g[k] = common + beat * params[9] + room * params[10] +
+               .43f * sustain * tone.vocal * (.75f + .50f * tail);
+        gs[k] = lateral * params[11] * (lateral > 0.f ? .66f : 1.f) -
+                tone.vocal * (.85f * sustain + .68f * ramp(d, .06f, .7f)) -
+                1.32f * (tone.foundation + .47f * tone.warmth) * (1.f - ramp(s, .45f, .78f));
         weight[k] = std::pow(x.m[k] + x.s[k] + origin, c.smooth.power);
         affinity[k] = std::tanh(2.1f * (voice + .4f * focus - .18f));
         // Project a small residual away from the dominant stereo axis.
@@ -116,7 +128,7 @@ inline void Contours::apply(int t, Spectra& z) {
         factor *= (1 + axis.decay * (old - .29f)) / (large + trace * .00025f + 1.e-6f);
         // Shift some of the projection from constant lateral spread to
         // diffuse tails. Preserve the original stereo axis on transients.
-        factor *= .84f + .31f * decay;
+        factor *= .58f + .26f * decay;
         pm[k] = x.am[k] * factor;
         ps[k] = x.as[k] * factor;
         re[k] = x.ar[k] * factor;

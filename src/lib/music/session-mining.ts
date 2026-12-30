@@ -349,9 +349,9 @@ async function render(job: Job, url: string, maxBytes: number, reusedSource: boo
         if (!listener.retired && !listener.demand.paused && !listener.seekWindow)
           cursor = Math.max(cursor, listener.demand.startedAt ? (now - listener.demand.startedAt) / 1000 : 0);
       }
-      // Paused playback, a completed seek handoff and offline writers can
-      // finish with spare capacity, behind every active playback window.
-      return cursor < 0 ? 26 : renderPriority(rendered, cursor);
+      // Once active streams have 25s in reserve, share spare quanta
+      // in FIFO order. Otherwise a long pause could starve indefinitely.
+      return cursor < 0 ? 25 : renderPriority(rendered, cursor);
     };
     return pool.scheduler.acquire(lead, signal);
   }, async bytes => {

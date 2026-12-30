@@ -11,6 +11,7 @@ export class CurrentTrackBuffer {
 
   constructor(readonly path: string, private readonly frames: number) {
     navigator.serviceWorker?.addEventListener('message', this.onMessage);
+    window.addEventListener('online', this.reconnect);
   }
 
   get mediaUrl() {
@@ -51,6 +52,12 @@ export class CurrentTrackBuffer {
     if (this.paused) this.fillOnPause();
   }
 
+  private readonly reconnect = () => {
+    if (!this.paused || this.receiving || this.objectUrl) return;
+    this.attempts = 0;
+    this.fillOnPause();
+  };
+
   setPaused(paused: boolean, position: number) {
     if (this.paused === paused) return;
     this.paused = paused;
@@ -64,14 +71,16 @@ export class CurrentTrackBuffer {
   }
 
   private fillOnPause() {
-    if (this.stop.signal.aborted || this.objectUrl || this.receiving || this.attempts >= 3) return;
+    if (this.stop.signal.aborted || this.objectUrl || this.receiving || this.attempts >= 3 || !navigator.onLine) return;
     // WebViews without a controlling worker, and finite WAVE decoders, can
     // stop fetching on pause. Keep short taps free of duplicate traffic.
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => {
+      if (this.stop.signal.aborted || this.objectUrl || this.receiving || !navigator.onLine) return;
       this.receiving = true;
       this.attempts++;
       void fetch(this.path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-        signal: this.stop.signal }).then(async response => {
+        signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(180000)]) }).then(async response => {
         if (response.status !== 200 || response.headers.get('content-type') !== 'audio/flac') throw Error();
         await this.accept(await response.blob());
       }).catch(() => this.failed());
@@ -83,6 +92,7 @@ export class CurrentTrackBuffer {
     clearTimeout(this.timer);
     if (this.worker?.state === 'activated') this.worker.postMessage({ type: 'mining-release', path: this.path });
     navigator.serviceWorker?.removeEventListener('message', this.onMessage);
+    window.removeEventListener('online', this.reconnect);
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = undefined;
   }

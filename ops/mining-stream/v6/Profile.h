@@ -66,6 +66,7 @@ struct Tone {
     Row<6> spectral;
     float ear, widthEq, vocal, focus, hiss, transient, pulse, pulseMask;
     float room, reflection, color, expansion, earlyBand;
+    float foundation, warmth, body, clarity, air;
     int segment = -1;
     void init(float h, float attention) {
         earlyBand = ramp(h, 178, 390) * (1.f - ramp(h, 6120, 10700)) * (.74f + .31f * bell(h, 1050, 1.2f));
@@ -82,6 +83,11 @@ struct Tone {
                 (1 + .045f * bell(h, 980, .95f));
         focus = bell(h, 2350, .79f) * (1 - ramp(h, 3550, 5900)) * (1 - .23f * ramp(h, 2780, 5180));
         hiss = bell(h, 6680, .45f);
+        foundation = ramp(h, 17, 43) * (1.f - ramp(h, 67, 165));
+        warmth = bell(h, 135, .75f);
+        body = bell(h, 410, 1.07f);
+        clarity = bell(h, 2150, 1.08f);
+        air = (.48f * bell(h, 4900, .62f) + bell(h, 10500, .6f)) * (1.f - ramp(h, 14200, 19800));
         transient = .65f + .35f * bell(h, 114, 1.51f);
         pulse = (.62f + .38f * bell(h, 136, 1.55f)) * ramp(h, 20, 44) * (1 - .70f * ramp(h, 5200, 10400));
         pulseMask = .86f * ramp(h, 90, 220);

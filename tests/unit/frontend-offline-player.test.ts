@@ -125,6 +125,9 @@ it('keeps the audible ordinary cache through a failed preparation, then follows 
   expect(prepared).toBe(original);
   prepared.dispatchEvent(new Event('playing'));
   expect(prepared.muted).toBe(false);
+  expect(f.invalidate).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(32);
+  prepared.dispatchEvent(new Event('volumechange'));
   expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
 
   player.setQuality('lossless');
@@ -157,6 +160,9 @@ it('keeps a live Mining request away from cache and verified original lookup', a
   await vi.advanceTimersByTimeAsync(10);
   Media.current.dispatchEvent(new Event('playing'));
   expect(player.playerStore.get()).toMatchObject({ mining: 'ready', playing: true });
+  expect(f.invalidate).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(32);
+  Media.current.dispatchEvent(new Event('volumechange'));
   expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(track.id);
   expect(f.mining).toHaveBeenCalledExactlyOnceWith(track.id, true, expect.anything(), 'auto');
   expect(f.source).not.toHaveBeenCalled();

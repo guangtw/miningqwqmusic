@@ -269,32 +269,39 @@ export async function miningAudio(request: Request, id: string, name: string) {
     const etag = '"' + match[2] + (sessionAudio ? "." + match[3] : "") + '"';
     const ifRange = request.headers.get("if-range");
     const range = !ifRange || ifRange === etag ? request.headers.get("range") : null;
-    // A progressive FLAC GET can start before its final byte count is known.
-    // A seek that needs a final offset waits for the same continuous rendering.
-    const prefix = range && /^bytes=0-(\d{1,6})$/i.exec(range);
-    const prefixEnd = prefix ? Number(prefix[1]) : Infinity;
+    // A decoder reconnecting after the first few packets already knows the
+    // byte offset. Only suffix ranges and explicit indexing need the final size.
+    let partialEnd: number | undefined;
     if (size === undefined && "complete" in asset) {
       if (new URL(request.url).searchParams.get("indexed") === "1") size = await asset.complete();
-      else if (prefixEnd < 256 * 1024) size = await asset.waitForPrefix(prefixEnd + 1);
-      else if (range && !/^bytes=0-$/i.test(range)) size = await asset.complete();
+      else if (range && !/^bytes=0-$/i.test(range)) {
+        const offset = /^bytes=(\d+)-(\d*)$/i.exec(range);
+        if (offset) {
+          const first = Number(offset[1]);
+          const last = offset[2] ? Number(offset[2]) : Number.MAX_SAFE_INTEGER;
+          if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last < first)
+            return new Response(null, { status: 416, headers });
+          const available = await asset.waitForRange(first, last);
+          if (available.done) size = available.bytes;
+          else partialEnd = Math.min(last, available.bytes - 1);
+        } else if (/^bytes=-[1-9]\d*$/i.test(range)) size = await asset.complete();
+        else return new Response(null, { status: 416, headers });
+        if (Date.now() >= asset.deadline()) throw unavailable();
+      }
     }
     let start = 0, end = size === undefined ? Infinity : size - 1;
     headers.set("Accept-Ranges", "bytes");
     headers.set("ETag", etag);
     let partial = false;
-    if (size === undefined && Number.isFinite(prefixEnd)) {
-      end = prefixEnd;
-      headers.set("Content-Range", "bytes 0-" + end + "/*");
+    if (range !== null && (size !== undefined || partialEnd !== undefined)) {
       partial = true;
-    } else if (range !== null && size !== undefined) {
-      partial = true;
-      const interval = byteRange(range, size);
+      const interval = byteRange(range, size ?? (partialEnd! + 1));
       if (!interval) {
         headers.set("Content-Range", "bytes */" + size);
         return new Response(null, { status: 416, headers });
       }
       [start, end] = interval;
-      headers.set("Content-Range", "bytes " + start + "-" + end + "/" + size);
+      headers.set("Content-Range", "bytes " + start + "-" + end + "/" + (size ?? "*"));
     }
     headers.set("Content-Type", match[3] === "flac" ? "audio/flac" : "audio/wav");
     headers.set("X-Accel-Buffering", "no");

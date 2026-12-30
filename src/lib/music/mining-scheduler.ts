@@ -36,6 +36,12 @@ export class MiningBuffer {
 export class MiningPlaybackDemand {
   startedAt = 0;
   waveEnd = 0;
+  paused = false;
+
+  update(positionMs: number, paused: boolean, now: number) {
+    this.paused = paused;
+    this.startedAt = now - positionMs;
+  }
 
   openRange(position: number, now: number) {
     if (position > this.waveEnd + 288000) this.startedAt = now - (position - 44) / 288;

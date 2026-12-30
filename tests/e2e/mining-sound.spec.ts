@@ -270,7 +270,10 @@ test('Mining gain inspector follows the active session, pause and band selection
   await expect(dialog.locator('.gain-value')).toHaveCount(0);
   await dialog.getByRole('button', { name: '暂停' }).click();
   await expect(dialog.getByRole('button', { name: '播放' })).toBeVisible();
-  await page.waitForTimeout(150);
+  // The button changes on intent. The spectrum follows the audible fade
+  // until the decoder actually pauses.
+  await expect.poll(async () => (await mediaState(page))?.paused).toBe(true);
+  await page.waitForTimeout(120);
   const paused = await wet.getAttribute('d');
   await page.waitForTimeout(250);
   await expect(wet).toHaveAttribute('d', paused!);
@@ -779,6 +782,68 @@ function assertTimingAndMarkers(capture: Awaited<ReturnType<typeof captureOutput
     expect(Math.abs(hz - (firstHz + Math.floor(mediaTime) * 80))).toBeLessThan(22);
   }
 }
+
+for (const serviceWorkers of ['allow', 'block'] as const) test.describe('current-track listening copy ' + serviceWorkers, () => {
+  test.use({ serviceWorkers });
+  test('survives a long pause offline and releases the Blob on skip', async ({ page, context }) => {
+    test.skip(process.env.PLAYWRIGHT_PRODUCTION !== '1');
+    const log = await prepare(page, { sound: 'mining', eq: true }, { webAudio: true });
+    const path = '/api/music/track/201/mining/session-' + 'c'.repeat(64) + '.flac';
+    const flac = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=550:sample_rate=48000:duration=30',
+      '-ac', '2', '-c:a', 'flac', '-f', 'flac', 'pipe:1']);
+    flac.writeUInt32BE(1440000, 22);
+    let gets = 0;
+    const serve = (route: import('@playwright/test').Route) => {
+      const get = route.request().method() === 'GET';
+      if (get) gets++;
+      return route.fulfill({ status: 200, headers: { 'Content-Type': 'audio/flac', 'Content-Length': String(flac.length) },
+        body: get ? flac : undefined });
+    };
+    await context.route('**' + path, serve);
+    await page.route('**' + path, serve);
+    await page.route('**/201/mining?eq=1', route => route.fulfill({ json: { code: 0, data: {
+      trackId: '201', eq: true, url: path, audience: 'playback-authorized', preview: false, frames: 1440000,
+      sampleRate: 48000, durationMs: 30000, growing: true, transientBuffer: true,
+      expiresAt: new Date(Date.now() + 60000).toISOString(), renderVersion: 'mining-session-flac-v1',
+    } } }));
+    await page.goto('/#/playlist/p1');
+    if (serviceWorkers === 'allow') await page.waitForFunction(() => navigator.serviceWorker?.controller);
+    await page.evaluate(() => {
+      const create = URL.createObjectURL;
+      URL.createObjectURL = data => {
+        const url = create(data);
+        if (data instanceof Blob && data.type === 'audio/flac') Reflect.set(window, 'listeningUrl', url);
+        return url;
+      };
+      const original = URL.revokeObjectURL;
+      URL.revokeObjectURL = url => { Reflect.set(window, 'releasedUrl', url); original(url); };
+      navigator.serviceWorker.addEventListener('message', e => {
+        if (e.data?.type === 'mining-buffer') Reflect.set(window, 'copyState', e.data.state);
+      });
+    });
+    await page.getByRole('button', { name: '放上唱机' }).first().click();
+    await expectPlaying(page, serviceWorkers === 'allow' ? /\.flac\?listen=1/ : /\.flac$/);
+    if (serviceWorkers === 'allow')
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, 'copyState'))).toBe('ready');
+    await expect.poll(async () => (await mediaState(page))?.time ?? 0).toBeGreaterThan(1);
+    await systemAction(page, 'pause');
+    await expect.poll(async () => (await mediaState(page))?.paused).toBe(true);
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'listeningUrl'))).toMatch(/^blob:/);
+    const at = (await mediaState(page))!.time;
+    await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 30 * 60_000; });
+    await context.setOffline(true);
+    await systemAction(page, 'play');
+    await expectPlaying(page, /^blob:/);
+    const resumed = (await mediaState(page))!;
+    expect(resumed.time).toBeGreaterThanOrEqual(at - .1);
+    expect(resumed.time).toBeLessThan(at + 1.5);
+    expect(gets).toBe(serviceWorkers === 'allow' ? 1 : 2);
+    expect(log.resolver).toHaveLength(1);
+    await context.setOffline(false);
+    await systemAction(page, 'nexttrack');
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'releasedUrl'))).toBe(resumed.url);
+  });
+});
 
 for (const shell of ['legacy Harmony', 'Harmony', 'Android']) {
   test(shell + ' uses the web media URL across background, seek and foreground without native DSP', async ({ page, isMobile }) => {

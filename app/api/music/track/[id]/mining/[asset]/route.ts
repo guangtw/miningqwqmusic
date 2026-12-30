@@ -1,4 +1,4 @@
-import { releaseSessionMining, sessionGains, warmNextMining } from "@/src/lib/music/session-mining";
+import { releaseSessionMining, sessionGains, updateMiningPlayback, warmNextMining } from "@/src/lib/music/session-mining";
 import { toPlayUnblockMode } from "@/src/lib/music-playback-auth";
 import { miningAudio } from "@/src/lib/music/mining-assets";
 
@@ -30,7 +30,11 @@ export async function POST(request: Request, context: Context) {
   const key = /^session-([0-9a-f]{64})\.flac$/.exec(asset)?.[1];
   const params = new URL(request.url).searchParams;
   const mode = toPlayUnblockMode(params.get("unblockMode"));
-  if (key && mode) await warmNextMining(request, id, key, params.get("next") ?? "", mode).catch(() => {});
+  const activity = params.get("activity");
+  const position = params.get("ms") ?? "";
+  if (key && (activity === "pause" || activity === "resume") && /^\d{1,7}$/.test(position))
+    await updateMiningPlayback(request, id, key, activity === "pause", Number(position)).catch(() => {});
+  else if (key && mode) await warmNextMining(request, id, key, params.get("next") ?? "", mode).catch(() => {});
   return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
 }
 

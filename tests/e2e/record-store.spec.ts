@@ -344,7 +344,7 @@ test('play, pause and switching songs fade the audio in and out', async ({ page,
 test.describe('Android APK', () => {
   test.use({ userAgent: devices['Pixel 7'].userAgent + ' MiningQwQMusicAndroid/1.0.5' });
 
-  test('outputs both tones at user volume across natural queue advance', async ({ page }) => {
+  test('fades up in the foreground and starts at user volume on hidden natural queue advance', async ({ page }) => {
     await backend(page);
     for (const [i, track] of tracks.entries()) {
       const url = '/tone-' + track.id + '.wav';
@@ -370,7 +370,7 @@ test.describe('Android APK', () => {
             const bins = new Uint8Array(analyser.frequencyBinCount);
             analyser.getByteFrequencyData(bins);
             const level = Math.max(...bins);
-            return { hz: bins.indexOf(level) * context.sampleRate / analyser.fftSize, level, volumes };
+            return { hz: bins.indexOf(level) * context.sampleRate / analyser.fftSize, level, volumes, volume: this.volume };
           } });
         }
         volumes.push(this.volume);
@@ -380,15 +380,15 @@ test.describe('Android APK', () => {
     await page.goto('/#/search?q=晨光&type=song');
     await page.locator('.track .t').first().click();
     const signal = () => page.evaluate(() => (window as unknown as {
-      readTone(): { hz: number; level: number; volumes: number[] }
+      readTone(): { hz: number; level: number; volumes: number[]; volume: number }
     }).readTone());
     for (const frequency of [440, 880]) {
       await expect.poll(async () => {
-        const { hz, level } = await signal();
-        return level > 80 && Math.abs(hz - frequency) < 35;
+        const { hz, level, volume } = await signal();
+        return volume === 1 && level > 80 && Math.abs(hz - frequency) < 35;
       }, { timeout: 12000, intervals: [60] }).toBe(true);
     }
-    expect((await signal()).volumes).toEqual([1, 1]);
+    expect((await signal()).volumes).toEqual([0, 1]);
     await expect(page.locator('.player .np-title')).toHaveText(tracks[1].name);
   });
 });

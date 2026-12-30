@@ -62,7 +62,18 @@ async function listen({ id, cookie }, start) {
   const decoder = spawn(codec, ['-v', 'error', '-threads', '1', '-probesize', '32768', '-analyzeduration', '0',
     '-f', 'flac', '-i', 'pipe:0', '-t', '30', '-f', 's24le', '-ar', '48000', '-ac', '2', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const finished = new Promise((resolve, reject) => { decoder.on('error', reject); decoder.on('close', c => c === 0 ? resolve() : reject(Error('Decoder failed'))); });
-  const feeding = pipeline(Readable.fromWeb(media.body), decoder.stdin).catch(() => {});
+  // Capture a small slice at a real early-disconnect offset. A resumed read
+  // must be byte-identical and cannot wait for the remainder of the track.
+  const offset = 306770, sample = Buffer.alloc(8192);
+  let delivered = 0;
+  const feeding = pipeline(Readable.fromWeb(media.body), async function* capture(chunks) {
+    for await (const chunk of chunks) {
+      const from = Math.max(offset, delivered), until = Math.min(offset + sample.length, delivered + chunk.length);
+      if (until > from) chunk.copy(sample, from - offset, from - delivered, until - delivered);
+      delivered += chunk.length;
+      yield chunk;
+    }
+  }, decoder.stdin).catch(() => {});
   const cancel = () => decoder.kill();
   limit.addEventListener('abort', cancel, { once: true });
   let audibleMs = null, bytes = 0, seek;
@@ -87,6 +98,12 @@ async function listen({ id, cookie }, start) {
   if (audibleMs === null || bytes !== 30 * 288000) throw Error('Missing thirty decoded seconds for ' + id);
   const deep = await seek;
   if (!deep) throw Error("Cold seek was not exercised");
+  const then = performance.now();
+  const retry = await fetch(url, { headers: { ...headers, range: 'bytes=' + offset + '-' + (offset + sample.length - 1) },
+    signal: AbortSignal.any([limit, AbortSignal.timeout(5000)]) });
+  if (delivered < offset + sample.length || retry.status !== 206 || !sample.equals(Buffer.from(await retry.arrayBuffer())))
+    throw Error('Interrupted FLAC did not resume at its original byte offset');
+  console.log('MINING_FLAC_RESUME_VERIFIED', id, Math.round(performance.now() - then), 'ms');
   return { id, ...deep, readyMs, audibleMs, decoded30Ms: Math.round(performance.now() - start), decodedSeconds: bytes / 288000, probe, url, cookie };
 }
 

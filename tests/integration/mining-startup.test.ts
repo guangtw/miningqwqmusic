@@ -142,6 +142,38 @@ it('serves a bounded decoder probe before FLAC completion, without exposing the 
   expect((await response.arrayBuffer()).byteLength).toBe(32768);
 });
 
+it('resumes a disconnected FLAC at the exact byte while the rest of the song is still rendering', async () => {
+  const id = '87010';
+  const { name } = await prepare(id);
+  const append = render.mock.calls[0][3];
+  const more = Buffer.alloc(512 * 1024);
+  for (let i = 0; i < more.length; i++) more[i] = i % 251;
+  const offset = 306770;
+  const range = 'bytes=' + offset + '-';
+  expect((await miningAudio(request('other', range), id, name)).status).toBe(404);
+  const retry = miningAudio(request('listener', range), id, name);
+  await append(more);
+  const response = await retry;
+  expect(response.status).toBe(206);
+  expect(response.headers.get('content-range')).toBe('bytes 306770-557055/*');
+  expect(Buffer.from(await response.arrayBuffer()).equals(more.subarray(offset - 32768))).toBe(true);
+  const bounded = await miningAudio(request('listener', 'bytes=306770-307002'), id, name);
+  expect(bounded.headers.get('content-range')).toBe('bytes 306770-307002/*');
+  expect(Buffer.from(await bounded.arrayBuffer()).equals(more.subarray(offset - 32768, 307003 - 32768))).toBe(true);
+  expect(render).toHaveBeenCalledTimes(1);
+}, 2000);
+
+it('does not keep rendering a skipped recording after an ineligible cache request', async () => {
+  const id = '87011';
+  const { key, name } = await prepare(id);
+  const manifest = await miningAudio(new Request('https://echo.invalid/audio?cache=manifest', {
+    headers: request().headers,
+  }), id, name);
+  expect(manifest.status).toBe(404);
+  await releaseSessionMining(request(), id, key);
+  expect(render.mock.calls[0][2].aborted).toBe(true);
+});
+
 it.each(['same', 'changed', 'expired'])('warms one low-priority URL without rendering and rechecks the %s grant or URL', async scenario => {
   const { name, key } = await prepare('87002');
   await warmNextMining(request(), '87002', key, '87003', 'auto');

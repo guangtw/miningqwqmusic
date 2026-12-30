@@ -36,6 +36,46 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// One in-flight transfer per page. The completed Blob belongs to that page,
+// never to CacheStorage, the shell's offline library or another tab.
+const transfers = new Map();
+self.addEventListener("message", ({ source, data }) => {
+  if (data?.type !== "mining-release" || !source) return;
+  const current = transfers.get(source.id);
+  if (current && current.path === data.path) current.stop.abort();
+});
+
+function listen(event, path) {
+  const id = event.clientId;
+  const previous = transfers.get(id);
+  if (previous?.path === path) return; // a second decoder probe goes straight to the network
+  previous?.stop.abort();
+  const stop = new AbortController();
+  const transfer = { stop, path };
+  transfers.set(id, transfer);
+  const notify = async (state, blob) => {
+    const client = await self.clients.get(id);
+    if (client && transfers.get(id) === transfer && !stop.signal.aborted)
+      client.postMessage({ type: "mining-buffer", state, path, blob });
+  };
+  // Do not inherit the decoder's cancellation signal. It may suspend its
+  // preload during a pause. A track change explicitly cancels both branches.
+  const response = fetch(path, {
+    mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store", signal: stop.signal
+  });
+  event.waitUntil(response.then(async result => {
+    if (result.status !== 200 || result.headers.get("Content-Type") !== "audio/flac") throw Error();
+    const copy = result.clone();
+    await notify("receiving");
+    const blob = await copy.blob();
+    if (blob.size < 42) throw Error();
+    await notify("ready", blob);
+  }).catch(() => notify("failed")).finally(() => {
+    if (transfers.get(id) === transfer) transfers.delete(id);
+  }));
+  event.respondWith(response);
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
 
@@ -45,6 +85,13 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   const isSameOrigin = url.origin === self.location.origin;
+
+  if (isSameOrigin && event.clientId && request.destination === "audio" &&
+      url.search === "?listen=1" && /^\/api\/music\/track\/\d+\/mining\/session-[a-f0-9]{64}\.flac$/.test(url.pathname) &&
+      (!request.headers.has("Range") || request.headers.get("Range") === "bytes=0-")) {
+    listen(event, url.pathname);
+    return;
+  }
 
   /*
    * 不缓存 API 和 Next.js 构建文件。

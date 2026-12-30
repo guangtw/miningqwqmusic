@@ -129,6 +129,75 @@ it('tries the same completed FLAC if iOS rejects the finite wave without droppin
   expect(sources.original).not.toHaveBeenCalled();
 });
 
+it('fades both Mining tracks, ignores stale events, and permits a reversed pause without a gain jump', async () => {
+  mockSession();
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+  const player = await start('mining', true);
+  player.setVolume(.7);
+  player.toggle();
+  await vi.advanceTimersByTimeAsync(96);
+  const gain = audio().volume;
+  expect(gain).toBeGreaterThan(.35);
+  expect(gain).toBeLessThan(.7);
+  player.toggle();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(audio().volume).toBeCloseTo(gain);
+  await settle();
+  player.next();
+  await vi.advanceTimersByTimeAsync(128);
+  expect(audio().src).toBe(sessionUrl('101'));
+  expect(audio().volume).toBeGreaterThan(0);
+  expect(audio().volume).toBeLessThan(.7);
+  audio().dispatchEvent(new Event('ended'));
+  await vi.advanceTimersByTimeAsync(178);
+  expect(audio().src).toBe(sessionUrl('102'));
+  expect(audio().volume).toBeLessThan(.05);
+  await settle();
+  expect(audio().volume).toBeCloseTo(.7);
+  player.toggle();
+  await settle();
+  expect(audio().paused).toBe(true);
+  expect(audio().volume).toBe(0);
+});
+
+it('reopens a stuck progressive decoder at the same cursor without another resolver or a switch to original', async () => {
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id), seekPreparation: true }));
+  const send = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  await start('mining', true);
+  audio().currentTime = 1.35;
+  audio().readyState = 1;
+  audio().dispatchEvent(new Event('waiting'));
+  await vi.advanceTimersByTimeAsync(1900);
+  expect(send).toHaveBeenCalledWith(sessionUrl('101') + '?seekFrame=112800', expect.objectContaining({ method: 'HEAD' }));
+  expect(audio().src).toBe(sessionUrl('101').replace('.flac', '.wav'));
+  expect(audio().currentTime).toBeCloseTo(1.35);
+  expect(sources.mining).toHaveBeenCalledTimes(1);
+  expect(sources.original).not.toHaveBeenCalled();
+});
+
+it('cancels the outgoing fade and stall recovery when skipping twice and pausing the pending song', async () => {
+  mockSession();
+  const source = sources.mining.getMockImplementation()!;
+  sources.mining.mockImplementation(async id => ({ ...await source(id), seekPreparation: true }));
+  const send = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  const player = await start('mining', true);
+  audio().currentTime = 2;
+  audio().dispatchEvent(new Event('waiting'));
+  player.next();
+  await vi.advanceTimersByTimeAsync(90);
+  player.next();
+  player.toggle();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(audio().paused).toBe(true);
+  expect(audio().src).toBe(sessionUrl('101'));
+  expect(player.playerStore.get()).toMatchObject({ playing: false, loading: false, index: 0 });
+  expect(send).not.toHaveBeenCalledWith(expect.stringContaining('seekFrame'), expect.anything());
+});
+
 it('holds Windows playback beyond the local deadline until the cloud has sufficient audio', async () => {
   vi.stubGlobal('chrome', { webview: {} });
   mockSession();
@@ -152,6 +221,7 @@ it('cancels a slow cloud reserve on skip without playing the previous decoder', 
   sources.mining.mockImplementationOnce(async id => ({ ...await source(id), bufferPreparation: true }));
   let active!: AbortSignal;
   const send = vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
     active = init.signal!;
     if (send.mock.calls.length === 1) return new Response(null, {
       status: 202, headers: { 'X-Mining-Rendered-Frames': '12000' },

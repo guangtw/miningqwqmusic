@@ -1,6 +1,7 @@
 import { sourceWords } from '../../lib/lyrics';
 import { canUseWordTiming } from '../lib/lrc';
 import { createAudio } from './createAudio';
+import { CurrentTrackBuffer } from './currentTrackBuffer';
 import { createPlaybackTrace } from './playbackTrace';
 import { ApiError, coverOf, music, type Track, type TrackLyric } from '../api';
 import { api, legacyHarmonyTransport, miningAvailable, mobilePlayback } from '../config/site';
@@ -95,16 +96,14 @@ const audio = Object.assign(createAudio(), { miningTransportOwner: true });
 audio.preload = 'auto';
 // iOS Safari 的 volume 是只读的（永远读回 1），那里没法渐变，播放暂停照旧立刻生效
 audio.volume = 0.5;
-// The APK can be backgrounded between play() and its promise settling. Start its
-// decoder at the user's volume, without waiting for a WebView timer to unmute it.
 const client = detectVisitor().inClient;
 const androidClient = client === 'android';
-const canFade = !androidClient && audio.volume === 0.5;
+const canFade = audio.volume === 0.5;
 
 // ---- 淡入淡出 ----
 // 只动 audio.volume：播放地址在第三方 CDN 上、不保证带 CORS，接 Web Audio 增益节点会被浏览器静音
-const FADE_IN_MS = 450;
-const FADE_OUT_MS = 260;
+const FADE_IN_MS = 480;
+const FADE_OUT_MS = 280;
 /** 渐变增益，乘在用户音量上 */
 let gain = 1;
 let fadeId = 0;
@@ -125,7 +124,7 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
     return Promise.resolve(true);
   }
   const start = performance.now();
-  const span = ms * Math.abs(to - from);
+  const span = ms * Math.sqrt(Math.abs(to - from));
   return new Promise((resolve) => {
     let done = false;
     const finish = (completed: boolean) => {
@@ -138,8 +137,11 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
       if (done) return;
       if (id !== fadeId) return finish(false);
       const t = document.hidden ? 1 : Math.min(1, (performance.now() - start) / span);
-      // 振幅走平方曲线，听感上接近匀速
-      gain = from + (to - from) * (to > from ? t * t : 1 - (1 - t) * (1 - t));
+      // Mirror the same smooth amplitude envelope in both directions. Zero
+      // slope at both ends avoids a step at full level or a click at pause.
+      const u = to > from ? t : 1 - t;
+      const level = u * u * u * (10 + u * (6 * u - 15));
+      gain = t === 1 ? to : Math.min(from, to) + Math.abs(to - from) * level;
       applyVolume();
       if (t < 1) setTimeout(tick, 16);
       else finish(true);
@@ -152,7 +154,8 @@ function fadeTo(to: number, ms: number): Promise<boolean> {
 /** 淡出后暂停；淡出途中又按了播放就作罢 */
 function softPause() {
   if (!audible()) return;
-  if (!canFade || loaded?.mining) return audio.pause();
+  if (pendingLoad) return; // The outgoing decoder already has a fade and a source-change barrier.
+  if (!canFade || document.hidden) return audio.pause();
   pausing = true;
   set({ playing: false });
   void fadeTo(0, FADE_OUT_MS).then((done) => {
@@ -163,7 +166,7 @@ function softPause() {
 }
 
 function softPlay(): Promise<void> {
-  if (!canFade || loaded?.mining || document.hidden) {
+  if (!canFade || document.hidden) {
     ++fadeId;
     pausing = false;
     gain = 1;
@@ -327,6 +330,32 @@ function miningSelected() {
 }
 
 const sessionFlac = /^\/api\/music\/track\/\d+\/mining\/session-[0-9a-f]{64}\.flac$/;
+let listeningCopy: CurrentTrackBuffer | undefined;
+let copyExpiry: ReturnType<typeof setTimeout> | undefined;
+function discardCopy() {
+  clearTimeout(copyExpiry);
+  listeningCopy?.dispose();
+  listeningCopy = undefined;
+}
+
+function prepareCopy(source: CloudPlayback) {
+  if (listeningCopy && listeningCopy.path !== source.url) discardCopy();
+  if (!source.transientBuffer || !sessionFlac.test(source.url) || listeningCopy || legacyHarmonyTransport()) return;
+  const until = authStore.get().playbackAuthorization?.expiresAt;
+  const deadline = Math.min(source.playbackUntil ?? Infinity, until ? Date.parse(until) : Infinity);
+  if (!(deadline > Date.now())) return;
+  listeningCopy = new CurrentTrackBuffer(source.url, source.frames);
+  const expire = () => {
+    const left = deadline - Date.now();
+    if (left > 0) {
+      copyExpiry = setTimeout(expire, Math.min(2147483647, left));
+      return;
+    }
+    if (loaded?.cloudSource?.url === source.url || pendingLoad?.id === source.trackId) unload(true);
+    else discardCopy();
+  };
+  if (Number.isFinite(deadline)) expire();
+}
 /** Only the currently loaded cloud rendition owns a measurement timeline. */
 export function miningGainUrl() {
   const url = loaded?.cloudSource?.url.replace(/\.wav$/, '.flac');
@@ -375,7 +404,7 @@ async function waitForRenderedPosition(url: string, ms: number, duration: number
 }
 
 function needsIndexedMedia(el: HTMLAudioElement, position: number) {
-  const url = el.getAttribute('src');
+  const url = el.getAttribute('src')?.replace(/\?listen=1$/, '');
   if (!url || !sessionFlac.test(url.replace(/\.wav$/, '.flac')) || position <= 0) return false;
   // A finite WAVE advertises the whole track as seekable before the server has
   // rendered it. Only bytes buffered by this decoder are safe for a direct seek.
@@ -388,7 +417,8 @@ function needsIndexedMedia(el: HTMLAudioElement, position: number) {
 }
 
 function releaseCloudSource() {
-  const url = audio.getAttribute('src')?.split('?')[0].replace(/\.wav$/, '.flac');
+  const url = listeningCopy?.path ?? audio.getAttribute('src')?.split('?')[0].replace(/\.wav$/, '.flac');
+  discardCopy();
   if (url && sessionFlac.test(url)) {
     void fetch(url, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
   }
@@ -456,6 +486,25 @@ function recordOutput() {
   void recordAudibleCache(track, loaded.local, processed ? undefined : loaded.cache, loaded.cloudSource?.url).catch(() => {});
 }
 
+// Some WebViews close a progressive FLAC after its first packets, then
+// neither resume nor surface an error. Re-open the same render once as a
+// finite stream at the last audible position. Never restart at zero.
+let stalledPlayback: ReturnType<typeof setTimeout> | undefined;
+function watchInterruptedStream() {
+  const current = loaded;
+  const source = current?.cloudSource;
+  const at = mediaCursor();
+  if (!source?.growing || !source.seekPreparation || !sessionFlac.test(source.url) || at <= 0 ||
+      !audio.getAttribute('src')?.split('?')[0].endsWith('.flac') || audio.seeking || audio.paused) return;
+  clearTimeout(stalledPlayback);
+  stalledPlayback = setTimeout(() => {
+    if (loaded !== current || !intendedPlaying || !get().loading || audio.paused || audio.seeking ||
+        audio.ended || Math.abs(mediaCursor() - at) > 100 || (!navigator.onLine && !listeningCopy?.readyUrl)) return;
+    trace?.('stalled', at);
+    void resolveAndPlay(get().index, { resumeAt: at, autoplay: true, remote: !!remoteTarget, resumeCloud: source });
+  }, 1800);
+}
+
 function wire(el: HTMLAudioElement) {
   if (trace) {
     for (const event of ['loadstart', 'playing', 'pause', 'waiting', 'stalled', 'timeupdate',
@@ -480,10 +529,12 @@ function wire(el: HTMLAudioElement) {
     if (loaded?.cloudSource) set({ duration: loaded.cloudSource.durationMs });
     else if (Number.isFinite(audio.duration)) set({ duration: audio.duration * 1000 });
   });
-  on('play', () => { if (!androidClient) set({ playing: !audio.paused }); });
+  on('play', () => { if (!androidClient) set({ playing: audible() }); });
   on('volumechange', () => { if (loaded?.awaitingVolume) recordOutput(); });
   on('pause', () => {
     if (audio.paused) {
+      clearTimeout(stalledPlayback);
+      if (!audio.ended) listeningCopy?.setPaused(true, mediaCursor());
       if (loaded) loaded.awaitingVolume = false;
       saveCursor(true);
       set({ playing: false, loading: false });
@@ -491,10 +542,15 @@ function wire(el: HTMLAudioElement) {
   });
   on('waiting', () => {
     if (loaded) loaded.awaitingVolume = false;
-    if (!audio.paused) set({ loading: true });
+    if (!audio.paused) {
+      set({ loading: true });
+      watchInterruptedStream();
+    }
   });
   on('playing', () => {
     if (audio.paused) return;
+    clearTimeout(stalledPlayback);
+    listeningCopy?.setPaused(false, mediaCursor());
     set({ loading: false, playing: !pausing });
     const t = currentTrack();
     recordOutput();
@@ -637,6 +693,7 @@ async function resolveAndPlay(
   if (!track) return;
   // An explicit shelf selection plays the exact saved rendition.
   const mining = !opts.offlineEntry && !opts.forceOriginal && miningSelected();
+  clearTimeout(stalledPlayback);
   loadController?.abort();
   if (!mining && Date.now() < retryNotBefore && !opts.offlineEntry && !(hasOfflineAudio() && !navigator.onLine && !opts.remote && !opts.bypassOffline)) {
     unload();
@@ -656,21 +713,28 @@ async function resolveAndPlay(
   // 上一首先淡出，和取地址同时进行；淡完再换源
   pausing = false;
   if (!audio.paused) set({ playing: false });
-  if (loaded?.mining && (!mining || loaded.id !== track.id)) releaseCloudSource();
+  const leavingCloud = (loaded?.mining || pendingLoad?.mining) && (!mining || (loaded ?? pendingLoad)?.id !== track.id);
+  const drainCloud = leavingCloud && !!listeningCopy && !listeningCopy.readyUrl && !audio.paused;
+  if (leavingCloud && !drainCloud) releaseCloudSource();
+  const previousOutput = opts.resumeCloud && opts.resumeCloud.url === loaded?.cloudSource?.url ? loaded.outputRecorded : undefined;
   const clearSource = mining || loaded?.mining || pendingLoad?.mining;
   pendingLoad = { id: track.id, position: Math.max(0, opts.resumeAt ?? opts.startAt ?? 0), mining, remote: !!opts.remote };
   loaded = null;
-  let silenced: Promise<void> | undefined;
-  if (clearSource) {
-    // Stop the previous asset before reporting the newly selected cloud quality.
-    ++fadeId;
+  const replace = () => {
+    if (token !== loadToken) return;
     audio.pause();
-    if (audio.getAttribute('src')) {
+    if (drainCloud) releaseCloudSource();
+    if (clearSource && audio.getAttribute('src')) {
       audio.removeAttribute('src');
       audio.load();
     }
+  };
+  let silenced: Promise<void> | undefined;
+  if (!audio.paused && !audio.ended && !audio.error && (audio.readyState == null || audio.readyState >= 2) && gain > 0) {
+    silenced = fadeTo(0, FADE_OUT_MS).then(replace);
   } else {
-    silenced = fadeTo(0, FADE_OUT_MS).then(() => { if (token === loadToken) audio.pause(); });
+    ++fadeId;
+    replace();
   }
   if (fresh) {
     if (!opts.remote) writeJSON(cursorKey, { id: track.id, ms: pendingLoad.position });
@@ -692,6 +756,9 @@ async function resolveAndPlay(
   try {
     // Coalesce same-tick changes before starting either request.
     await Promise.resolve();
+    // A new cloud ticket retires the old stream. Give its audible tail time
+    // to finish before aborting a transfer the decoder is still reading.
+    if (drainCloud) await silenced;
     if (token !== loadToken || signal.aborted) return;
     const requestedQuality = opts.offlineEntry?.quality ?? getSettings().quality;
     const allowOffline = !opts.remote && !opts.bypassOffline && stableSourceTrackId !== track.id;
@@ -704,7 +771,7 @@ async function resolveAndPlay(
       else loadLyric(track.id, token, signal);
     }
     let playback: PlaybackLoad;
-    if (mining && navigator.onLine) {
+    if (mining && (navigator.onLine || (listeningCopy?.readyUrl && opts.resumeCloud?.url === listeningCopy.path))) {
       const cloud = opts.resumeCloud?.trackId === track.id ? opts.resumeCloud :
         await miningPlayback(track.id, true, signal, unblockMode);
       playback = { source: cloud, local: cloud.local };
@@ -715,13 +782,16 @@ async function resolveAndPlay(
     const { source: src, local, cache } = playback;
     if (token !== loadToken) return;
     if (!src.url) throw new ApiError('没有可用的播放地址', 0, 0);
+    if (mining && !local) prepareCopy(src as CloudPlayback);
+    else discardCopy();
     await silenced;
     if (token !== loadToken || !pendingLoad) return;
     if (!mining && pendingLoad.position > 0 && audio.readyState !== undefined) {
       await waitForMedia(audio, src.url, signal, true);
       if (signal.aborted || token !== loadToken || !pendingLoad) return;
     }
-    const cold = mining && 'growing' in src && src.growing === true && sessionFlac.test(src.url);
+    const temporary = opts.resumeCloud && listeningCopy?.path === src.url ? listeningCopy.readyUrl : undefined;
+    const cold = !temporary && mining && 'growing' in src && src.growing === true && sessionFlac.test(src.url);
     const iosSession = mining && sessionFlac.test(src.url) && isIOS();
     const needsResume = pendingLoad.position > 0;
     let mediaUrl = '';
@@ -743,7 +813,7 @@ async function resolveAndPlay(
           // iOS probes bytes 0-1 and needs a numeric total. The WAV view
           // already has a final length while the FLAC is still growing.
           const indexed = sessionFlac.test(src.url) && (target > 0 || (cold && (iosSession || legacyHarmonyTransport())));
-          const url = indexed ? seekableUrl(src) : src.url;
+          const url = temporary ?? (indexed ? seekableUrl(src) : listeningCopy?.mediaUrl ?? src.url);
           const preload = async () => {
             if (url !== mediaUrl) {
               try {
@@ -751,14 +821,14 @@ async function resolveAndPlay(
                 await waitForMedia(audio, url, seeking, iosSession || (indexed && target > 0));
                 mediaUrl = url;
               } catch (error) {
-                if (!iosSession || seeking.aborted) throw error;
+                if (!iosSession || seeking.aborted || temporary) throw error;
                 // Try the other finite view of this exact authorized render once.
                 const alternate = url.endsWith('.wav') ? src.url + '?indexed=1' : src.url.replace(/\.flac$/, '.wav');
                 await waitForMedia(audio, alternate, seeking, true);
                 mediaUrl = alternate;
               }
             }
-            if (client === 'windows' && target === 0 && intendedPlaying && sessionFlac.test(src.url)) {
+            if (!temporary && client === 'windows' && target === 0 && intendedPlaying && sessionFlac.test(src.url)) {
               await bufferWindowsMining(audio, seeking, bufferDeadline);
             }
           };
@@ -783,7 +853,8 @@ async function resolveAndPlay(
     const at = pendingLoad.position;
     pendingLoad = null;
     loaded = { id: track.id, cursor: at, mining: mining || local?.rendition === 'mining', cloudSource: mining && !local ? src as Awaited<ReturnType<typeof music.miningSource>> : undefined, publicMining: mining && src.audience === 'public', quality: requestedQuality, expiresAt: local ? Infinity : expiryOf(src), local,
-      cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
+      outputRecorded: previousOutput, cache: cache ? { quality: requestedQuality, source: cache, mode: unblockMode } : undefined };
+    listeningCopy?.setPaused(!intendedPlaying, at);
     if (!mining && (!needsResume || audio.readyState === undefined)) audio.src = src.url;
     if (mining) set({ duration: local?.durationMs ?? src.durationMs!, mining: 'ready', activeMiningEq: true });
     if (local?.rendition === 'mining') set({ duration: local.durationMs, mining: 'ready', activeMiningEq: true });
@@ -982,8 +1053,13 @@ export function toggle() {
   }
   if (audible()) { intendedPlaying = false; return softPause(); }
   intendedPlaying = true;
+  // A finished listening copy outlives the transfer URL, not the selection
+  // or grant. Resume at the decoder's actual pause point (after fade-out).
+  if (audio.paused && loaded.cloudSource && listeningCopy?.readyUrl && audio.getAttribute('src') !== listeningCopy.readyUrl) {
+    return void resolveAndPlay(s.index, { resumeAt: audioTime(), resumeCloud: loaded.cloudSource, remote: !!remoteTarget });
+  }
   // 暂停太久地址可能过期，先续签
-  if (expiringSoon()) {
+  if (expiringSoon() && !listeningCopy?.readyUrl) {
     const position = audioTime();
     return void resolveAndPlay(s.index, { resumeAt: position, autoplay: true, remote: !!remoteTarget });
   }
@@ -1001,6 +1077,10 @@ export function next(auto = false) {
   if (auto && !canAutoAdvance()) return;
   trace?.(auto ? 'natural-next' : 'next');
   if (auto && mode === 'order' && index === queue.length - 1) {
+    if (listeningCopy && loaded) {
+      releaseCloudSource();
+      loaded.expiresAt = 0;
+    }
     set({ playing: false });
     emit('playback');
     writeJSON(cursorKey, {});
@@ -1121,7 +1201,8 @@ export function applyRemote(r: { queue: Track[]; index: number; positionMs: numb
     set({ position: r.positionMs });
   }
   if (r.playing && !audible()) {
-    if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true, remote: true });
+    if (expiringSoon()) void resolveAndPlay(r.index, { resumeAt: r.positionMs, autoplay: true, remote: true,
+      resumeCloud: listeningCopy?.readyUrl ? loaded.cloudSource : undefined });
     else void softPlay().catch(() => toast('浏览器拦下了自动播放，点一下播放键跟上大家。'));
   } else if (!r.playing) softPause();
 }
@@ -1158,6 +1239,7 @@ export function cycleMode() {
 }
 
 function unload(keepSourceChoice = false) {
+  clearTimeout(stalledPlayback);
   releaseCloudSource();
   loadToken += 1;
   pendingLoad = null;

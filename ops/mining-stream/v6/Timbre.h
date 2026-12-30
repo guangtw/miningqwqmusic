@@ -64,7 +64,9 @@ class Timbre {
         for (int j = 0; j < Bins; j++) {
             float tone = dot(delta, c.correct[j]) - offset;
             float contrast = std::clamp(c.pool[j].get(z.lead) * voice, -1.45f, 1.64f);
-            float gain = dbAmp(tone + contrast);
+            // Apply the listening contour after matching the source timbre,
+            // before linked envelope compensation and true-peak protection.
+            float gain = dbAmp(tone + contrast + c.pool[j].get(z.finish));
             Complex l = (z.m[j] + z.s[j]) * gain, r = (z.m[j] - z.s[j]) * gain;
             spectrum[j] = {l.real() - r.imag(), l.imag() + r.real()};
             if (j > 0 && j < N / 2)

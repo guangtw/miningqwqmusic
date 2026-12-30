@@ -78,6 +78,7 @@ async function session(request: Request) {
 type Ticket = { owner: string; player: string; version: number; until: number; key: string; id: string; mode: PlayUnblockMode; demand: MiningPlaybackDemand;
   recording?: Pick<PlaySource, "resolvedVia" | "catalogFileMatch">;
   warmedNext?: boolean;
+  cacheWriters?: number;
   seekWindow?: SeekWindow; cacheApproved?: boolean; cacheRequestedUntil?: number; retired?: boolean; controller: AbortController; job?: Job; prepared: Promise<Job>; waiters: number };
 // Retain the decoded source only for this authorized job. Each seek reads the same
 // resampled frames as normal playback, including codec delay and gapless trimming.
@@ -155,8 +156,16 @@ function drop(ticket: Ticket) {
   if (!job.tickets.size && job.cacheUntil <= Date.now()) dispose(job);
 }
 function retire(ticket: Ticket) {
+  if (ticket.retired) return;
   if (ticket.cacheRequestedUntil && ticket.cacheRequestedUntil > Date.now()) {
     // A confirmed audible version may still be filling the listener's cache after a track change.
+    // A burst of skips must not leave a queue of full-song renders. Keep
+    // only the newest unfinished cache writer for this player. Other players
+    // sharing its job and already issued download URLs retain their leases.
+    for (const old of pool.tickets.values()) {
+      if (old !== ticket && old.retired && old.owner === ticket.owner && old.player === ticket.player &&
+          old.job && !old.job.done) drop(old);
+    }
     ticket.retired = true;
     if (ticket.job) detachWindow(ticket.job, ticket);
     ticket.until = Math.min(ticket.until, ticket.cacheRequestedUntil);
@@ -268,7 +277,7 @@ function seekWindow(job: Job, ticket: Ticket, frame: number) {
     await renderSeekPcm(seekInput, job.frames - start, signal,
       rendered => pool.scheduler.acquire(() => {
         let cursor = frame / RATE;
-        for (const t of job.tickets) if (t.seekWindow === window && t.demand.startedAt)
+        for (const t of job.tickets) if (t.seekWindow === window && !t.demand.paused && t.demand.startedAt)
           cursor = Math.max(cursor, (Date.now() - t.demand.startedAt) / 1000);
         return renderPriority(rendered + start, cursor);
       }, signal),
@@ -334,12 +343,15 @@ async function render(job: Job, url: string, maxBytes: number, reusedSource: boo
       await once(job.events, "progress", { signal });
     }
     const lead = () => {
-      let cursor = 0;
+      let cursor = -1;
       const now = Date.now();
       for (const listener of job.tickets) {
-        if (!listener.retired && !listener.seekWindow && listener.demand.startedAt) cursor = Math.max(cursor, (now - listener.demand.startedAt) / 1000);
+        if (!listener.retired && !listener.demand.paused && !listener.seekWindow)
+          cursor = Math.max(cursor, listener.demand.startedAt ? (now - listener.demand.startedAt) / 1000 : 0);
       }
-      return renderPriority(rendered, cursor);
+      // Paused playback, a completed seek handoff and offline writers can
+      // finish with spare capacity, behind every active playback window.
+      return cursor < 0 ? 26 : renderPriority(rendered, cursor);
     };
     return pool.scheduler.acquire(lead, signal);
   }, async bytes => {
@@ -462,7 +474,8 @@ export async function prepareSessionMining(request: Request, id: string, mode: P
     while (job.written <= job.audioStart) await once(job.events, "progress", { signal });
     job.lastUsed = Date.now();
     return { trackId: id, eq: true, audience: "playback-authorized", preview: false, frames: job.frames,
-      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, seekPreparation: true,
+      sampleRate: 48000, durationMs: job.frames / 48, growing: !job.done, seekPreparation: true, transientBuffer: true,
+      ...(Number.isFinite(grant.until) && { playbackUntil: grant.until }),
       bufferPreparation: !job.done && !job.buffer.ready(job.frames, Date.now()), renderVersion: "mining-session-flac-v1",
       ...current.recording,
       expiresAt: new Date(current.until).toISOString(), url: "/api/music/track/" + id + "/mining/session-" + current.key + ".flac" };
@@ -576,9 +589,11 @@ export async function openSessionMining(request: Request, id: string, key: strin
       while (!job.done) await once(job.events, "progress", { signal });
       return job.written;
     },
-    async waitForPrefix(bytes: number) {
-      while (!job.done && job.written < bytes) await once(job.events, "progress", { signal });
-      return job.done ? job.written : undefined;
+    async waitForRange(first: number, last: number) {
+      // Coalesce reads at the live edge, without holding a reconnect for EOF.
+      const target = Math.min(last + 1, first + 128 * 1024);
+      while (!job.done && job.written < target) await once(job.events, "progress", { signal });
+      return { bytes: job.written, done: job.done };
     },
     deadline: () => Math.min(grant.until, ticket.until), retentionSignal: ticket.controller.signal,
     file: {
@@ -620,6 +635,15 @@ export async function openSessionMining(request: Request, id: string, key: strin
     } };
 }
 
+export async function updateMiningPlayback(request: Request, id: string, key: string, paused: boolean, position: number) {
+  const ticket = pool.tickets.get(key);
+  if (!ticket?.job || ticket.id !== id || !Number.isSafeInteger(position) || position < 0 || position > ticket.job.frames / 48) return;
+  const grant = await session(request);
+  if (ticket.owner !== grant.owner || ticket.version !== grant.version || ticket.retired || ticket.until <= Date.now() ||
+      ticket.controller.signal.aborted || ticket.job.done) return;
+  ticket.demand.update(position, paused, Date.now());
+}
+
 export async function releaseSessionMining(request: Request, id: string, key: string) {
   const ticket = pool.tickets.get(key);
   if (ticket?.id === id && (await session(request)).owner === ticket.owner) retire(ticket);
@@ -634,16 +658,28 @@ export async function miningCacheManifest(request: Request, id: string, key: str
       ticket.until <= Date.now()) throw unavailable();
   const job = ticket.job;
   const signal = AbortSignal.any([request.signal, ticket.controller.signal, job.controller.signal, AbortSignal.timeout(120000)]);
-  ticket.cacheRequestedUntil ??= Math.min(ticket.until, Date.now() + 120000);
   if (!ticket.cacheApproved) {
     const source = await runMusicRequest(new Request(request.url, { signal }), () =>
       getPlaySource(id, { level: "hires", unblockMode: ticket.mode, forOffline: true }), ticket.owner.slice(0, 16));
     const offline = source.offline;
     if (source.trackId !== id || source.access !== "free" || source.preview !== false || source.restrictionReason ||
         !offline || !officialAudioHttpsUrl(offline.url)) throw unavailable();
-    while (!job.done) await once(job.events, "progress", { signal });
-    if (job.inputMd5 !== offline.md5 || job.written > 256 * 1024 ** 2) throw unavailable();
-    ticket.cacheApproved = true;
+    // Rejected/offline-ineligible lookups must not keep a skipped render
+    // competing with the next song. Retain only a live, eligible writer.
+    signal.throwIfAborted();
+    ticket.cacheRequestedUntil ??= Math.min(ticket.until, Date.now() + 120000);
+    ticket.cacheWriters = (ticket.cacheWriters ?? 0) + 1;
+    try {
+      while (!job.done) await once(job.events, "progress", { signal });
+      signal.throwIfAborted();
+      if (job.inputMd5 !== offline.md5 || job.written > 256 * 1024 ** 2) throw unavailable();
+      ticket.cacheApproved = true;
+    } finally {
+      if (!--ticket.cacheWriters && !ticket.cacheApproved) {
+        ticket.cacheRequestedUntil = undefined;
+        if (ticket.retired) drop(ticket);
+      }
+    }
   }
   signal.throwIfAborted();
   if (ticket.until <= Date.now()) throw unavailable();

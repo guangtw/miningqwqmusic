@@ -3,13 +3,16 @@ import { openSessionMining, prepareSessionMining, releaseSessionMining } from '@
 import type { DecodedSpool } from '@/src/lib/music/mining-stream';
 
 const frames = 180 * 48000;
-const { starts, ends } = vi.hoisted(() => ({ starts: [] as number[], ends: [] as number[] }));
+const { starts, ends, historyFrames } = vi.hoisted(() => ({
+  starts: [] as number[], ends: [] as number[], historyFrames: vi.fn<() => number>(),
+}));
 vi.mock('@/src/lib/music/service', () => ({ getPlaySource: async (trackId: string) => ({
   trackId, url: 'https://fixture.music.126.net/cold', preview: false, durationMs: 180000,
   resolvedVia: 'primary', access: 'free'
 }) }));
 vi.mock('@/src/lib/music/mining-stream', async original => ({
   ...await original<typeof import('@/src/lib/music/mining-stream')>(),
+  get seekHistoryFrames() { return historyFrames(); },
   renderStream: async (_: Response, total: number, signal: AbortSignal, append: (b: Buffer) => Promise<void>,
     _acquire: unknown, save: (b: Buffer) => Promise<void>, source: DecodedSpool) => {
     // Each second carries its own marker. Deliberately hold the canonical render
@@ -37,7 +40,8 @@ vi.mock('@/src/lib/music/mining-stream', async original => ({
 }));
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); starts.length = ends.length = 0; });
 
-it('serves a cold deep range using the target neighborhood while the continuous render is stopped', async () => {
+it.each([24, 8])('serves a cold deep range with %i s of history while the continuous render is stopped', async history => {
+  historyFrames.mockReturnValue(history * 48000);
   vi.stubEnv('ACCOUNT_SERVICE_BASE_URL', 'https://accounts.invalid');
   vi.stubGlobal('fetch', async () => Response.json({ code: 0, data: {
     playbackAuthorization: { enabled: true, status: 'active', version: 1 }
@@ -66,9 +70,12 @@ it('serves a cold deep range using the target neighborhood while the continuous 
         expect((await wave.file.read(bytes, 0, 36, 44 + later * 288000)).bytesRead).toBe(36);
         expect(bytes).toEqual(Buffer.alloc(36, later));
       } finally { await wave.release(); }
-      const origin = starts.at(-1)! / 48000;
-      expect(origin).toBeGreaterThan(second - 34);
-      expect(origin).toBeLessThan(second - 24);
+      // First playable window begins four seconds before the requested time.
+      const first = (second - 4) * 48000;
+      const origin = starts.at(-1)!;
+      expect(origin % 211200).toBe(0);
+      expect(first - origin).toBeGreaterThanOrEqual(history * 48000);
+      expect(first - origin).toBeLessThan(history * 48000 + 211200);
     }
     expect(starts).toHaveLength(2);
   } finally { await releaseSessionMining(req, '77001', key); }

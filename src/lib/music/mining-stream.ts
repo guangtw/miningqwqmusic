@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { addAbortSignal, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -9,6 +9,17 @@ const ffmpeg = process.env.MINING_FFMPEG || (existsSync("/usr/local/libexec/mini
   ? "/usr/local/libexec/mining-cloud/ffmpeg" : "ffmpeg");
 const dir = path.resolve("ops/mining-stream");
 const MAX_INPUT = 256 * 1024 ** 2;
+
+// Only the native build that compared a partial render with the full PCM
+// can opt in to a shorter history. Older and public builds retain 24 s.
+function readSeekHistory() {
+  try {
+    const proof = readFileSync(path.join(dir, "seek-history.bin"));
+    if (proof.length === 4 && proof.readUInt32LE() === 8 * 48000) return 8 * 48000;
+  } catch { /* No verified history for this build. */ }
+  return 24 * 48000;
+}
+export const seekHistoryFrames = readSeekHistory();
 
 export function streamGeometry(durationMs: number) {
   if (!Number.isFinite(durationMs) || durationMs < 1000 || durationMs > 1199_000) throw Error("Invalid recording duration");

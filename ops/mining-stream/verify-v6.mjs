@@ -3,6 +3,28 @@
 const rate = 48000;
 const tone = i => Math.sin(2 * Math.PI * 1000 * i / rate);
 
+// Compare the exact PCM delivered after a seek with uninterrupted playback.
+// Start on the same 211200-frame boundary used by the session spool.
+export function verifyV6Seek(render) {
+  const origin = 211200, history = 8 * rate, keep = 2 * rate + 37;
+  const input = Buffer.alloc((origin + history + keep) * 8);
+  let random = 71;
+  for (let i = 0; i < input.length / 8; i++) {
+    random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+    const phase = Math.min(1, (i % 19997) / 6329);
+    const kick = .39 * (1 - Math.cos(2 * Math.PI * phase)) * Math.sin(.008 * i);
+    const mid = .14 * tone(i) + kick;
+    const side = .12 * (random / 2 ** 32 - .5);
+    input.writeFloatLE(mid + side, 8 * i);
+    input.writeFloatLE(mid - side, 8 * i + 4);
+  }
+  const full = render(input), partial = render(input.subarray(origin * 8));
+  const tail = full.subarray((origin + history) * 6);
+  if (tail.length !== keep * 6 || !tail.some(value => value) ||
+      !tail.equals(partial.subarray(history * 6))) throw Error('Mining seek differs from continuous PCM');
+  return history;
+}
+
 export function verifyV6Continuity(render) {
   // A single limit at one input level misses both over-compensation on
   // quiet songs and repeated limiting on loud masters. Keep separate gates.

@@ -12,7 +12,7 @@ import { miningSessionCookie, miningSessionOwner, moveSessionSource, recentSessi
 import { runMusicRequest } from "./request-context";
 import { getPlaySource } from "./service";
 import { resumableRecording } from "./mining-transfer";
-import { renderStream, renderSeekPcm, streamGeometry, seekableWave, waveHeader } from "./mining-stream";
+import { renderStream, renderSeekPcm, streamGeometry, seekableWave, waveHeader, seekHistoryFrames } from "./mining-stream";
 import { MiningGains } from "./mining-gains";
 import { MiningBuffer, MiningPlaybackDemand, MiningScheduler, renderPriority } from "./mining-scheduler";
 
@@ -90,7 +90,9 @@ const RATE = 48000;
 // Preserve existing seek boundaries. Both the v6 analysis hop (480 frames)
 // and the previous EQ / contrast clocks (1056, 128, 256) divide PHASE.
 const PHASE = 211200;
-const PREROLL = 24 * RATE;
+// Keep nearby seeks on the existing stream. Shorter worker history must
+// not create extra renderers for jumps the main decoder can cover.
+const SEEK_DISTANCE = 24 * RATE;
 
 class Job {
   readonly controller = new AbortController();
@@ -251,13 +253,13 @@ function seekWindow(job: Job, ticket: Ticket, frame: number) {
     }
     return shared;
   }
-  if (!job.decodedFile || first < Math.floor(job.pcmBytes / 6) + PREROLL) return;
+  if (!job.decodedFile || first < Math.floor(job.pcmBytes / 6) + SEEK_DISTANCE) return;
   if (job.seekWindows.size >= 3) return;
   const window: SeekWindow = { first, last: first, prefetchUntil, reserved: 0, readers: 0, controller: new AbortController() };
   job.seekWindows.add(window);
   ticket.seekWindow = window;
   const signal = AbortSignal.any([job.controller.signal, window.controller.signal]);
-  const start = Math.max(0, Math.floor((first - PREROLL) / PHASE) * PHASE);
+  const start = Math.max(0, Math.floor((first - seekHistoryFrames) / PHASE) * PHASE);
   const bytes = (job.frames - first) * 6;
   void (async () => {
     const file = await reserve(job, bytes, true);
@@ -603,7 +605,7 @@ export async function openSessionMining(request: Request, id: string, key: strin
           if (wave && length > 1024) {
             ticket.demand.openRange(position, Date.now());
             const at = Math.floor((position - 44) / 6);
-            if (!job.done && at > job.pcmBytes / 6 + PREROLL + 5 * RATE &&
+            if (!job.done && at > job.pcmBytes / 6 + SEEK_DISTANCE + 5 * RATE &&
                 !(ticket.seekWindow && job.seekWindows.has(ticket.seekWindow) &&
                   at >= ticket.seekWindow.first && at <= ticket.seekWindow.last + 5 * RATE))
               seekWindow(job, ticket, Math.min(job.frames, at + RATE));

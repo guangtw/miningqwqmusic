@@ -52,7 +52,8 @@ afterEach(() => {
 });
 
 describe('MiningOffline v1', () => {
-  it.each(['mining.completed-cache.v1', 'mining.completed-cache.inear-v1', 'mining.completed-cache.inear-v3'])(
+  it.each(['mining.completed-cache.v1', 'mining.completed-cache.inear-v1', 'mining.completed-cache.inear-v3',
+    'mining.completed-cache.inear-v6.1', 'mining.completed-cache.inear-v6.2'])(
     'ignores pre-upgrade mix %s even when its source is still current', async key => {
       const calls = install(() => caps);
       localStorage.setItem(key, JSON.stringify([{ id: row.id, track: track.id, input: source.offline!.md5,

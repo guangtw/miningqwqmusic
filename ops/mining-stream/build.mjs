@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyV6Continuity } from './verify-v6.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const weights = path.join(dir, 'kernels.bin');
@@ -32,6 +33,10 @@ if (process.argv.length === 3 && process.argv[2] === '--v6') {
   let peak = 0;
   for (let i = 0; i < output.length; i += 3) peak = Math.max(peak, Math.abs(output.readIntLE(i, 3)) / 8388608);
   if (peak < 0.5 || peak > 0.90) throw Error('Unexpected Mining v6 output level');
+  const continuity = verifyV6Continuity(signal => execFileSync(stage, [weights, String(signal.length / 8)], {
+    input: signal, maxBuffer: signal.length, timeout: 15000,
+  }));
+  console.log('MINING_V6_CONTINUITY_VERIFIED', JSON.stringify(continuity));
   console.log('MINING_V6_VERIFIED', expected, frames, peak);
 } else if (process.argv.length === 2) {
   // Preserve the independently buildable public renderer for local development.

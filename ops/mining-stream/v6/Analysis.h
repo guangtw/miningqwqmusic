@@ -7,7 +7,7 @@ using Transform = mining::Radix2<N>;
 using Spectrum = std::array<std::complex<double>, N>;
 struct Spectra {
     std::array<Complex, Bins> m, s;
-    Band lead, finish, front, sendM, sendS, fundamental, vocal;
+    Band lead;
 };
 
 struct Frame {

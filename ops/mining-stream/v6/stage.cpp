@@ -1,6 +1,7 @@
 // 48 kHz stereo f32le in, exact-length s24le out. No per-track state survives.
 // The output time origin is the same as the input, including for short files.
 #include "Timbre.h"
+#include "Temporal.h"
 #include "Balance.h"
 #include "PeakGuard.h"
 #include "GainMeter.h"
@@ -104,6 +105,8 @@ class Renderer {
     Analysis analysis;
     History<Spectra> spectra;
     Contours contours;
+    std::unique_ptr<Temporal> temporal;
+    std::unique_ptr<Direction> direction;
     Timbre timbre;
     Balance balance;
     Output out;
@@ -115,6 +118,10 @@ class Renderer {
           lookahead(net.future + Contours::delay + c.window + c.taper + 3), analysis(net, c, fft),
           spectra(lookahead + 1, length + 3), contours(c, length + 3), timbre(c, length + 3, fft),
           balance(c, length, lookahead), out(c.headroom) {
+        if (c.mixer.enabled) {
+            temporal = std::make_unique<Temporal>(source, c, length + 3);
+            direction = std::make_unique<Direction>(source);
+        }
         source.end();
     }
 
@@ -142,14 +149,18 @@ class Renderer {
             auto& z = spectra[i];
             timbre.measure(i, z, false);
             contours.apply(i, z);
+            if (direction)
+                direction->estimate(contours.raw(i), z);
             timbre.measure(i, z, true);
         }
+        if (temporal)
+            temporal->advance(i, spectra);
         i -= c.window;
         if (i >= 0 && i < length + 3)
             timbre.update(i);
         i -= c.taper;
         if (i >= 0 && i < length + 3) {
-            const auto& buf = timbre.synthesize(i, spectra[i]);
+            const auto& buf = timbre.synthesize(i, spectra);
             if (i >= 3)
                 balance.wet(i - 3, buf, count(i - 3));
         }

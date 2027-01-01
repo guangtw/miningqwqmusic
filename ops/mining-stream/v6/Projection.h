@@ -2,10 +2,46 @@
 #include "Contours.h"
 
 namespace local6 {
+inline void mixBands(const NeuralMix& mixer, const Frame& x, const Band& horizon, Spectra& z) {
+    const float total = sum(x.total);
+    const float floor = total / Bands * .0007f + 1.e-5f;
+    const float vocal = dot(x.v, x.pm) / (total + 1.e-7f);
+    const float low = std::accumulate(x.total.begin(), x.total.begin() + 13, 0.f) / (total + 1.e-7f);
+    z.patch.fill(0);
+    for (int k = 0; k < Bands; ++k) {
+        const float local = x.total[k], now = x.m[k] + x.s[k];
+        const float share = x.ps[k] / (local + 1.e-7f);
+        const float position = 2.f * k / (Bands - 1) - 1.f;
+        const float diff = x.diff[k];
+        const Row<12> a{x.v[k], vocal, share, diff, x.width, local / (local + total / Bands + 1.e-7f),
+                        low, (local - horizon[k]) / (local + horizon[k] + floor),
+                        (now - local) / (now + local + floor), position, sq(position),
+                        4.f * diff * share * (1.f - share)};
+        const auto gain = mixer.predict(a);
+        const float gate = diff * ramp(share, .002f, .065f) * (1.f - ramp(share, .66f, .98f));
+        // Preserve the association of energy with voice and direction
+        // when reducing 98 bands to fourteen time-series inputs.
+        auto out = z.patch.data() + (k / 7) * 16;
+        for (float item : a)
+            *out++ += item;
+        for (int j : {0, 2, 3, 8})
+            *out++ += a[j] * a[5];
+        z.voiceDelta[k] = a[0] - vocal;
+        z.sideDelta[k] = share - .26f;
+        z.mixGate[k] = gate;
+        z.mixMid[k] = gain[0];
+        z.mixSide[k] = gain[1];
+    }
+    for (float& value : z.patch)
+        value /= 7.f;
+}
+
 inline void Contours::apply(int t, Spectra& z) {
     const auto& x = f[t];
     const auto& axis = c.axis;
     auto horizon = f.average(t, 24, &Frame::total);
+    if (c.mixer.enabled)
+        mixBands(c.mixer, x, horizon, z);
     auto possible = f.average(t, 4, &Frame::potential);
     auto pin = f.average(t, 4, &Frame::near);
     auto age = f.average(t, 23, &Frame::trace);

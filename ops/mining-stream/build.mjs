@@ -13,7 +13,7 @@ const compile = (...flags) => execFileSync('g++', ['-std=c++17', '-O3', ...flags
 
 if (process.argv.length === 3 && process.argv[2] === '--v6') {
   // Private, versioned research model. Never fetch or publish it with the public source package.
-  const expected = '9c2e0cc86525276364ed3e548b479e628a45ec6080d956ec317ae40a02c87540';
+  const expected = 'cd3784c39aaacac406c516fd5a8d8b42a5e9b8562824ba93e6246e7b82e55bc0';
   const model = readFileSync('/usr/local/libexec/mining-cloud/v6/' + expected + '.bin');
   if (sha(model) !== expected) throw Error('Unexpected Mining v6 model');
   writeFileSync(weights, model, { mode: 0o600, flag: 'wx' });

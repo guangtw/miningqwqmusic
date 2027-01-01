@@ -121,6 +121,54 @@ struct Policy {
     }
 };
 
+// Per-band residual. Both layers and their biases are fitted to paired
+// waveforms. The side channel shares the main gain plus a gated difference.
+struct NeuralMix {
+    bool enabled = false;
+    std::array<Row<12>, 24> input;
+    Row<24> bias;
+    std::array<Row<24>, 2> output;
+    Row<2> offset;
+    Row<3> reserve{};
+    Row<1> responseBias;
+    std::array<Row<12>, 24> focusInput;
+    std::array<Row<24>, 24> focusLayer;
+    Row<24> focusBias, focusBias2, focusOutput;
+    void read(Weights& w) {
+        w.tag("MQMIX004");
+        load(w, input);
+        load(w, bias);
+        load(w, output);
+        load(w, offset);
+        load(w, reserve);
+        load(w, focusInput);
+        load(w, focusBias);
+        load(w, focusLayer);
+        load(w, focusBias2);
+        load(w, focusOutput);
+        load(w, responseBias);
+        require(reserve[0] >= 1.f && reserve[0] <= 6.f && reserve[1] >= 0.f && reserve[1] <= 1.2f &&
+                std::abs(reserve[2]) <= 1.f);
+        enabled = true;
+    }
+    float follow(Row<12> x) const {
+        for (float& v : x)
+            v = std::clamp(v, -2.5f, 2.5f);
+        Row<24> a, b;
+        for (size_t i = 0; i < a.size(); ++i)
+            a[i] = silu(dot(focusInput[i], x) + focusBias[i]);
+        for (size_t i = 0; i < b.size(); ++i)
+            b[i] = silu(dot(focusLayer[i], a) + focusBias2[i]);
+        return 1.05f * std::tanh(dot(focusOutput, b) + responseBias[0]);
+    }
+    Row<2> predict(const Row<12>& x) const {
+        Row<24> hidden;
+        for (size_t k = 0; k < hidden.size(); ++k)
+            hidden[k] = silu(dot(input[k], x) + bias[k]);
+        return {dot(output[0], hidden) + offset[0], dot(output[1], hidden) + offset[1]};
+    }
+};
+
 struct Profile {
     int axisWindow, leadAttack, leadHold, window, taper;
     Controls coefficients;
@@ -154,6 +202,7 @@ struct Profile {
     std::array<Band, Bands> spread, local, broad;
     Band region, contrast;
     bool adapted = false;
+    NeuralMix mixer;
     Band support{};
     std::array<Band, 4> slopes{};
     std::array<Tone, Bands> tone;
@@ -219,6 +268,8 @@ struct Profile {
                 for (float dv : row)
                     require(std::abs(dv) <= .540001f);
         }
+        if (version == 8)
+            mixer.read(w);
         for (int k = 0; k < Bands; k++)
             tone[k].init(hz[k], axis.focus);
         const int lag[] = {1, 2, 4, 6, 8};

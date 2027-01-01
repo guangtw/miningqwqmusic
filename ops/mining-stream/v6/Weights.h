@@ -41,6 +41,8 @@ class Weights {
     int profileVersion() {
         char actual[8];
         read(actual, 8);
+        if (!std::memcmp(actual, "MQCPRO08", 8))
+            return 8;
         if (!std::memcmp(actual, "MQCPRO04", 8))
             return 4;
         if (!std::memcmp(actual, "MQCPRO03", 8))

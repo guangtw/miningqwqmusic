@@ -4,13 +4,28 @@ const rate = 48000;
 const tone = i => Math.sin(2 * Math.PI * 1000 * i / rate);
 
 export function verifyV6Continuity(render) {
+  // A single limit at one input level misses both over-compensation on
+  // quiet songs and repeated limiting on loud masters. Keep separate gates.
+  const normal = measure(render, .18, .55, .72);
+  const light = measure(render, .23, .28, .60);
+  const hot = measure(render, .16, .83, .80);
+  return {
+    swingDb: normal.swingDb, lightDb: light.swingDb, hotDb: hot.swingDb,
+    earlyDb: Math.max(normal.earlyDb, light.earlyDb, hot.earlyDb),
+    middleDb: Math.max(normal.middleDb, light.middleDb, hot.middleDb),
+    lateDb: Math.max(normal.lateDb, light.lateDb, hot.lateDb),
+    endDb: Math.max(normal.endDb, light.endDb, hot.endDb),
+  };
+}
+
+function measure(render, center, bass, limit) {
   const frames = 6 * rate;
   const input = Buffer.alloc(frames * 8);
   // A constant center tone under a 140 ms kick every half second.
   for (let i = 0; i < 5 * rate; i++) {
     const phase = Math.min(1, (i % (rate / 2)) / (rate * .14));
-    const kick = .275 * (1 - Math.cos(2 * Math.PI * phase)) * Math.sin(2 * Math.PI * 60 * i / rate);
-    const value = .18 * tone(i) + kick;
+    const kick = .5 * bass * (1 - Math.cos(2 * Math.PI * phase)) * Math.sin(2 * Math.PI * 60 * i / rate);
+    const value = center * tone(i) + kick;
     input.writeFloatLE(value, i * 8);
     input.writeFloatLE(value, i * 8 + 4);
   }
@@ -43,20 +58,24 @@ export function verifyV6Continuity(render) {
   }
   const min = Math.min(...envelope);
   const swingDb = 20 * Math.log10(Math.max(...envelope) / min);
-  if (min < .06 || swingDb > 1.1) throw Error('Unstable Mining center tone: ' + swingDb + ' dB');
+  if (min < .06 || swingDb > limit) throw Error('Unstable Mining center tone at ' + bass + ': ' + swingDb + ' dB');
   function power(start, end) {
     let sum = 0;
     for (let i = start; i < end; i++) sum += sample(i, 0) ** 2 + sample(i, 1) ** 2;
     return sum / (2 * (end - start));
   }
-  let earlyDb = -160, lateDb = -160;
+  let earlyDb = -160, middleDb = -160, lateDb = -160, endDb = -160;
   for (const stop of [5.25 * rate, 5.75 * rate]) {
     const reference = power(stop - .2 * rate, stop);
     if (reference < 1e-5) throw Error('Missing Mining stereo burst');
     const relative = (from, to) => 10 * Math.log10(power(stop + from * 48, stop + to * 48) / reference);
     earlyDb = Math.max(earlyDb, relative(5, 20));
+    middleDb = Math.max(middleDb, relative(20, 40));
     lateDb = Math.max(lateDb, relative(40, 80));
+    endDb = Math.max(endDb, relative(80, 240));
   }
-  if (earlyDb > -40 || lateDb > -65) throw Error('Unexpected Mining tail: ' + earlyDb + ', ' + lateDb + ' dB');
-  return { swingDb, earlyDb, lateDb };
+  if (earlyDb > -40 || middleDb > -55 || lateDb > -65 || endDb > -65) {
+    throw Error('Unexpected Mining tail: ' + [earlyDb, middleDb, lateDb, endDb].join(', ') + ' dB');
+  }
+  return { swingDb, earlyDb, middleDb, lateDb, endDb };
 }

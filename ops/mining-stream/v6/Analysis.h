@@ -8,6 +8,10 @@ using Spectrum = std::array<std::complex<double>, N>;
 struct Spectra {
     std::array<Complex, Bins> m, s;
     Band lead;
+    Band mixMid, mixSide;
+    Band voiceDelta, sideDelta, mixGate;
+    Row<14 * 16> patch;
+    Band earLevel, earPhase;
 };
 
 struct Frame {

@@ -57,7 +57,21 @@ class Timbre {
 
     // Exactly four windows overlap every output sample, including the first
     // and last. Correct the total spectrum and reconstruct L+iR in one IFFT.
-    const Block& synthesize(int t, const Spectra& z) {
+    const Block& synthesize(int t, const History<Spectra>& frames) {
+        const auto& z = frames[t];
+        Band midGain, sideGain, earLevel, earPhase;
+        if (c.mixer.enabled) {
+            // Control tracks stay inside the existing timbre lookahead.
+            // Do not sum in delayed audio or change the center phase.
+            auto smooth = [](const Band& src, Band& out) {
+                for (int k = 0; k < Bands; ++k)
+                    out[k] = .25f * (src[std::max(0, k - 1)] + 2.f * src[k] + src[std::min(Bands - 1, k + 1)]);
+            };
+            smooth(frames.average(t, 2, &Spectra::mixMid), midGain);
+            smooth(frames.average(t, 2, &Spectra::mixSide), sideGain);
+            smooth(frames.average(t, 5, &Spectra::earLevel), earLevel);
+            smooth(frames.average(t, 5, &Spectra::earPhase), earPhase);
+        }
         Curve delta = f.average(t, c.taper, &ToneFrame::correction);
         float offset = dot(delta, f[t].smoothed) / (f[t].common + 1.e-6f);
         float voice = std::clamp(c.coefficients[6], 0.f, 2.6f) / 1.80f;
@@ -65,7 +79,14 @@ class Timbre {
             float tone = dot(delta, c.correct[j]) - offset;
             float contrast = std::clamp(c.pool[j].get(z.lead) * voice, -1.45f, 1.64f);
             float gain = dbAmp(tone + contrast);
-            Complex l = (z.m[j] + z.s[j]) * gain, r = (z.m[j] - z.s[j]) * gain;
+            Complex mid = z.m[j], side = z.s[j];
+            if (c.mixer.enabled) {
+                mid *= dbAmp(c.pool[j].get(midGain));
+                side *= dbAmp(c.pool[j].get(sideGain));
+                float phase = (j == 0 || j == N / 2) ? 0.f : c.pool[j].get(earPhase);
+                side *= std::polar(dbAmp(c.pool[j].get(earLevel)), phase);
+            }
+            Complex l = (mid + side) * gain, r = (mid - side) * gain;
             spectrum[j] = {l.real() - r.imag(), l.imag() + r.real()};
             if (j > 0 && j < N / 2)
                 spectrum[N - j] = {l.real() + r.imag(), r.real() - l.imag()};

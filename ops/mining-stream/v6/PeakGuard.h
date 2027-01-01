@@ -19,23 +19,29 @@ class PeakGuard {
     unsigned cursor_ = 0;
     bool start_ = true;
 
-    static constexpr double ceiling = .858;
+    static constexpr double baseCeiling = .858, mixCeiling = .875;
+    // Restore the 1.10 dB difference between the two output trims. The
+    // neural mix still measures reserve at its trained reference level.
+    static constexpr double makeup = 1.135010815672315;
+    static constexpr double split = mixCeiling / (baseCeiling * makeup);
+    const bool temporal_;
+    const double ceiling;
     // Initial bounds include the short filter. Its largest DC gain is
     // 8205/8192. Its prefix bound with linear interpolation is below 1.
     double dc_ = 1.002, slope_ = 1.;
 
-    template<unsigned age> struct Maximum {
+    template<unsigned age, unsigned size = ring> struct Maximum {
         struct Event { double value; unsigned step; };
-        std::array<Event, ring> queue{};
+        std::array<Event, size> queue{};
         unsigned first = 0, last = 0, step = 0;
-        static_assert(age + 1 < ring);
+        static_assert(age + 1 < size);
         double push(double value) {
             while (first != last && step - queue[first].step > age)
-                first = (first + 1) % ring;
-            while (first != last && queue[(last + ring - 1) % ring].value <= value)
-                last = (last + ring - 1) % ring;
+                first = (first + 1) % size;
+            while (first != last && queue[(last + size - 1) % size].value <= value)
+                last = (last + size - 1) % size;
             queue[last] = {value, step++};
-            last = (last + 1) % ring;
+            last = (last + 1) % size;
             return queue[first].value;
         }
     };
@@ -44,17 +50,87 @@ class PeakGuard {
     double reduction_ = 0;
     const double decay_ = std::exp(-1. / (48000 * .065));
 
-    struct Average {
-        std::array<double, ramp> samples{};
+    template<unsigned width> struct Average {
+        std::array<double, width> samples{};
         unsigned pos = 0;
         double sum = 0;
         double push(double value) {
             sum += value - samples[pos];
             samples[pos] = value;
-            pos = (pos + 1) % ramp;
-            return sum / ramp;
+            pos = (pos + 1) % width;
+            return sum / width;
         }
-    } attack_, smooth_;
+    };
+    template<unsigned width> struct Triangle {
+        Average<width> first, second;
+        double push(double x) { return second.push(first.push(x)); }
+    };
+    template<class T, unsigned length> struct Delay {
+        std::array<T, length> samples{};
+        unsigned pos = 0;
+        T push(T x) {
+            T old = samples[pos];
+            samples[pos] = x;
+            pos = (pos + 1) % length;
+            return old;
+        }
+    };
+    Triangle<ramp> smooth_;
+
+    // If a kick uses up the extra headroom, take the excess from its
+    // low-frequency component first. The symmetric filter and the dry
+    // path have identical group delay. Both channels use one envelope.
+    struct BassReserve {
+        static constexpr unsigned width = 80, rise = 128, lead = 2 * (rise - 1);
+        static constexpr unsigned latency = width - 1 + lead;
+        Triangle<width> left, right;
+        Delay<Frame, width - 1> align;
+        Delay<Frame, lead> signal, bass;
+        Delay<bool, latency> live;
+        Maximum<lead + 768, 1024> hold;
+        Triangle<rise> smooth;
+        double amount = 0;
+        const double release = std::exp(-1. / (48000 * .022));
+
+        static double demand(double sample, double low) {
+            if (std::abs(sample) <= mixCeiling) return 0;
+            // Engage gradually as in-phase bass accounts for 50-75% of
+            // the crest. Leave isolated treble and opposite polarity alone.
+            double share = std::clamp(4 * (low / sample - .5), 0., 1.);
+            return share * std::min(.16, 1.2 * (1 - mixCeiling / std::abs(sample)));
+        }
+        Frame process(Frame input, bool valid) {
+            Frame low{float(left.push(input.left)), float(right.push(input.right))};
+            Frame x = align.push(input);
+            double need = std::max(demand(x.left, low.left), demand(x.right, low.right));
+            // Cover the two smoothing ramps and hold for another 16 ms
+            // so the gain does not follow individual bass half-cycles.
+            amount = std::max(hold.push(need), amount * release);
+            double g = smooth.push(amount);
+            x = signal.push(x);
+            low = bass.push(low);
+            // The symmetric filter extends beyond the actual PCM at both
+            // ends. Give the detector the same zero padding as the file.
+            if (!live.push(valid)) return {};
+            return {float(x.left - g * low.left), float(x.right - g * low.right)};
+        }
+    } reserve_;
+
+    // A shallow crest must not duck the whole phrase for 65 ms. Limit
+    // only the added level on a shorter envelope, aligned to the same
+    // delayed sample as the original guard. Both use the true-peak detector.
+    struct Crest {
+        static constexpr unsigned width = 32, lead = 2 * (width - 1);
+        Maximum<lead + 32> hold;
+        Triangle<width> smooth;
+        Delay<double, ahead - lead> align;
+        double amount = 0;
+        const double release = std::exp(-1. / (48000 * .001));
+        double push(double required) {
+            amount = std::max(hold.push(std::min(required, 1 - split)), amount * release);
+            return align.push(smooth.push(amount));
+        }
+    } crest_;
 
     static double level(Frame x) {
         return std::max(std::abs(x.left), std::abs(x.right));
@@ -116,8 +192,9 @@ class PeakGuard {
     }
 
 public:
-    static constexpr int latency = radius + ahead;
-    PeakGuard() {
+    int latency() const { return radius + ahead + (temporal_ ? BassReserve::latency : 0); }
+    explicit PeakGuard(bool temporal = false)
+        : temporal_(temporal), ceiling(temporal ? mixCeiling : baseCeiling) {
         // Two 8x Blackman-windowed sinc banks. Check both full bandwidth
         // and a reconstruction rolling off just below Nyquist. A full-band
         // sample peak alone can miss overshoot after rate conversion.
@@ -154,15 +231,21 @@ public:
         }
     }
 
-    void process(float& left, float& right) {
-        history_[cursor_ + ring] = history_[cursor_] = {left, right};
+    void process(float& left, float& right, bool valid) {
+        Frame input{left, right};
+        if (temporal_) input = reserve_.process({float(left * makeup), float(right * makeup)}, valid);
+        history_[cursor_ + ring] = history_[cursor_] = input;
         const double detected = peak();
         const double required = detected > ceiling ? 1 - ceiling / detected : 0;
         // A smaller second peak must remain protected through both
         // smoothing ramps, even while the preceding one releases.
-        reduction_ = std::max(peaks_.push(required), reduction_ * decay_);
-        const double gain = 1 - smooth_.push(attack_.push(reduction_));
-        const auto delayed = history_[cursor_ + latency];
+        // Above the split, the two gain factors multiply back to the
+        // required gain. Deeper overloads keep their original release.
+        const double deep = temporal_ ? std::max(0., 1 - (1 - required) / split) : required;
+        reduction_ = std::max(peaks_.push(deep), reduction_ * decay_);
+        double gain = 1 - smooth_.push(reduction_);
+        if (temporal_) gain *= 1 - crest_.push(required);
+        const auto delayed = history_[cursor_ + radius + ahead];
         left = static_cast<float>(delayed.left * gain);
         right = static_cast<float>(delayed.right * gain);
         cursor_ = (cursor_ + ring - 1) % ring;

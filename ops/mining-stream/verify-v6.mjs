@@ -31,13 +31,60 @@ export function verifyV6Continuity(render) {
   const normal = measure(render, .18, .55, .72);
   const light = measure(render, .23, .28, .60);
   const hot = measure(render, .16, .83, .80);
+  // The swing test is invariant to a fixed output trim. Also anchor the
+  // absolute gain of the sustained tone at each calibrated input level.
+  const centerGainDb = [light.gainDb, normal.gainDb, hot.gainDb];
+  const referenceDb = [-.55, -.38, -1.21];
+  if (centerGainDb.some((db, i) => Math.abs(db - referenceDb[i]) > .3)) {
+    throw Error('Unexpected Mining center gain: ' + centerGainDb.join(', ') + ' dB');
+  }
   return {
+    centerGainDb,
+    edgePeakDb: measureEdges(render),
     swingDb: normal.swingDb, lightDb: light.swingDb, hotDb: hot.swingDb,
     earlyDb: Math.max(normal.earlyDb, light.earlyDb, hot.earlyDb),
     middleDb: Math.max(normal.middleDb, light.middleDb, hot.middleDb),
     lateDb: Math.max(normal.lateDb, light.lateDb, hot.lateDb),
     endDb: Math.max(normal.endDb, light.endDb, hot.endDb),
   };
+}
+
+// Start and end on a hot bass crest. Reconstruct across the actual file
+// boundaries, where the missing samples must be zero even during a flush.
+function measureEdges(render) {
+  const frames = 2 * rate;
+  const input = Buffer.alloc(frames * 8);
+  for (let i = 0; i < frames; i++) {
+    const bass = 1.15 * Math.cos(174 * Math.PI * i / rate);
+    const side = .55 * Math.cos(8053 * Math.PI * i / rate);
+    input.writeFloatLE(bass + side, i * 8);
+    input.writeFloatLE(bass - side, i * 8 + 4);
+  }
+  const out = render(input);
+  if (out.length !== frames * 6) throw Error('Unexpected Mining edge probe length');
+  let peak = 0, first = 0;
+  for (const start of [0, frames - 16]) {
+    for (let t = start; t < start + 16; t += 1 / 8) {
+      let left = 0, right = 0;
+      // 8x Hann-windowed sinc interpolation; omit the zero-padded terms.
+      for (let i = Math.max(0, Math.ceil(t - 96)); i < frames && i <= t + 96; i++) {
+        const x = Math.PI * (t - i);
+        const w = x === 0 ? 1 : Math.sin(x) / x * (.5 + .5 * Math.cos(x / 96));
+        left += w * out.readIntLE(i * 6, 3);
+        right += w * out.readIntLE(i * 6 + 3, 3);
+      }
+      const value = Math.max(Math.abs(left), Math.abs(right)) / 8388608;
+      peak = Math.max(peak, value);
+      if (t < 1) first = Math.max(first, value);
+    }
+  }
+  const db = 20 * Math.log10(peak);
+  // Endpoint extension varies by resampler. Check the guard's 15% margin
+  // on the first fractional interval independently of the overall peak.
+  if (db > -1 || db < -3 || 1.15 * first > 10 ** (-1 / 20)) {
+    throw Error('Unexpected Mining edge peak: ' + db + ' dBTP, first interval ' + first);
+  }
+  return db;
 }
 
 function measure(render, center, bass, limit) {
@@ -79,6 +126,8 @@ function measure(render, center, bass, limit) {
     envelope.push(2 * Math.hypot(re, im) / (size - 1));
   }
   const min = Math.min(...envelope);
+  const gainDb = 10 * Math.log10(envelope.reduce((sum, v) => sum + v * v, 0) /
+    (envelope.length * center * center));
   const swingDb = 20 * Math.log10(Math.max(...envelope) / min);
   if (min < .06 || swingDb > limit) throw Error('Unstable Mining center tone at ' + bass + ': ' + swingDb + ' dB');
   function power(start, end) {
@@ -99,5 +148,5 @@ function measure(render, center, bass, limit) {
   if (earlyDb > -40 || middleDb > -55 || lateDb > -65 || endDb > -65) {
     throw Error('Unexpected Mining tail: ' + [earlyDb, middleDb, lateDb, endDb].join(', ') + ' dB');
   }
-  return { swingDb, earlyDb, middleDb, lateDb, endDb };
+  return { swingDb, gainDb, earlyDb, middleDb, lateDb, endDb };
 }

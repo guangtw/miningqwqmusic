@@ -35,7 +35,7 @@ class Output {
     std::unique_ptr<GainMeter> meter;
     mining::PeakGuard guard;
     float trim;
-    int skip = mining::PeakGuard::latency;
+    int skip;
     unsigned char raw[6 * Hop];
     int next = 0;
     bool sent = false;
@@ -50,11 +50,11 @@ class Output {
         }
         next = 0;
     }
-    void sample(float l, float r) {
+    void sample(float l, float r, bool valid = true) {
         require(std::isfinite(l) && std::isfinite(r));
         l *= trim;
         r *= trim;
-        guard.process(l, r);
+        guard.process(l, r, valid);
         if (skip > 0) {
             skip--;
             return;
@@ -72,7 +72,7 @@ class Output {
     }
 
   public:
-    explicit Output(float gain) : trim(gain) {
+    explicit Output(const Profile& c) : guard(c.mixer.enabled), trim(c.headroom), skip(guard.latency()) {
         if (std::getenv("MQ_STAGE_GAINS")) meter = std::make_unique<GainMeter>();
     }
     void dry(const Block& wave, int frames) {
@@ -88,8 +88,8 @@ class Output {
     }
     void finish() {
 #ifndef LAB6_REFERENCE
-        for (int j = 0; j < mining::PeakGuard::latency; j++)
-            sample(0, 0);
+        for (int j = 0; j < guard.latency(); j++)
+            sample(0, 0, false);
         finishBlock();
         if (meter) meter->finish();
 #endif
@@ -117,7 +117,7 @@ class Renderer {
         : net(source), c(source), frames(target), length((frames + Hop - 1) / Hop),
           lookahead(net.future + Contours::delay + c.window + c.taper + 3), analysis(net, c, fft),
           spectra(lookahead + 1, length + 3), contours(c, length + 3), timbre(c, length + 3, fft),
-          balance(c, length, lookahead), out(c.headroom) {
+          balance(c, length, lookahead), out(c) {
         if (c.mixer.enabled) {
             temporal = std::make_unique<Temporal>(source, c, length + 3);
             direction = std::make_unique<Direction>(source);
